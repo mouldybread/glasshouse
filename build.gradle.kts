@@ -14,7 +14,7 @@ plugins {
     id("org.jetbrains.kotlinx.binary-compatibility-validator") version "0.18.2" apply false
 }
 
-// The ABI this APK is built for: -Ps1Abi=arm64-v8a or S1_ABI. Unset: the S1's. One APK per ABI, because
+// The ABI this APK is built for: -Ps1Abi=arm64-v8a or S1_ABI. Unset: the first ABI a frame declares. One APK per ABI, because
 // each per-ABI GeckoView AAR carries its own classes.jar and omni.ja, so two cannot share a classpath
 // (docs/releasing.md "ABIs"). Every ABI's APK has the same versionCode. Each frame declares the ABIs its
 // device runs (`abis` in frames/<id>/design/frame.json), and the release builds them all (#98).
@@ -194,7 +194,7 @@ subprojects {
     }
 }
 
-// An app built from these modules (the S1 app) gets its licence texts from its own licence pages (assets/
+// An app built from these modules (the generic app) gets its licence texts from its own licence pages (assets/
 // licenses, THIRD-PARTY-NOTICES), not from the libraries' META-INF: drop their extraLicenses files and NOTICEs as
 // AGP drops META-INF/LICENSE by default.
 subprojects {
