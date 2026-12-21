@@ -8,8 +8,8 @@ package dev.glassworks.frame
  * A device or full frame (frames/README.md, kind `device` or `full`) that runs the generic app and is one product, which the app
  * recognises by a [mark] the device carries. On one, [GenericAndroid] goes by the frame instead of its ROM's
  * `Build` values: frame.json's `id` ([id]) and `name` ([name]) for Home Assistant, its `brand` ([brand]) as the maker.
- * A mark must never match another device: a wrong name is worse than the ROM's. `DeviceFrameTest` checks each against
- * its frame.json.
+ * A mark must never match another device: a wrong name is worse than the ROM's. Each one must match its frame.json.
+ * This fork lists none ([ALL] is empty), so every device goes by its own `Build` values.
  */
 class DeviceFrame(
     val id: String,
@@ -39,77 +39,10 @@ class DeviceFrame(
 
     companion object {
         /**
-         * The original lululemon Mirror. Its `boot` partition is signed and locked, so every Mirror keeps lululemon's
-         * boot image, whatever `system` it runs; that image's fingerprint starts `mirror/mirror/` (read on the unit,
-         * frames/lululemon-mirror/research/mirror-root.md). `ro.product.model` ("MSM8916 for arm64") and
-         * `ro.build.fingerprint` (`Android/msm8916_64/…`) come from the community `system` image and name the
-         * Qualcomm reference board, which other MSM8916 devices share.
+         * The device frames the app recognises. None in this fork: the lululemon Mirror's two entries went with their
+         * frames' folders and Kiln.
          */
-        val LULULEMON_MIRROR = DeviceFrame(
-            "lululemon-mirror", "lululemon", "Studio Mirror",
-            mark = { prop -> prop("ro.board.platform") == "msm8916" && prop("ro.bootimage.build.fingerprint").startsWith("mirror/mirror/") },
-            // Kiln stamps the version into build.prop at flash time. Nothing installs on the Mirror from Home Assistant.
-            release = { prop ->
-                FrameRelease("lululemon-mirror", FrameRelease.stamp("lululemon-mirror", prop), GLASS_PANES[prop("ro.build.fingerprint")], MIRROR_INSTALL)
-            },
-            // 720p: about 950 MB of RAM, and the page's process was killed while the camera ran at 1080p (#679).
-            cameraMaxPixels = 1280 * 720,
-            // Its camera says 0 degrees, but with the screen at rotation 3 that turned every still upside down: the
-            // sensor sits at 180 (frames/lululemon-mirror/research/camera-stock.md).
-            cameraSensorDegrees = 180,
-            // Upright is rotation 3 (frames/lululemon-mirror/research/image-patch.md). Kiln's first boot locks it, but
-            // Android 6 turns auto-rotate on and rotation to 0 on every update of the app (#686), so the app asks
-            // for portrait itself.
-            orientation = Orientation.PORTRAIT_FIXED,
-            // Android's display off leaves the TC358775 LVDS bridge out of sync, with lines across the screen until
-            // the power is cut; lululemon's own app only ever turns the backlight to 0
-            // (frames/lululemon-mirror/research/display-sleep-lines.md).
-            sleepMode = SleepMode.BACKLIGHT_OFF,
-            // A mirror on the wall, on mains: no battery.
-            mayHaveBattery = false,
-            // Fixed portrait mirror on the wall: no auto-rotation.
-            mayAutoRotate = false,
-        )
-
-        /**
-         * The Glass Panes images by their `ro.build.fingerprint`, for a Mirror flashed before Kiln stamped the frame
-         * version (frames/lululemon-mirror/research/image-patch.md has both).
-         */
-        val GLASS_PANES = mapOf(
-            "Android/msm8916_64/msm8916_64:6.0.1/MMB29M/11041605:userdebug/test-keys" to "Glass Panes image 1",
-            "Android/msm8916_64/msm8916_64:6.0.1/MMB29M/11120023:userdebug/test-keys" to "Glass Panes image 2",
-            "Android/msm8916_64/msm8916_64:6.0.1/MMB29M/11212248:userdebug/test-keys" to "Glass Panes image 3",
-            "Android/msm8916_64/msm8916_64:6.0.1/MMB29M/12010416:userdebug/test-keys" to "Lemon Glass Panes 2AO v1.0.1226",
-        )
-
-        const val MIRROR_INSTALL = "To install it: flash the device again with Kiln, at ${FrameRelease.KILN}"
-
-        /**
-         * The NXP i.MX8M Mini lululemon Studio Mirror 1.1 (`mirror_v1_1`, Android 10 / Mirror OS 5.1.0).
-         * Keeps its stock Android 10 OS (`system`/`vendor`/`product` verified over `dm-verity`) with a
-         * Magisk (`arm64-v8a`) boot patch and `ro.board.platform=imx` (verified live on silicon, 2026-12-12,
-         * frames/lululemon-mirror-1.1/research/hardware.md).
-         */
-        val LULULEMON_MIRROR_1_1 = DeviceFrame(
-            "lululemon-mirror-1.1", "lululemon", "Studio Mirror 1.1",
-            mark = { prop ->
-                prop("ro.board.platform") == "imx" &&
-                    prop("ro.product.device") == "mirror_v1_1" &&
-                    prop("ro.bootimage.build.fingerprint").startsWith("Mirror/mirror_v1_1/")
-            },
-            // Signed frame bundles install over OTA from Home Assistant once stamped by Kiln.
-            release = { prop ->
-                val stamp = FrameRelease.stamp("lululemon-mirror-1.1", prop)
-                FrameRelease("lululemon-mirror-1.1", stamp, install = if (stamp != null) null else MIRROR_INSTALL)
-            },
-            // Native 1080x1920 portrait wall mirror; fixed portrait with no orientation sensor.
-            orientation = Orientation.PORTRAIT_FIXED,
-            // Mains-powered wall mirror (healthd reports a static fake battery stub).
-            mayHaveBattery = false,
-            mayAutoRotate = false,
-        )
-
-        val ALL: List<DeviceFrame> = listOf(LULULEMON_MIRROR, LULULEMON_MIRROR_1_1)
+        val ALL: List<DeviceFrame> = emptyList()
 
         /** The device frame whose mark this device carries, by its system properties ([prop]); null for any other device. */
         fun of(prop: (String) -> String): DeviceFrame? = ALL.firstOrNull { it.mark(prop) }
