@@ -121,12 +121,12 @@ goes on. So Home Assistant's page never shows between the Wi-Fi step and the sig
 - ✅ **App-side WebSocket fetch on sign-in:** `HaGatewayClient.dashboards` connects to Home Assistant's
   `/api/websocket` with the panel's access token right when sign-in completes, checks `auth/current_user`
   (`is_admin`, filtering out `require_admin` dashboards for non-admins just like `content.js`), and calls
-  `lovelace/dashboards/list`. That makes the dashboard list available immediately during setup (Kiln and
-  `/setup`), in panel settings and Manage, and in Home Assistant before the dashboard frontend finishes
+  `lovelace/dashboards/list`. That makes the dashboard list available immediately during setup (`/setup`),
+  in panel settings and Manage, and in Home Assistant before the dashboard frontend finishes
   loading. The frontend path keeps refreshing the list every 10 minutes and covers cookie sessions. The
   last list is persisted in prefs (`dashboards`).
 - ✅ **Options are static per entity listing**, so a changed option list rebuilds the entity set and
-  drops the API connections (`ApiServer.setEntities`, the same mechanism as the wall base), and HA
+  drops the API connections (`ApiServer.setEntities`), and HA
   re-lists. It's debounced in `dashboard/StableChange.kt` (`StableChangeTest`): only when the
   options really changed, stayed stable for 10 s, and at most once a minute. A list change that
   keeps the same options only updates the mapping. The key never changes (fixed object_id). The

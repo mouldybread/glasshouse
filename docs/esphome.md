@@ -7,7 +7,7 @@ Glassworks exposes your entire panel to Home Assistant as **one native ESPHome d
 To keep Home Assistant's device page clean and uncluttered, Glassworks only enables everyday entities by default. One-time configuration and troubleshooting entities start disabled—you can enable any of them from the panel's device page anytime, or adjust the same settings on the panel itself or the [Manage page](manage.md).
 
 > [!TIP]
-> **Developers:** The pure-JVM ESPHome protocol implementation lives in [`libs/esphome-api`](../libs/esphome-api/README.md) (`dev.glassworks.esphome`) with mDNS discovery in [`libs/esphome-api-android`](../libs/esphome-api-android/README.md). Panel entities are wired in `core/src/main/java/dev/glassworks/device/PanelDevice.kt`, all hosted inside the foreground `KioskService` so they keep running when the screen sleeps. View logs with `adb logcat -s Glassworks.ESPHome Glassworks.Voice`.
+> **Developers:** The pure-JVM ESPHome protocol implementation lives in [`libs/esphome-api`](../libs/esphome-api/README.md) (`dev.glassworks.esphome`) with mDNS discovery in [`libs/esphome-api-android`](../libs/esphome-api-android/README.md). Panel entities are wired in `core/src/main/java/dev/glassworks/device/PanelDevice.kt`, all hosted inside the foreground `KioskService` so they keep running when the screen sleeps. View logs with `adb logcat -s Glassworks.ESPHome`.
 
 ## Add it to Home Assistant
 
@@ -29,7 +29,7 @@ See [onboarding.md](onboarding.md#2-adoption--encryption-esphome-dynamic-keys-) 
 
 ### What works without encryption
 
-Until Home Assistant gives the panel its key, anyone on your network can talk to the panel's ESPHome API, not only Home Assistant. That covers a panel you haven't added yet, and one that a Home Assistant older than 2026.11 added without a key. The panel keeps the everyday controls working in that case. Anything that changes which page the panel shows or who it's signed in as waits for an encrypted connection, and so do notifications, the pane switches, the camera's pictures, stream and privacy switch, and every control that changes the radio.
+Until Home Assistant gives the panel its key, anyone on your network can talk to the panel's ESPHome API, not only Home Assistant. That covers a panel you haven't added yet, and one that a Home Assistant older than 2026.11 added without a key. The panel keeps the everyday controls working in that case. Anything that changes which page the panel shows or who it's signed in as waits for an encrypted connection.
 
 | Works without encryption | Needs an encrypted connection with the panel's key |
 |---|---|
@@ -52,7 +52,6 @@ The dashboard's address matters because the panel gives the microphone and the c
 | Manufacturer / model | Read from Android (`Build.MANUFACTURER` / `<Model> (Glassworks)`). |
 | `esphome_version` / `compilation_time` | `2026.10.2` / `Glassworks <app version>` |
 | API version | `1.20` (supports `DeviceCapabilitiesRequest`) |
-| `voice_assistant_feature_flags` | `61` (`VOICE_ASSISTANT` + `API_AUDIO` + `TIMERS` + `ANNOUNCE` + `START_CONVERSATION`), or `0` while Voice is turned off. Toggling Voice asks Home Assistant to reconnect so capabilities refresh cleanly. |
 
 ### Identity across reinstalls
 
@@ -120,7 +119,7 @@ If you updated an existing panel from an older release where Screen had no categ
 
 #### A panel that HA already has
 
-Home Assistant applies `disabled_by_default` only when an entity is registered for the first time. Updating an existing panel preserves your current enabled/disabled choices, entity IDs, names, and area assignments; only entity categories update (for instance, moving *Screen* to Configuration and *Base protection* to Diagnostic). Any brand-new entities added by future features or newly attached hardware use the current defaults.
+Home Assistant applies `disabled_by_default` only when an entity is registered for the first time. Updating an existing panel preserves your current enabled/disabled choices, entity IDs, names, and area assignments; only entity categories update (for instance, moving *Screen* to Configuration). Any brand-new entities added by future features or newly attached hardware use the current defaults.
 
 ### What each entity does
 
@@ -134,7 +133,7 @@ Home Assistant applies `disabled_by_default` only when an entity is registered f
 | `select` **Screen mode** | `screen_mode` | `presence` wakes on approach and sleeps after the idle timeout. Switching to `always` wakes the panel and keeps it awake. Turning the screen off explicitly keeps it off even if someone approaches or Home Assistant sends `always` again. Presence still reports in both modes. |
 | `number` **Idle timeout** (`s`) | `idle_timeout` | Seconds of inactivity before turning the screen off (`0` = never). Setting a value above 0 switches **Screen mode** to `presence`. By default, the panel returns to its saved dashboard when the timeout expires. To keep the last view, turn off **Screen → Return to dashboard when idle** on the panel or in Manage. Automated by [Panel night mode](blueprints.md). |
 | `number` **Max auto brightness** (`%`, 5–100, step 5) | `max_brightness` | Caps the maximum brightness that **Auto brightness** can reach (default 100%). Manual brightness and high/critical notifications are not capped. |
-| `number` **Presence range** (`m`, 0–2.5, step 0.1) | `presence_range` | Adjusts VI5300 detection distance on the S1 Plus (`0` = firmware default; requires `WRITE_SECURE_SETTINGS`). |
+| `number` **Presence range** (`m`, 0–2.5, step 0.1) | `presence_range` | Adjusts the presence sensor's detection distance on devices where it is adjustable (`0` = firmware default; requires `WRITE_SECURE_SETTINGS`). |
 | `select` **Screen rotation** | `screen_rotation` | Overrides the frame's orientation live (`Default`, `Landscape`, `Landscape (flipped)`, `Portrait`, `Portrait (flipped)`, plus `Auto` on devices with a working accelerometer). |
 | `text` **Dashboard URL** | `dashboard_url` | Loads a specific dashboard URL (`auto` loads your default Home Assistant dashboard). Encrypted connection only ([why](#what-works-without-encryption)). |
 | `select` **Dashboard** | `dashboard` | Lists `Default` plus every Lovelace dashboard fetched from Home Assistant (and `Custom` if a custom URL is saved). Selecting an option saves and reloads immediately. |
