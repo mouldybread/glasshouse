@@ -1,6 +1,5 @@
 // GlassHouse for generic Android: the core, the Vitro renderer and the Gecko engine behind it, as an app any
-// Android 10+ device installs (frames/generic-android). Its own applicationId and signing key: it never installs
-// over the S1 app (sh.edm.s1kiosk), and the two can sit side by side on one device.
+// Android 10+ device installs (frames/generic-android). Its own applicationId and signing key.
 //
 // Build types: debug, and release. The upstream legacy build (Android 6-7, GeckoView 144) and the Google Play
 // build (dev.glassworks.play) were removed from this fork.
@@ -10,12 +9,12 @@ plugins {
 }
 
 // Release version: -PgenericVersion=1.2.3 or GENERIC_VERSION=1.2.3. versionCode = major*10000 + minor*100 + patch, a beta X.Y.0-beta.N just below X.Y.0 (build-logic AppVersionCode.kt),
-// the rule the app compares releases with (update/AppVersion.kt), as for the S1 app.
+// the rule the app compares releases with (update/AppVersion.kt).
 val genericVersion: String? = ((findProperty("genericVersion") as String?) ?: System.getenv("GENERIC_VERSION"))
     ?.trim()?.removePrefix("v")?.takeIf { it.isNotEmpty() }
 val genericVersionCode: Int? = genericVersion?.let { appVersionCode(it, "GENERIC_VERSION") }
 
-// A test build's commit (-Ps1TestBuild or S1_TEST_BUILD, as the S1 app's), shown next to the version.
+// A test build's commit (-Ps1TestBuild or S1_TEST_BUILD), shown next to the version.
 val testBuild: String = ((findProperty("s1TestBuild") as String?) ?: System.getenv("S1_TEST_BUILD")).orEmpty().trim()
     .also { if (!Regex("^[0-9a-f]{0,40}$").matches(it)) throw GradleException("S1_TEST_BUILD '$it' must be a commit hash") }
 
@@ -23,7 +22,7 @@ val testBuild: String = ((findProperty("s1TestBuild") as String?) ?: System.gete
 val s1Abi: String by rootProject.extra
 
 // Release signing, from the environment only, with this app's own key (frames/generic-android/README.md,
-// "Signing"). Never the S1 app's key. Nothing set: an unsigned release APK. Partly set, or
+// "Signing"). Nothing set: an unsigned release APK. Partly set, or
 // GENERIC_REQUIRE_RELEASE_SIGNING=true without a key: the release build fails.
 val signingEnv = listOf("GENERIC_KEYSTORE_FILE", "GENERIC_KEYSTORE_PASSWORD", "GENERIC_KEY_ALIAS", "GENERIC_KEY_PASSWORD")
     .associateWith { System.getenv(it)?.takeIf(String::isNotEmpty) }
@@ -32,7 +31,6 @@ val haveReleaseKey = signingEnv.values.all { it != null }
 android {
     namespace = "dev.glassworks.generic_android"
     defaultConfig {
-        // Never sh.edm.s1kiosk: this is another app, with its own data and key.
         applicationId = "com.tpn.glasshouse"
         // Android 10. This wins over glassworks.android's default (26): its android {} block runs first.
         minSdk = 29
@@ -72,13 +70,8 @@ android {
 
     testOptions { unitTests.isIncludeAndroidResources = true }
 
-    // The GeckoView shadows and harness that run the real MainActivity (testing/gecko, shared with the S1 app's tests).
+    // The GeckoView shadows and harness that run the real MainActivity (testing/gecko).
     sourceSets.getByName("test").kotlin.srcDir(rootProject.file("testing/gecko"))
-    // Direct builds talk to the shared root frame agent on rooted DeviceFrames (e.g. Mirror 1.1).
-    for (bt in listOf("debug", "release")) {
-        sourceSets.getByName(bt).kotlin.srcDir("src/direct/java")
-    }
-    sourceSets.getByName("test").kotlin.srcDir("src/direct/java")
     sourceSets.getByName("test").java.srcDir(rootProject.file("testing/gecko"))
 }
 
@@ -96,8 +89,6 @@ dependencies {
     testImplementation("org.robolectric:robolectric:4.17")
 }
 
-// The licences screen and the notices check are the S1 app's (frames/aqara-s1-plus/android/build.gradle.kts),
-// copied as they are. Both apps ship the same THIRD-PARTY-NOTICES.md.
 // Open source licences screen (hidden settings -> "Open source licences"): the repo's
 // THIRD-PARTY-NOTICES.md, LICENSE and LICENSES/*.txt are copied into the APK as assets/licenses/ at
 // build time, so the app always shows the committed texts. Local files only: no network, no plugin.
