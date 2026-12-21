@@ -23,9 +23,9 @@ is the other half, measured on the device by [Clarity](perf.md#ram).
 | Part | What is in it |
 |---|---|
 | Engine (GeckoView) | `org.mozilla.*` and `org.webrtc.*` classes, Gecko's native libraries (`libxul.so` and the rest) and `assets/omni.ja` |
-| Engine (Vitro) | The native renderer an app ships beside GeckoView: `dev.glassworks.engine.vitro.*` and its bundled icon table, `assets/vitro-mdi.tsv` (from `vitro-mdi.tsv.gz` in the source, which the build stores decompressed), plus its WebRTC cameras: `dev.glassworks.hawebrtc.*` and libwebrtc (`livekit.org.*` and `liblkjingle_peerconnection_so.so`) (`engines` in `parts.json`). Its locale tables (`dev/glassworks/engine/vitro/locale/`, Java resources) still count as Core's |
-| Core | Everything else: the shell, `dev.glassworks.*` outside the panes, the ESPHome libraries, Kotlin, AndroidX, resources, and the core's assets (`assets/extension/`, `assets/dexopt/`, `assets/licenses/`, `assets/blueprints.json`, every pane's blueprint list that the core's card reads, and `assets/setup/`, the setup page the panel serves at `/setup`) |
-| Pane `<id>` | The pane's own classes (its package, and classes elsewhere that only it uses), the libraries only it uses, and its assets under `assets/panes/<id>/` (or a path `parts.json` names for it: the radio's `assets/radio-bundle/`) |
+| Engine (Vitro) | The native renderer an app ships beside GeckoView: `dev.glassworks.engine.vitro.*` and its bundled icon table, `assets/vitro-mdi.tsv` (from `vitro-mdi.tsv.gz` in the source, which the build stores decompressed) (`engines` in `parts.json`). Its locale tables (`dev/glassworks/engine/vitro/locale/`, Java resources) still count as Core's |
+| Core | Everything else: the shell, `dev.glassworks.*`, the ESPHome libraries, Kotlin, AndroidX, resources, and the core's assets (`assets/extension/`, `assets/dexopt/`, `assets/licenses/`, `assets/blueprints.json`, and `assets/setup/`, the setup page the panel serves at `/setup`) |
+| Pane `<id>` | The pane's own classes (its package, and classes elsewhere that only it uses), the libraries only it uses, and its assets under `assets/panes/<id>/` (or a path `parts.json` names for it) |
 | Shared library `<name>` | A library more than one part uses, counted once and in nobody's own total |
 | Zip overhead | The APK's own headers and directory |
 
@@ -35,20 +35,16 @@ a few kB larger, by its signature block, which isn't any part's. The dex files' 
 
 **Which classes and libraries are whose** is in `tools/size/parts.json`, read from
 the module build files and the imports in each module's `src/main`. The
-longest matching prefix wins; a class nothing matches is the core's. On the S1:
+longest matching prefix wins; a class nothing matches is the core's. The libraries it names:
 
 | Library | Used by | So |
 |---|---|---|
-| LiteRT, formerly TensorFlow Lite (and `libtensorflowlite_jni.so`) | `voice/` only | Assist's |
-| XZ | `radio/` only | the radio's |
 | ZXing | the sign-in QR code | the core's |
-| BouncyCastle | `libs/esphome-api` (Noise) and Sendspin | shared |
-| Media3 | `voice/`, and GeckoView ships the same version | shared |
+| BouncyCastle | `libs/esphome-api` (Noise) and Sendspin | the core's |
+| Media3 | Vitro's HLS cameras, and GeckoView ships the same version | shared |
 
-Classes a pane alone uses outside its own package are listed with it, so its total isn't short:
-`VoiceOverlay` and the `voice` library (`dev.glassworks.voice`, used only by the Assist pane) are
-Assist's, and `frame/TimeZoneKeeper` (used only by `TimeZonePane`) is the time zone pane's. A class nothing matches is the core's, so a pane that moves code out of its package
-without saying so here looks smaller than it is.
+There are no panes in this build, so `panes` in `parts.json` is empty and every class nothing
+matches is the core's.
 
 A new pane needs an entry in `parts.json` (a test checks every pane in the code has one), and a new
 dependency is the core's until `parts.json` says otherwise.
@@ -58,41 +54,23 @@ dependency is the core's until `parts.json` says otherwise.
 A pane's assets live under `assets/panes/<id>/`. Any other asset that isn't the engine's or the
 core's fails the check, and so does a folder under `assets/panes/` that isn't a pane.
 
-One pane ships assets elsewhere: the radio's signed bundle is at `assets/radio-bundle/` in the
-release's `armeabi-v7a` APK. `RadioBundle.kt`, `make-bundle.py` and release.yml's checks expect it
-there, and moving it would change the update path, which needs a panel. So `parts.json` names that
-path as the radio's (`panes.radio.assets`). Assist ships no assets: it downloads its wake word
-models at run time.
-
 ## Budgets
 
 The budgets are the frame's own, in `frames/<id>/budgets.json`, next to its RAM budgets:
 
 - `size.apk_max_bytes.<abi>`: the whole APK, per ABI.
-- `panes.<id>.size_max_bytes`: a pane's own total.
+- `panes.<id>.size_max_bytes`: a pane's own total (none are set while there are no panes).
 
 The check reads the budget in the pull request's own branch, so going over passes only when the same
-pull request raises the budget; the comment then leads with the change. On the S1 the APK budgets
-are a release build as it ships plus about 2.5%: 101.17 MB `armeabi-v7a` (with the radio bundle, as
-release.yml adds it), so 103.70 MB, and 100.78 MB `arm64-v8a` (without), so 103.30 MB. Vitro adds
-1.3 MB to both for the engine itself (its code and icon table), and 6 MB (`armeabi-v7a`) and 7 MB
-(`arm64-v8a`) for its WebRTC cameras, of which libwebrtc's native library is 4.17 MB and 5.91 MB.
-That makes 111.00 MB and 111.60 MB. On 2026-12-06 the `arm64-v8a` budget went up 0.4 MB more, to
-112.00 MB, when main's music, video and timer features merged into exp/vitro (+168.5 kB, #1606), and on 2026-12-08 to 112.25 MB for clock-weather-card drawn natively (about 76 kB, #1642). On 2026-12-11
-both APK budgets went to 120.00 MB, the maintainer's pick for every frame: main sat at its `arm64-v8a`
-budget, and each Vitro port added a few kB. The comment still reports every change. Each pane's budget is about twice its own size in that build,
-at least 100 kB; the radio's own size includes the bundle (3.49 MB, of which the bundle is 3.32 MB),
-so its budget is 7.00 MB. These are project choices, so that growth is a decision, not a drift.
+pull request raises the budget; the comment then leads with the change.
 
-Glassworks for generic Android has its own budgets, in `frames/generic-android/budgets.json`, by
-the same rules: its measured release build with Vitro and its WebRTC cameras, 110.02 MB
-`arm64-v8a` and 105.34 MB `armeabi-v7a` (Vitro is 8.12 MB and 6.38 MB of that), plus about 2.5%,
-so 112.80 MB and 108.00 MB, raised to 120.00 MB for both on 2026-12-11 with the S1's; each of its panes is about twice its own size, at least 100 kB. CI's
-`size-generic` job checks them on every pull request that changes what goes into that APK. Like the
-`size` job, it builds the base commit's APKs too, for the change column, and its report goes into the
-same PR comment, under the S1's. The legacy build has no budget yet, so it isn't in the
-comment; the job summary gives its size. The same file has its RAM budgets, which Clarity checks
-on a device ([perf.md](perf.md#not-in-the-grade) says how they were set).
+Glassworks for generic Android's budgets are in `frames/generic-android/budgets.json`: both APKs
+have a budget of 120.00 MB, the maintainer's pick for every frame as of 2026-12-11. The comment still
+reports every change. CI's `size-generic` job checks them on every pull request that changes what
+goes into that APK. Like the `size` job, it builds the base commit's APKs too, for the change column,
+and its report goes into the same PR comment. The same file has its RAM budgets, which Clarity checks
+on a device ([perf.md](perf.md#not-in-the-grade) says how they were set). These are project choices,
+so that growth is a decision, not a drift.
 
 The release build has R8 off (`frames/aqara-s1-plus/android/build.gradle.kts`, `isMinifyEnabled = false`), so the dex is
 the unshrunk code. Turning R8 on would change these numbers and needs its own PR (GeckoView and the

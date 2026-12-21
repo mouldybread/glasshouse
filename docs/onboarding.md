@@ -90,17 +90,15 @@ address restarts the app onto it. `https://` URLs keep the name, since the certi
 Android 12 and later load the URL as set.
 
 Finding Home Assistant restarts the app: Gecko reads the Home Assistant host into its secure-context
-allowlist only at startup, and the legacy engine holds every page to the origin it starts with. When the
+allowlist only at startup. When the
 setup screen is up at that restart, the new process puts it up again at once (`setup_up_at_restart`, read
 once), and for its first 20 s the Sign in step says *Connecting to Home Assistant…* until the page shows
 whether a sign-in is needed: Home Assistant's login page asks for one, and a session the page already has
-goes on. So Home Assistant's page never shows between the Wi-Fi step and the sign-in (a Mirror run,
-2026-11-20). On a frame without touch, the screen stays on for as long as the setup screen is up.
+goes on. So Home Assistant's page never shows between the Wi-Fi step and the sign-in. On a frame without touch, the screen stays on for as long as the setup screen is up.
 
 ### 5. Which dashboard ✅
 
-- ✅ ESPHome **select** `Dashboard` (`select.s1_panel_dashboard` on a panel added before #63, `glassworks_panel_`
-  on one added before #260, `aqara_s1_plus_` on a new S1, [Names](esphome.md#names); object_id `dashboard`) on the
+- ✅ ESPHome **select** `Dashboard` (object_id `dashboard`, [Names](esphome.md#names)) on the
   device page. Options: **Default** (HA's root, i.e. the user's default dashboard), then every
   Lovelace dashboard by title (duplicates get the `url_path` appended), then **Custom** only while
   the saved URL matches none of them. Choosing one saves the dashboard URL and reloads; the URL stays
@@ -135,5 +133,4 @@ goes on. So Home Assistant's page never shows between the Wi-Fi step and the sig
   list the options were built from is persisted, so a restart doesn't rebuild. Expect **one**
   rebuild (an HA reconnect) the first time the list arrives after updating to this version, and
   one each time "Custom" appears or disappears.
-- ✅ The existing `text.s1_panel_dashboard_url` stays for anything custom.
-
+- ✅ The existing **Dashboard URL** text entity (`dashboard_url`) stays for anything custom.

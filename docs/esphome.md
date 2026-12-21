@@ -74,7 +74,6 @@ Every panel automatically appends the last three bytes of its MAC address to its
 | Frame naming mode | Node name (`device_name`, mDNS) | Friendly name (HA device page) |
 |---|---|---|
 | Generic Android (`namedBy = MODEL`) | `<model>-a1b2c3` (e.g. `pixel-tablet-a1b2c3`) | Device model (e.g. `Pixel Tablet`) |
-| Recognized device frame (`namedBy = FRAME`, e.g. lululemon Mirror) | `lululemon-mirror-a1b2c3` | `lululemon Studio Mirror` |
 
 When an existing panel updates to a newer naming scheme, Home Assistant matches it automatically by MAC: your config entry and existing entity IDs remain intact, your device name updates unless you renamed it manually, and any *new* entities added later use Home Assistant's standard naming rules (derived from your device name on Home Assistant 2025.12+, or including area prefix when configured on 2026.8+).
 
@@ -145,7 +144,7 @@ Home Assistant applies `disabled_by_default` only when an entity is registered f
 | `button` **Restart app** | `restart_app` | Restarts the Glassworks kiosk process. |
 | `switch` **Hide HA header** | `hide_ha_header` | Hides Home Assistant's top header bar and sidebar live. |
 | `text_sensor` **IP address** | `ip_address` | Panel's current IP address. |
-| `text_sensor` **Home Assistant URL** / **Signed in** / `button` **Sign out** | `home_assistant_url`, `signed_in`, `sign_out` | Active dashboard server URL, QR sign-in state (`yes`/`no`), and remote sign-out (encrypted connection only). |
+| `text_sensor` **Home Assistant URL** / **Signed in** / `button` **Sign out** | `home_assistant_url`, `signed_in`, `sign_out` | Active dashboard server URL, sign-in state (`yes`/`no`), and remote sign-out (encrypted connection only). |
 
 #### Screen entities by frame
 
@@ -178,7 +177,7 @@ python3 -m venv /tmp/esphome-venv && /tmp/esphome-venv/bin/pip install aioesphom
 ESPHOME_PYTHON=/tmp/esphome-venv/bin/python ./gradlew test
 ```
 
-The suite includes the ESPHome API tests under `libs/esphome-api` (for example `EspHomeKeepaliveTest`, `NoiseKeysTest`, `ConnectionWriterTest` and `ParityTableTest`) and `OAuthTest` in `core`.
+The suite includes the ESPHome API tests under `libs/esphome-api` (for example `EspHomeKeepaliveTest`, `NoiseKeysTest`, `ConnectionWriterTest` and `ParityTableTest`).
 ## Licensing
 
 - Glassworks' ESPHome API library is **MIT** licensed.
