@@ -43,7 +43,7 @@ tools/perf/run.sh --frame aqara-s1-plus --name "Aqara S1 Plus" --runs 3 --out pe
 | `--frame` | *(required)* | Frame ID written into the report |
 | `--name` | Frame ID | Display name used in the report headline |
 | `--serial` | `$ANDROID_SERIAL` | Target adb device serial |
-| `--package` | The frame's app | Glassworks package to test. Without it, the app the frame's data names (`frames/<id>/design/frame.json`, the first one installed): `dev.glassworks.shelly_xl` on the Shelly Wall Display XL, `dev.glassworks.generic_android` on the tablets, `dev.glassworks.generic_android.legacy` on the Mirror, and `sh.edm.s1kiosk` on the S1 or a frame the repo doesn't know |
+| `--package` | The frame's app | Glassworks package to test. Without it, the app the frame's data names (`frames/<id>/design/frame.json`, the first one installed): `dev.glassworks.shelly_xl` on the Shelly Wall Display XL, `dev.glassworks.generic_android` on the tablets, and `sh.edm.s1kiosk` on the S1 or a frame the repo doesn't know |
 | `--no-compile` | Off | Grade the app as it is installed, without compiling it first (see [The app is compiled first](#the-app-is-compiled-first)) |
 | `--activity` | Auto-detected | Activity accepting Clarity extras (pass manually only if the app has not run since reboot; see [Other Glassworks apps, and Android 6](#other-glassworks-apps-and-android-6)) |
 | `--runs` | `3` | Number of measurement runs (report uses medians and ranges) |
@@ -76,14 +76,14 @@ Because `fakeha.py` runs on your computer, connect your test machine over wired 
 
 ### Home Assistant over the LAN
 
-Clarity normally serves its fake Home Assistant on your computer's `127.0.0.1` and lets the panel reach it with `adb reverse`, so the panel sees it at `http://127.0.0.1:8089`. Some devices can't make an `adb reverse`. The lululemon Mirror's Android 6, reached over network adb (`adb connect <address>:5555`) with no cable, answers every `adb reverse` with `adb: error: more than one device/emulator`, even with `-s` or `-t`. Its adbd from 2015 keeps its USB transport registered next to the network one, so its reverse service can't pick one. Changing the Mirror's USB setting isn't a way out, because on Android 6 that restarts adbd and drops the network link.
+Clarity normally serves its fake Home Assistant on your computer's `127.0.0.1` and lets the panel reach it with `adb reverse`, so the panel sees it at `http://127.0.0.1:8089`. Some devices can't make an `adb reverse`. A device with an old adbd, reached over network adb (`adb connect <address>:5555`) with no cable, can answer every `adb reverse` with `adb: error: more than one device/emulator`, even with `-s` or `-t`, because it keeps its USB transport registered next to the network one.
 
 For such a device, run with `--ha-transport lan` (or `--ha-over-lan`):
 
 ```sh
-adb connect <mirror-address>:5555
-tools/perf/run.sh --frame lululemon-mirror --serial <mirror-address>:5555 --package dev.glassworks.generic_android.legacy \
-  --ha-transport lan --runs 3 --out perf-mirror
+adb connect <device-address>:5555
+tools/perf/run.sh --frame <frame-id> --serial <device-address>:5555 \
+  --ha-transport lan --runs 3 --out perf-lan
 ```
 
 `--ha-transport auto` does the same only when `adb reverse` fails with that error, and keeps `adb reverse` everywhere else. The default stays `adb`, so the S1 and Pixel Tablet runs work exactly as before and their grades stay comparable. With the default, a device whose `adb reverse` fails stops the run before anything is graded and suggests `--ha-transport lan`.
@@ -93,12 +93,12 @@ tools/perf/run.sh --frame lululemon-mirror --serial <mirror-address>:5555 --pack
 | Where the fake listens | `127.0.0.1` | Your computer's LAN address (the one the camera video uses, from its default route, or `GW_PERF_WEBRTC_ADDR`), on that address only and only for the run. Never every address |
 | What the panel loads | `http://127.0.0.1:<port>/…` | `http://<LAN address>:<port>/…`: the test dashboard, the animation test page, the SurfaceFlinger check's page and the reference views |
 | `adb reverse` | Two ports, removed on exit | None made, none removed |
-| Camera video | `auto` picks `lan-udp`, `lan-turn` or `adb` | `auto` picks `lan-udp` when the panel's datagram arrives, and otherwise `lan-turn` (the relay over TCP). Android 6 has no `toybox nc` to ask with, so the Mirror gets `lan-turn`. `--webrtc-transport adb` is refused |
+| Camera video | `auto` picks `lan-udp`, `lan-turn` or `adb` | `auto` picks `lan-udp` when the panel's datagram arrives, and otherwise `lan-turn` (the relay over TCP).  `--webrtc-transport adb` is refused |
 | What your network carries | The cameras, when their video goes over the LAN, and the live updates on wireless adb | The fake's pages and live updates, and the cameras |
 
 **What the report says.** `ha_transport.json` records the choice (`transport`, `chosen_by` and `reason`, never the address). `report.json` gets `ha_transport`, `report.md` gets a **Home Assistant over the LAN** line, and the site summary gets `"ha_transport": "lan"`. The network check records `ha_over_lan` and counts the live updates as carried by your computer's network whatever adb runs over. A grade taken this way is therefore provisional when your computer's own link stalls, as with wireless adb ([The test computer's network](#the-test-computers-network)), and also when the network check couldn't run at all, since nothing then measured the network the fake's traffic crossed. Put the computer on a wired link for a grade you mean to publish.
 
-**What the panel needs.** The test hold takes a test dashboard on a local network IP address as well as on loopback: a private, link-local or unique local address, never a name and never a public address, and only while a test holds the screen. A dotted part with a leading zero (`010.0.0.1`) is refused, because Gecko reads it as octal and so as another, public address. Before the fake starts, the runner checks your computer's LAN address by the same rule. If the default route is a VPN's or a public address, the run stops and asks you to set `GW_PERF_WEBRTC_ADDR` to your computer's address on the panel's network. An older app takes loopback only, and the run stops with that reason before the graded part. While the hold lasts, the test dashboard's exact origin (its scheme, address and port) gets the microphone and camera without a prompt, as Home Assistant's does, but other ports on the same address don't. The legacy engine's lockdown holds pages to the test dashboard's origin, whatever its host, and Vitro follows that origin too. Over the LAN, the fake's address isn't one of Gecko's secure-context hosts (`127.0.0.1` is a secure context of its own). Nothing Clarity measures needs a secure context, and Home Assistant's frontend registers no service worker on either address.
+**What the panel needs.** The test hold takes a test dashboard on a local network IP address as well as on loopback: a private, link-local or unique local address, never a name and never a public address, and only while a test holds the screen. A dotted part with a leading zero (`010.0.0.1`) is refused, because Gecko reads it as octal and so as another, public address. Before the fake starts, the runner checks your computer's LAN address by the same rule. If the default route is a VPN's or a public address, the run stops and asks you to set `GW_PERF_WEBRTC_ADDR` to your computer's address on the panel's network. An older app takes loopback only, and the run stops with that reason before the graded part. While the hold lasts, the test dashboard's exact origin (its scheme, address and port) gets the microphone and camera without a prompt, as Home Assistant's does, but other ports on the same address don't.  Over the LAN, the fake's address isn't one of Gecko's secure-context hosts (`127.0.0.1` is a secure context of its own). Nothing Clarity measures needs a secure context, and Home Assistant's frontend registers no service worker on either address.
 
 ### What it changes on the device
 
@@ -114,8 +114,7 @@ tools/perf/run.sh --frame lululemon-mirror --serial <mirror-address>:5555 --pack
   and reads the answer: `am` exits 0 even when the kiosk didn't take the intent. If it didn't, the
   runner tries once more, then exits with status 3 and logs the command to send yourself. The hold's
   end ends it too, so a run killed with `SIGKILL` leaves the fake on screen for at most the rest of
-  the hold (30 minutes). The legacy engine (#198), which holds pages to one origin, restarts the app
-  when the test dashboard starts and ends. The fake's sign-in is stored in the page for its own address
+  the hold (30 minutes).  The fake's sign-in is stored in the page for its own address
   (`127.0.0.1:8089`) only. Before this, the runner set the kiosk's saved dashboard (`--es url`) and put
   it back after: that moved the panel's Home Assistant address, and since #496 a panel whose Home
   Assistant moved asks to sign in again. On the Pixel Tablet (2026-11-18) the graded runs failed on
@@ -205,10 +204,7 @@ tools/perf/run.sh --frame lululemon-mirror --serial <mirror-address>:5555 --pack
 
 ### The app is compiled first
 
-Clarity grades the app as your updates leave it: compiled. When the S1 or the Shelly Wall Display XL takes an update,
-the frame agent writes the app's baseline profile (with `profman` on Android 10 and 11, otherwise through
-ProfileInstaller) and then runs `cmd package compile -m speed-profile -f` (`frame-agent/glassworks_update.sh`). A generic tablet has no frame agent:
-Android's background dexopt compiles the app there, later, while the tablet is idle and charging. A test install
+Clarity grades the app as your updates leave it: compiled. On a generic device, Android's background dexopt compiles the app later, while the device is idle and charging. A test install
 (`adb install -r`) skips both, so the app runs mostly interpreted: on the S1 its compiled code was 498 KB instead of
 54 MB, and every timing was slower than a user's panel would show. Before the graded runs, `run.sh` does the same two
 steps over plain `adb shell`, waits for them (15 minutes at most), and lets the panel cool as usual before run 1.
@@ -220,8 +216,7 @@ the app's *reference* profile, the one `speed-profile` compiles from, and the co
 (`cmd package compile -m speed-profile -f --check-prof false`). On the S1 that gives 17.4 MB of compiled code every
 time. If `profman` fails or takes more than a minute, or the APK has no baseline profile, Clarity falls back to the
 broadcast and says so. It doesn't try `su`, since an `su` such as Magisk's can put a prompt on the panel's screen;
-`GW_PERF_SU=1` lets it. The frame agent's update, which runs as root, writes the profile the same way on Android 10
-and 11 and falls back to the broadcast the same way, so on those frames a grade measures the compile an update leaves.
+`GW_PERF_SU=1` lets it. 
 
 `device.json` records the compile state under `compile`: the dexopt line before (`before`) and after (`dexopt`),
 each with its ISA, status and reason, whether Clarity compiled the app (`clarity_compiled`), ProfileInstaller's
@@ -242,8 +237,7 @@ provisional. Android 6 has neither step and compiles an app in full when it inst
 ### Other Glassworks apps, and Android 6
 
 Clarity runs on any Glassworks app: the S1's (`sh.edm.s1kiosk`), the generic app
-(`dev.glassworks.generic_android`) and its legacy build (`dev.glassworks.generic_android.legacy`, the
-lululemon Mirror's Android 6). Give the app with `--package`.
+(`dev.glassworks.generic_android`). Give the app with `--package`.
 
 **The activity.** Clarity's extras go to the activity the kiosk runs in. The runner reads it from the app's
 most recent task (`realActivity=` in `dumpsys activity recents`, the same on Android 6 to 17): `.MainActivity`
@@ -253,7 +247,7 @@ alias, `dev.glassworks.generic.Launcher`, and the app drops extras that come thr
 after the app stops, until the device reboots. If the app hasn't run since then, the runner says so and asks for
 `--activity`.
 
-**Android 6** (checked on an API 23 arm64 emulator, 2026-11-18; the Mirror runs 6.0.1) lacks some of what the
+**Android 6** (checked on an API 23 arm64 emulator, 2026-11-18) lacks some of what the
 runner uses. What the runner does instead:
 
 | What | Android 6 | The runner |
@@ -263,9 +257,9 @@ runner uses. What the runner does instead:
 | `ps -A -o PID,NAME` | Ignores the options: its own columns (`USER PID PPID VSIZE RSS WCHAN PC S NAME`) | Reads the PID column by its header and the name last |
 | `pidof <package>` | Lists every process | Not used: the runner reads `ps` |
 | SurfaceFlinger's layer | Plain `SurfaceView`, without the app (Android 10: `SurfaceView - <pkg>/<activity>`, Android 12+: `SurfaceView[<pkg>/<activity>]`, Android 15+: below) | Takes plain `SurfaceView` while the app has a window listed: a kiosk is the only app on screen |
-| `dumpsys meminfo` | `65128 kB: name` instead of `65,128K: name`; the legacy engine's content process is `:tab32` | Reads both; `:tab<n>` is a tab process |
+| `dumpsys meminfo` | `65128 kB: name` instead of `65,128K: name` | Reads both |
 | `toybox nc` (camera video over the LAN) | No `nc` in toybox | The camera video goes over adb (`lanprobe.py` already falls back); over the LAN (`--ha-transport lan`) it takes the relay over TCP |
-| `adb reverse` over network adb (the Mirror, no cable) | `adb: error: more than one device/emulator`, also with `-s` and `-t` | `--ha-transport lan`: the fake over the LAN, no reverse ([Home Assistant over the LAN](#home-assistant-over-the-lan)) |
+| `adb reverse` over network adb (no cable) | `adb: error: more than one device/emulator`, also with `-s` and `-t` | `--ha-transport lan`: the fake over the LAN, no reverse ([Home Assistant over the LAN](#home-assistant-over-the-lan)) |
 | `cmd` | Not there | Not used |
 
 `screencap`, `wm size`, `input tap`/`swipe` with a duration, `am start -W`, `am force-stop`, `stat -c`,
@@ -338,21 +332,17 @@ so a step that goes back before the end isn't caught. Measured on the API 23 emu
 in every step, and it moved by 0.35 ms at most within one. Where logcat has `-v monotonic` (Android 7 and later, the S1, the tablet) nothing changes: the
 runner reads it as before.
 
-**The legacy engine's lockdown** (#198) loads pages only from the dashboard's origin, which it takes when its
-process starts. The animation test page opens on the fake Home Assistant's origin with `--es open`, so the
-legacy engine refuses it ("Lockdown: refused page from 127.0.0.1"). The runner sees that line, skips the
-animation test page (detail, not graded) and goes on.
+
 
 **No touchscreen.** `input tap` and `input swipe` inject touch events whether or not the device has a
 touchscreen. The API 23 emulator was set up without one (`hw.screen=no-touch`, which Android reports as
-`-touch`), with the Mirror's legacy build of the app (0.2.0). There (2026-11-18) the taps reached the page:
+`-touch`), with an older build of the app (0.2.0). There (2026-11-18) the taps reached the page:
 the first two views counted all their taps by the page's own `pointerdown`, and Event Timing measured them. But
 no swipe scrolled the page, on any view, while the same `input swipe` scrolled Android's own Settings list. So
-on a frame without a touchscreen, the legacy engine takes injected taps but doesn't scroll for injected swipes.
+on a frame without a touchscreen, the engine took injected taps but didn't scroll for injected swipes.
 
-**A frame without touch isn't graded on scrolling** (rubric 2, the maintainer, 2026-11-23). Nobody can scroll a
-Mirror, so the scroll task doesn't apply to it. A frame says it has no touch in its frame data:
-`frames/<id>/design/installer.json` `"touch": false` (the Mirror's), the same field Kiln reads, or its base frame's
+**A frame without touch isn't graded on scrolling** (rubric 2, the maintainer, 2026-11-23). Nobody can scroll a panel without touch, so the scroll task doesn't apply to it. A frame says it has no touch in its frame data:
+`frames/<id>/design/installer.json` `"touch": false`, or its base frame's
 (`design/frame.json` `base`); a frame that doesn't say, or that the repo doesn't know, has touch
 (`perflib.frame_touch`). Then:
 
@@ -370,8 +360,7 @@ Mirror, so the scroll task doesn't apply to it. A frame says it has no touch in 
 - The headline says nothing about scrolling; an A+ there says every *graded* task holds 60 fps on large dashboards.
 
 A frame with touch is graded exactly as before, and a missing scroll there is still "not measured" and provisional.
-This isn't a new protocol: on every frame with touch the runner does what it did, record for record, and on the Mirror
-the swipes it no longer sends never scrolled. A protocol marks results whose numbers mean something else, and no stored
+This isn't a new protocol: on every frame with touch the runner does what it did, record for record, and the swipes it no longer sends never scrolled. A protocol marks results whose numbers mean something else, and no stored
 result's do. #643 changed what the device does too (a SurfaceFlinger read every 0.3 s during each window on the
 tablet), within its protocol, for the same reason. A bump here would send the S1's and the Pixel Tablet's results to
 "re-measure" for a change that doesn't touch them. No frame without touch has a stored result.
