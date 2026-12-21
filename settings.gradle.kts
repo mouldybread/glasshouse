@@ -46,16 +46,13 @@ project(":synced-audio").projectDir = file("libs/synced-audio")
 include(":zip-listing")
 project(":zip-listing").projectDir = file("libs/zip-listing")
 
-// Glassworks modules (#21): the pane API, the core, engines and panes. The S1 app above depends on them.
+// Glassworks modules (#21): the pane API, the core, engines and panes. The generic app above depends on them.
 include(":glassworks-pane-api")
 project(":glassworks-pane-api").projectDir = file("pane-api")
 include(":glassworks-core")
 project(":glassworks-core").projectDir = file("core")
 include(":engine-gecko")
 project(":engine-gecko").projectDir = file("engines/engine-gecko")
-// The frozen GeckoView for Android 6-7, locked to the panel's Home Assistant (#198), and the S1 app built on it as
-// a debug-only test APK (dev.glassworks.s1.legacy) until the generic-android frame (#23) replaces it.
+// Vitro, the native renderer the app tries before Gecko.
 include(":engine-vitro")
 project(":engine-vitro").projectDir = file("engines/engine-vitro")
-// Vitro's WebRTC cameras on libs/ha-webrtc, for the apps that register them (libwebrtc is big).
-// The engine contract on emulators (docs/engine-contract.md): test code only, nothing ships.

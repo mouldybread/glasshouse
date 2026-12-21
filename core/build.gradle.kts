@@ -17,7 +17,7 @@ android {
 }
 
 // DeviceNamesTest reads a frame app's own tests and mockups and the shots they save (#502), which no compile task takes
-// in: a new Mirror shot, or one drawn from another frame, re-runs this module's tests instead of leaving them up to date.
+// in: a new shot, or one drawn from another frame, re-runs this module's tests instead of leaving them up to date.
 val frameMockups = fileTree(rootProject.file("frames")) { include("*/android/src/test/**/*.kt") }
 tasks.withType<Test>().configureEach {
     inputs.files(frameMockups).withPropertyName("frameMockups").withPathSensitivity(PathSensitivity.RELATIVE)
