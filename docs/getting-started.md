@@ -31,10 +31,10 @@ Glassworks has no setup screens to type into on the panel. You finish setup from
 
 1. **Network.** If the panel has no network, it says so and shows a button that opens Android's Wi-Fi settings.
 2. **Open Manage.** A panel with a network and no dashboard shows **Set up this panel** and an address such as `http://192.168.1.50:8099`. Open that address in a browser on another device.
-3. **Sign in with the panel's code.** Click **Show a code on the panel** and type the 6-digit code that appears on the panel's screen. The code works once and expires after 5 minutes.
+3. **Sign in with the access code.** Type the 6-digit access code from the panel's access code screen. The code stays the same until the app's data is cleared. To open that screen from your computer, run `adb shell am start -n com.tpn.glasshouse/dev.glassworks.manage.CodeActivity`.
 4. **Connect Home Assistant.** Open **Home Assistant & dashboard**. The panel looks for Home Assistant on its own and fills in the address (for example `http://homeassistant.local:8123`); correct it if needed. Then, in Home Assistant, open your profile, go to **Security**, create a **long-lived access token**, and paste it into **Home Assistant access token**. The panel then shows your dashboard.
 
-More about this page, including how the code and sessions work, is in [The Manage page](manage.md#set-up-over-the-network).
+More about this page, including how the access code and sessions work, is in [The Manage page](manage.md#set-up-over-the-network).
 
 ## 3. Add the panel in Home Assistant
 

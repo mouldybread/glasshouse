@@ -26,7 +26,7 @@ The interface adapts cleanly to mobile browsers (folding navigation behind the `
 A new panel has no Home Assistant yet, so you finish setup from a phone or laptop on the same network:
 
 1. **Open Manage.** With a network and no dashboard yet, the panel shows **Set up this panel** and the address to open, such as `http://192.168.1.50:8099`. Open it in a browser on another device. If the panel has no network, it says so and offers a button that opens Android's Wi-Fi settings.
-2. **Sign in with the panel's code.** Click **Show a code on the panel** and type the 6-digit code that appears on the panel's screen. The code works once and expires after 5 minutes. Check **Remember this browser for 30 days** to stay signed in.
+2. **Sign in with the access code.** Type the panel's 6-digit access code into the sign-in page. The code is on the panel's access code screen. To open that screen from a computer, run `adb shell am start -n com.tpn.glasshouse/dev.glassworks.manage.CodeActivity` (use `com.tpn.glasshouse.debug` for a debug build). Check **Remember this browser for 30 days** to stay signed in.
 3. **Connect Home Assistant.** Open **Home Assistant & dashboard**. The panel looks for Home Assistant on its own and fills in the address (for example `http://homeassistant.local:8123`); correct it if needed. Then, in Home Assistant, open your profile, go to **Security**, create a **long-lived access token**, and paste it into **Home Assistant access token**.
 4. **Pick a dashboard,** if your Home Assistant has custom dashboards.
 5. **Add the panel in Home Assistant.** It appears under **Settings -> Devices & services** as a discovered ESPHome device; see [Getting started](getting-started.md#3-add-the-panel-in-home-assistant).
@@ -41,12 +41,11 @@ Manage renders live values when each page loads rather than streaming updates ov
 
 ## Signing in
 
-Manage offers two ways to authenticate:
-
-1. **Continue with Home Assistant (recommended):** Redirects to your local Home Assistant login page so the panel never sees your password. Only **Home Assistant administrators** are granted access. Manage only talks to Home Assistant addresses on your local network (private IP or `.local` hostname)—never public or Nabu Casa URLs.
-2. **Show a code on the panel:** Use this fallback if Home Assistant is offline. The panel displays a one-time 6-digit code for 5 minutes; enter it in your browser to sign in. *(If you sign in with a code before configuring a Home Assistant URL, that session resets once Home Assistant is configured.)*
+A browser that isn't signed in sees the sign-in page at every address of the panel's Manage server. It asks for the panel's **access code**: six digits, made the first time they are needed and kept in the app's private storage until the app's data is cleared. The panel shows the code on its access code screen, so signing in takes someone who can see the panel or run adb on it. The page has no scripts, checks the host like the rest of Manage (blocking DNS rebinding), and takes a code only from a form on the page itself. Spaces in the code are ignored.
 
 Check **Remember this browser for 30 days** to stay signed in across browser restarts; otherwise your session ends when you close the browser (or after 12 hours). You can review and revoke active browser sessions anytime on the **Security** page. Changing the panel's Home Assistant address automatically signs out all active Manage sessions.
+
+Wrong codes are limited for every browser together: 10 wrong tries within 15 minutes lock code entry until the oldest of them is 15 minutes old, and the page says the time it opens again. The sign-in page counts the tries left after a wrong code. Each wrong code, each lockout and each sign-in is recorded in the **Log**.
 
 **Reboot safety:** Clicking **Reboot** always requires confirming a 6-digit code on the panel itself, since a reboot takes the panel offline for a while.
 
@@ -67,6 +66,7 @@ Manage is built to stay safe on a home LAN with minimal attack surface:
 
 - **Administrator-only verification:** Non-admin Home Assistant tokens are revoked immediately. An admin token is kept strictly in RAM for the duration of your browser session (so **All panels** does not prompt again), never written to disk, logs, or diagnostics, and revoked automatically in Home Assistant when you sign out, when the session expires, or when Manage stops. *(If the app crashes or restarts unexpectedly, you can revoke any leftover token under your Home Assistant profile → Security → Refresh tokens.)* The panel's own dashboard login token is completely separate and never exposed to Manage.
 - **Hardened session cookies & CSRF protection:** Session cookies are `HttpOnly` and `SameSite=Strict`, and the panel stores only a hash of each cookie. Every form validates both `Origin` and a per-session CSRF token (the only cross-panel endpoint is `/manage/ha/token`, which verifies a Home Assistant admin token directly with Home Assistant).
+- **Access code limits:** The access code is compared in constant time, and 10 wrong tries from all browsers together within 15 minutes lock entry (see [Signing in](#signing-in)).
 - **Brute-force and spam limits:** Panel codes work once for a single browser and expire after 5 minutes. Five wrong guesses invalidate a code, 10 wrong guesses in 15 minutes pause code entry, and global rate limits cap new codes to 6 every 10 minutes (with a 30-second cooldown) so nobody can spam the wall screen.
 - **Host header & timeout guards:** Requests must finish within 10 seconds and must target the panel's own IP address or local hostname, blocking DNS rebinding.
 - **Zero third-party scripts & strict CSP:** Every page except **All panels** runs with zero JavaScript at all; **All panels** loads only a single local script served by the panel itself under a strict Content-Security-Policy.
@@ -83,7 +83,7 @@ Use Manage only on a trusted home network.
 
 ## For developers
 
-The HTTP server lives in `dev.glassworks.manage.ManageServer`, backed by each frame's `ManageHost` implementation. See the [Pane API / Core README](../pane-api/src/main/java/dev/glassworks/README.md#the-manage-page) for integration details.
+The HTTP server lives in `dev.glassworks.manage.ManageServer`, backed by each frame's `ManageHost` implementation. The access code is `AccessCode` and its sign-in page is `AccessLogin`, which answers every request of a browser that has no session before `ManageServer` does. `CodeActivity` is the screen that shows the code. See the [Pane API / Core README](../pane-api/src/main/java/dev/glassworks/README.md#the-manage-page) for integration details.
 
 ## Other panels, through Home Assistant
 

@@ -9,7 +9,7 @@ Guides for setting up and using Glassworks every day on any supported panel.
 | Guide | What it covers |
 |---|---|
 | [Getting started](getting-started.md) | What Glassworks is, supported devices, installing the app, connecting it to Home Assistant, and picking your dashboard |
-| [The Manage page](manage.md) | Managing your panel from a browser at `http://<panel>:8099/`: first-time setup, settings, logs, diagnostics, and managing multiple panels |
+| [The Manage page](manage.md) | Managing your panel from a browser at `http://<panel>:8099/`: first-time setup, the access-code sign-in, settings, logs, diagnostics, and managing multiple panels |
 | [ESPHome entities](esphome.md) | Complete reference for every sensor, switch, control, and action your panel exposes to Home Assistant |
 | [Blueprints](blueprints.md) | Ready-made Home Assistant automations for night mode, doorbells, interactive questions, and motion-triggered lights |
 | [Updating and removing Glassworks](updates.md) | Installing a newer version with adb or Obtainium, moving from a development build, and uninstalling |
@@ -33,7 +33,9 @@ Architecture, design philosophy, pane and frame development, standalone librarie
 | [Clarity benchmark spec](perf.md) | Full Clarity benchmark specification, scoring rubric, and `tools/perf/run.sh` runner reference |
 | [Panel secrets and security](secrets.md) | How credentials and keys are sealed with the Android Keystore, and threat-model boundaries |
 | [Text and languages (i18n)](i18n.md) | Glassworks is English only: how text is stored in catalogs, how code asks for it, and the CI check |
-| [APK size budgets](size.md) | Per-frame and per-pane APK size tracking and CI budgets |
+| [Running the tests](testing.md) | The unit-test commands, running them with `TZ=UTC` and a UTF-8 locale, and the known failures |
+| [Keeping Vitro in step with upstream](vitro-sync.md) | How the Vitro copy is kept identical to upstream `main`, where fork-only changes go, and how to update it |
+| [APK size budgets](size.md) | Splitting a release APK into parts and checking it against its size budget by hand |
 | [CI workflows](ci.md) | Which CI jobs run for each change, required checks, and adding new jobs |
 | [Releasing](releasing.md) | How to build, sign and name a generic app release, plus library and npm publishing |
 | [Branding](branding.md) | Official Glassworks logos, badges, banners, and usage rules |
