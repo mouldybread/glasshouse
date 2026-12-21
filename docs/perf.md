@@ -93,12 +93,12 @@ tools/perf/run.sh --frame <frame-id> --serial <device-address>:5555 \
 | Where the fake listens | `127.0.0.1` | Your computer's LAN address (the one the camera video uses, from its default route, or `GW_PERF_WEBRTC_ADDR`), on that address only and only for the run. Never every address |
 | What the panel loads | `http://127.0.0.1:<port>/…` | `http://<LAN address>:<port>/…`: the test dashboard, the animation test page, the SurfaceFlinger check's page and the reference views |
 | `adb reverse` | Two ports, removed on exit | None made, none removed |
-| Camera video | `auto` picks `lan-udp`, `lan-turn` or `adb` | `auto` picks `lan-udp` when the panel's datagram arrives, and otherwise `lan-turn` (the relay over TCP).  `--webrtc-transport adb` is refused |
+| Camera video | `auto` picks `lan-udp`, `lan-turn` or `adb` | `auto` picks `lan-udp` when the panel's datagram arrives, and otherwise `lan-turn` (the relay over TCP). `--webrtc-transport adb` is refused |
 | What your network carries | The cameras, when their video goes over the LAN, and the live updates on wireless adb | The fake's pages and live updates, and the cameras |
 
 **What the report says.** `ha_transport.json` records the choice (`transport`, `chosen_by` and `reason`, never the address). `report.json` gets `ha_transport`, `report.md` gets a **Home Assistant over the LAN** line, and the site summary gets `"ha_transport": "lan"`. The network check records `ha_over_lan` and counts the live updates as carried by your computer's network whatever adb runs over. A grade taken this way is therefore provisional when your computer's own link stalls, as with wireless adb ([The test computer's network](#the-test-computers-network)), and also when the network check couldn't run at all, since nothing then measured the network the fake's traffic crossed. Put the computer on a wired link for a grade you mean to publish.
 
-**What the panel needs.** The test hold takes a test dashboard on a local network IP address as well as on loopback: a private, link-local or unique local address, never a name and never a public address, and only while a test holds the screen. A dotted part with a leading zero (`010.0.0.1`) is refused, because Gecko reads it as octal and so as another, public address. Before the fake starts, the runner checks your computer's LAN address by the same rule. If the default route is a VPN's or a public address, the run stops and asks you to set `GW_PERF_WEBRTC_ADDR` to your computer's address on the panel's network. An older app takes loopback only, and the run stops with that reason before the graded part. While the hold lasts, the test dashboard's exact origin (its scheme, address and port) gets the microphone and camera without a prompt, as Home Assistant's does, but other ports on the same address don't.  Over the LAN, the fake's address isn't one of Gecko's secure-context hosts (`127.0.0.1` is a secure context of its own). Nothing Clarity measures needs a secure context, and Home Assistant's frontend registers no service worker on either address.
+**What the panel needs.** The test hold takes a test dashboard on a local network IP address as well as on loopback: a private, link-local or unique local address, never a name and never a public address, and only while a test holds the screen. A dotted part with a leading zero (`010.0.0.1`) is refused, because Gecko reads it as octal and so as another, public address. Before the fake starts, the runner checks your computer's LAN address by the same rule. If the default route is a VPN's or a public address, the run stops and asks you to set `GW_PERF_WEBRTC_ADDR` to your computer's address on the panel's network. An older app takes loopback only, and the run stops with that reason before the graded part. While the hold lasts, the test dashboard's exact origin (its scheme, address and port) gets the microphone and camera without a prompt, as Home Assistant's does, but other ports on the same address don't. Over the LAN, the fake's address isn't one of Gecko's secure-context hosts (`127.0.0.1` is a secure context of its own). Nothing Clarity measures needs a secure context, and Home Assistant's frontend registers no service worker on either address.
 
 ### What it changes on the device
 
@@ -114,7 +114,7 @@ tools/perf/run.sh --frame <frame-id> --serial <device-address>:5555 \
   and reads the answer: `am` exits 0 even when the kiosk didn't take the intent. If it didn't, the
   runner tries once more, then exits with status 3 and logs the command to send yourself. The hold's
   end ends it too, so a run killed with `SIGKILL` leaves the fake on screen for at most the rest of
-  the hold (30 minutes).  The fake's sign-in is stored in the page for its own address
+  the hold (30 minutes). The fake's sign-in is stored in the page for its own address
   (`127.0.0.1:8089`) only. Before this, the runner set the kiosk's saved dashboard (`--es url`) and put
   it back after: that moved the panel's Home Assistant address, and since #496 a panel whose Home
   Assistant moved asks to sign in again. On the Pixel Tablet (2026-11-18) the graded runs failed on
@@ -204,10 +204,8 @@ tools/perf/run.sh --frame <frame-id> --serial <device-address>:5555 \
 
 ### The app is compiled first
 
-Clarity grades the app as your updates leave it: compiled. On a generic device, Android's background dexopt compiles the app later, while the device is idle and charging. A test install
-(`adb install -r`) skips both, so the app runs mostly interpreted: on the S1 its compiled code was 498 KB instead of
-54 MB, and every timing was slower than a user's panel would show. Before the graded runs, `run.sh` does the same two
-steps over plain `adb shell`, waits for them (15 minutes at most), and lets the panel cool as usual before run 1.
+Clarity grades the app as your updates leave it: compiled. On a generic device, Android's background dexopt compiles the app later, while the device is idle and charging. A test install (`adb install -r`) skips the compile, so the app runs mostly interpreted: on the S1 its compiled code was 498 KB instead of
+54 MB, and every timing was slower than a user's panel would show. Before the graded runs, `run.sh` writes the app's baseline profile (with `profman` on Android 10 and 11, otherwise through ProfileInstaller) and runs `cmd package compile -m speed-profile -f` over plain `adb shell`, waits for them (15 minutes at most), and lets the panel cool as usual before run 1.
 
 On Android 10 and 11, where adb's shell runs as root (`adb root`, as on the S1), Clarity writes the profile a surer way. ProfileInstaller writes
 the app's *current* profile, which Android's own profile saver also reads and rewrites, and the two can race: the
@@ -331,8 +329,6 @@ longer line up with SurfaceFlinger's frames. The check compares the offset at th
 so a step that goes back before the end isn't caught. Measured on the API 23 emulator (2026-11-18), in a `--quick` run: the offset's error was 0.76 to 1.9 ms
 in every step, and it moved by 0.35 ms at most within one. Where logcat has `-v monotonic` (Android 7 and later, the S1, the tablet) nothing changes: the
 runner reads it as before.
-
-
 
 **No touchscreen.** `input tap` and `input swipe` inject touch events whether or not the device has a
 touchscreen. The API 23 emulator was set up without one (`hw.screen=no-touch`, which Android reports as
