@@ -20,8 +20,8 @@
 
 
 
-This fork is a heavily reduced version that targets plain Android only. It leaves out the onboarding flow and OAuth. In their place is a simple control panel for setup and settings, and Home Assistant sign-in uses a long-lived access token.
+This fork is a heavily reduced version that targets plain Android only. It leaves out almost all features, leaving just Dashboard rendering (Gecko or Vitro) and ESPHome. 
 
-The original app's onboarding didn't work for me because my Home Assistant is multihomed. The original also has a whole slew of features I'll never need. I just want an app that renders Home Assistant dashboards efficiently on my edge devices, so this is it.
+I just want an app that renders Home Assistant dashboards efficiently on my Android edge devices, so this is it. It's a minimum viable version at the moment and rough around the edges.
 
-It's a minimum viable version at the moment, and rough around the edges.
+Gecko rendering is working well. I haven't tested Vitro so much, but it should work within its own limitations.
