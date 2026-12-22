@@ -68,7 +68,7 @@ over a newer one. Don't add a path that writes plaintext back for older builds.
 ## Libraries
 
 The libraries in `libs/` go to Maven Central as `dev.glassworks:<name>` (#153): `esphome-api` (a jar),
-`esphome-api-android`, `sendspin` and `synced-audio` (AARs). `zip-listing` (a jar) is set up the same way but not released yet. Each has its own semver version, in `version=` in
+`esphome-api-android` (an AAR). `zip-listing` (a jar) is set up the same way but not released yet. Each has its own semver version, in `version=` in
 `libs/<name>/gradle.properties`, and its own `libs/<name>/CHANGELOG.md`, apart from the app's. Each
 release ships the jar or AAR, a sources jar, a KDoc jar (Dokka), the POM (MIT, the GlassworksHQ org as
 developer) and a `.asc` signature for each. The licence is in the jar as `META-INF/LICENSE`. Their
@@ -146,7 +146,7 @@ check skips any other tag (`Releases.tagVersion`). So a library tag never makes 
    GitHub's web page instead, **untick "Set as the latest release"**: panels on 0.4.3 read
    `releases/latest`, which must stay the app's release.
 
-Release `esphome-api` before `esphome-api-android`, `sendspin` and `voice`: the workflow refuses a library whose
+Release `esphome-api` before `esphome-api-android` and `voice`: the workflow refuses a library whose
 `dev.glassworks` dependency isn't on Maven Central yet, or isn't the artifact it was built against: a dependency whose
 sources, API dump, build file, `gradle.properties` or consumer rules changed since its tag, directly or through another
 `dev.glassworks` library it uses (`tools/release/check-lib-deps.py`), means release that one again first.
@@ -174,7 +174,7 @@ Every PR that touches `libs/`, the Gradle build or these scripts runs a dry run 
 
 ```sh
 ./gradlew publishToMavenLocal                        # no key: unsigned
-tools/release/check-lib-artifact.sh esphome-api      # and esphome-api-android, sendspin, synced-audio
+tools/release/check-lib-artifact.sh esphome-api      # and esphome-api-android
 tools/release/lib-consumer-check.sh                  # fresh apps build against them (below)
 ```
 

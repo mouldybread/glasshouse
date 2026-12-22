@@ -11,7 +11,6 @@ import java.net.Socket
 import java.net.URI
 import java.security.MessageDigest
 import java.security.SecureRandom
-import javax.net.ssl.HttpsURLConnection
 import javax.net.ssl.SSLSocket
 import javax.net.ssl.SSLSocketFactory
 
@@ -333,12 +332,9 @@ public class WsClient private constructor(
                     val ssl = (SSLSocketFactory.getDefault() as SSLSocketFactory)
                         .createSocket(plain, host, port, true) as SSLSocket
                     s = ssl
-                    if ((android.os.Build.VERSION.SDK_INT >= 24)) ssl.sslParameters = ssl.sslParameters.apply { endpointIdentificationAlgorithm = "HTTPS" }
+                    ssl.sslParameters = ssl.sslParameters.apply { endpointIdentificationAlgorithm = "HTTPS" }
                     ssl.soTimeout = connectTimeoutMs
                     ssl.startHandshake()
-                    if (!(android.os.Build.VERSION.SDK_INT >= 24) && !HttpsURLConnection.getDefaultHostnameVerifier().verify(host, ssl.session)) {
-                        throw IOException("certificate doesn't match $host")
-                    }
                 }
                 s.soTimeout = readTimeoutMs
                 val input = BufferedInputStream(s.getInputStream(), 64 * 1024)

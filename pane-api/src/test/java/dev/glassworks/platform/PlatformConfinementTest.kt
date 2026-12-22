@@ -34,7 +34,7 @@ class PlatformConfinementTest {
 
     @Test
     fun `each library reads SDK_INT only in its own Compat file`() {
-        assertTrue("scan found no libraries", RepoFiles.libraries.size >= 4)
+        assertTrue("scan found no libraries", RepoFiles.libraries.size >= 3)
         val found = violations(RepoFiles.code(atLeast = 20, inModules = RepoFiles.libraries)) { it.name == "Compat.kt" }
         assertTrue("SDK_INT outside a library's Compat.kt:\n${found.joinToString("\n")}", found.isEmpty())
     }
@@ -42,6 +42,5 @@ class PlatformConfinementTest {
     @Test
     fun `the scan sees the places that are allowed to read it`() {
         assertTrue(RepoFiles.source("dev/glassworks/platform/Platform.kt").readText().contains("SDK_INT"))
-        assertTrue(RepoFiles.source("dev/glassworks/sendspin/Compat.kt").readText().contains("SDK_INT"))
     }
 }

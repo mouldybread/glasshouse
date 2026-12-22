@@ -51,7 +51,6 @@ configurations.matching { "AndroidTest" in it.name || it.name.startsWith("androi
 
 dependencies {
     api(project(":glassworks-core"))
-    implementation(project(":sendspin")) // WsClient for HA WebSocket data plane
     // Live cameras: HA's HLS stream on ExoPlayer (the version core already ships).
     implementation("androidx.media3:media3-exoplayer:1.11.1")
     implementation("androidx.media3:media3-exoplayer-hls:1.11.1")
