@@ -55,12 +55,13 @@ class CheckRepoRulesTest(unittest.TestCase):
     def test_catches_unpaired_brand_images_and_shields(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
-            p = root / 'README.md'
+            p = root / 'docs/guide.md'
+            p.parent.mkdir(parents=True)
             p.write_text(
                 '<img src="https://www.glassworks.dev/brand/banner-core-on-dark.svg">\n'
                 '![](https://img.shields.io/badge/license-MIT-blue)\n'
             )
-            hits = MOD.check_brand_markdown(root, ['README.md'])
+            hits = MOD.check_brand_markdown(root, ['docs/guide.md'])
             self.assertEqual(len(hits), 2)
 
     def test_catches_pr_ref_and_lab_date_in_user_docs(self):
