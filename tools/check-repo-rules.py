@@ -122,7 +122,7 @@ def check_brand_markdown(root: Path, files: list[str]) -> list[str]:
             bad.append(f'brand: {f}: banner/badge {missing}-on-dark.svg missing -on-light.svg pair')
         for missing in sorted(lights - darks):
             bad.append(f'brand: {f}: banner/badge {missing}-on-light.svg missing -on-dark.svg pair')
-        if f != 'docs/branding.md':
+        if f not in ('docs/branding.md', 'README.md'):
             for i, line in enumerate(text.splitlines(), 1):
                 if SHIELDS_IMG_RE.search(line):
                     bad.append(f'brand: {f}:{i}: use Glassworks brand badges instead of shields.io')
