@@ -161,7 +161,7 @@ internal class IngressSockets(
         if (!https) return raw
         try {
             val tls = tlsFactory().createSocket(raw, host, port, true) as SSLSocket
-            Platform.checkHostInHandshake(tls)
+            if (!dev.glassworks.platform.HaTls.applies(host)) Platform.checkHostInHandshake(tls)
             tls.soTimeout = HANDSHAKE_TIMEOUT_MS
             tls.startHandshake()
             if (!verifier().verify(host, tls.session)) {

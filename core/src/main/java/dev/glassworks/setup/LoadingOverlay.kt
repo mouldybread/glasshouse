@@ -90,6 +90,18 @@ class LoadingOverlay(
     }
     private val action = g.ghost("").apply { visibility = View.GONE; setOnClickListener { onAction?.invoke() } }
 
+    private val foot = TextView(context).apply {
+        setTextColor(Glass.FA)
+        includeFontPadding = false
+        gravity = Gravity.CENTER
+        setSingleLine()
+        visibility = View.GONE
+    }
+
+    /** A small line above the status: where to open Manage and the access code, while the panel connects to Home Assistant. */
+    var footer: String = ""
+        set(v) { if (field != v) { field = v; foot.text = v; foot.visibility = if (v.isEmpty()) View.GONE else View.VISIBLE } }
+
     /** The boot's device line, in its small spaced capitals ("" without a boot frame). */
     private val deviceLine = bootRest?.line?.uppercase().orEmpty()
 
@@ -108,6 +120,7 @@ class LoadingOverlay(
         addView(stack)
         addView(word)
         addView(line)
+        addView(foot)
         addView(action, LayoutParams(-2, -2))
         addView(rest) // on top: the first frame is exactly the boot's; the live screen shows as it fades
         visibility = View.GONE
@@ -124,6 +137,7 @@ class LoadingOverlay(
         rest.drawable?.let { d -> rest.measure(MeasureSpec.makeMeasureSpec(d.intrinsicWidth, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(d.intrinsicHeight, MeasureSpec.EXACTLY)) }
         measureExact(word, w, (WORD_CSS * WORD_LINE * scale).toInt())
         measureExact(line, w, (LINE_CSS * 1.6f * scale).toInt())
+        measureExact(foot, w, (LINE_CSS * 1.6f * scale).toInt())
     }
 
     override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
@@ -142,6 +156,7 @@ class LoadingOverlay(
         val deviceMid = (viewH - DEVICE_BOTTOM - DEVICE_CSS / 2) * scale
         val lineTop = (deviceMid - line.measuredHeight / 2f).toInt()
         line.layout(0, lineTop, w, lineTop + line.measuredHeight)
+        foot.layout(0, lineTop - foot.measuredHeight, w, lineTop)
         // Offline's one way out: between the wordmark and the line.
         action.measure(MeasureSpec.makeMeasureSpec(w, MeasureSpec.AT_MOST), MeasureSpec.makeMeasureSpec(h, MeasureSpec.AT_MOST))
         val ay = ((wordTop + word.measuredHeight + lineTop) / 2f - action.measuredHeight / 2f).toInt()
@@ -324,6 +339,8 @@ class LoadingOverlay(
         super.onSizeChanged(w, h, oldw, oldh)
         word.setTextSize(TypedValue.COMPLEX_UNIT_PX, WORD_CSS * scale())
         word.typeface = Inter.typeface(context, 200, WORD_CSS, opticalSize = 14)
+        foot.setTextSize(TypedValue.COMPLEX_UNIT_PX, LINE_CSS * scale())
+        foot.typeface = Inter.typeface(context, Inter.REGULAR, LINE_CSS)
         styleLine(boot = line.text.isNotEmpty() && line.text == deviceLine)
     }
 

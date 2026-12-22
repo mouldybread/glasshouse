@@ -85,6 +85,7 @@ class CoreSettings(
                     }
                 }
             },
+            switch("Accept invalid certificate", "Trust Home Assistant even if its HTTPS certificate is self-signed, expired or for another name. Anyone on your network could then pose as Home Assistant and read the panel's access token.", { prefs.acceptInvalidCert }) { prefs.acceptInvalidCert = it },
             SettingsItem.SignIn(settingsText("settings.dashboard.token"), isSet = { dev.glassworks.auth.HaAuth.signedIn }, askUser = false) { pair, done ->
                 val token = pair?.second
                 when {
@@ -292,7 +293,7 @@ class CoreSettings(
 
         /** About's ask for a star on GitHub: the same words as Kiln's and glassworks.dev's. */
         val STAR_TITLE: String get() = settingsText("settings.about.star")
-        const val STAR_ADDRESS = "github.com/GlassworksHQ/glassworks"
+        const val STAR_ADDRESS = "github.com/mouldybread/glasshouse"
 
         /** 1.25, 1.5, 2: no trailing zeros. */
         fun number(v: Float): String = String.format(Locale.ROOT, "%.2f", v).trimEnd('0').trimEnd('.')

@@ -1,0 +1,11 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head>
+<body style="margin:0;background:#0a0b0f;color:#a1a1aa;font:16px system-ui,sans-serif;display:flex;align-items:center;justify-content:center;height:100vh">
+<p id="m">Connecting…</p>
+<script>
+document.addCertException(true).then(
+  function () { location.reload(); },
+  function (e) { document.getElementById("m").textContent = "Home Assistant's certificate can't be accepted: " + e; }
+);
+</script>
+</body></html>

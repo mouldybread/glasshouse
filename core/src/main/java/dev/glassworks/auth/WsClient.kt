@@ -329,10 +329,10 @@ public class WsClient private constructor(
             try {
                 plain.tcpNoDelay = true
                 if (tls) {
-                    val ssl = (SSLSocketFactory.getDefault() as SSLSocketFactory)
+                    val ssl = dev.glassworks.platform.HaTls.wrap(SSLSocketFactory.getDefault() as SSLSocketFactory)
                         .createSocket(plain, host, port, true) as SSLSocket
                     s = ssl
-                    ssl.sslParameters = ssl.sslParameters.apply { endpointIdentificationAlgorithm = "HTTPS" }
+                    ssl.sslParameters = ssl.sslParameters.apply { endpointIdentificationAlgorithm = if (dev.glassworks.platform.HaTls.applies(host)) null else "HTTPS" }
                     ssl.soTimeout = connectTimeoutMs
                     ssl.startHandshake()
                 }
