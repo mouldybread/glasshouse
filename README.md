@@ -1,3 +1,10 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/glasshouse-logo-dark.svg">
+    <img src="docs/images/glasshouse-logo-light.svg" alt="Glasshouse" width="160">
+  </picture>
+</p>
+
 # Glasshouse: Glassworks, but slimmed
 
 A fork of the amazing [Glassworks](https://github.com/GlassworksHQ/glassworks).

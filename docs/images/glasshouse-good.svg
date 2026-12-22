@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="172.8" height="172.8" viewBox="0 0 172.8 172.8" role="img" aria-label="Glasshouse: good">
+  <title>Glasshouse: good</title>
+  <defs>
+    <linearGradient id="line" gradientUnits="userSpaceOnUse" x1="44" y1="40" x2="129" y2="133">
+      <stop offset="0" stop-color="#A7F3D0"/>
+      <stop offset="0.55" stop-color="#6EE7B7"/>
+      <stop offset="1" stop-color="#5EEAD4"/>
+    </linearGradient>
+    <filter id="glow" filterUnits="userSpaceOnUse" x="0" y="0" width="172.8" height="172.8" color-interpolation-filters="sRGB">
+      <feGaussianBlur in="SourceGraphic" stdDeviation="6" result="wide"/>
+      <feGaussianBlur in="SourceGraphic" stdDeviation="2.6" result="tight"/>
+      <feComponentTransfer in="wide" result="wideBright"><feFuncA type="linear" slope="0.8"/></feComponentTransfer>
+      <feComponentTransfer in="tight" result="tightBright"><feFuncA type="linear" slope="0.7"/></feComponentTransfer>
+      <feMerge><feMergeNode in="wideBright"/><feMergeNode in="tightBright"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+  </defs>
+  <rect width="172.8" height="172.8" rx="38" fill="#0B0C11"/>
+  <rect x="1.1" y="1.1" width="170.60000000000002" height="170.60000000000002" rx="36.9" fill="none" stroke="#F4F4F5" stroke-opacity="0.14" stroke-width="2.2"/>
+  <path d="M48.4 129.5V77.5L86.4 43.5L124.4 77.5V129.5Z" fill="none" stroke="url(#line)" stroke-opacity="0.92" stroke-width="5" stroke-linejoin="round" stroke-linecap="round" filter="url(#glow)"/>
+</svg>
