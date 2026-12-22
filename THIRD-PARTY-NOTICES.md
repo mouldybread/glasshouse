@@ -255,10 +255,6 @@ so they could never run. Passkey sign-in is therefore not available in the kiosk
 - Bouncy Castle `bcpkix-jdk18on` 1.80 (Bouncy Castle Licence, MIT-style) makes made-up certificates in
   `HttpsTrustTest`, a unit test only. `pane-api/src/test/resources/dev/glassworks/platform/githubusercontent-chain-2026-11-16.pem`
   is the public certificate chain `raw.githubusercontent.com` served on 2026-11-16, a test fixture.
-- `panes/assist/src/test/resources/mww_clip.wav` (a unit test fixture, not in the APK): speech
-  synthesised with Piper's `en_US-kristin-medium` voice (https://huggingface.co/rhasspy/piper-voices,
-  MIT; trained from scratch on public-domain LibriVox recordings) by `tools/voice/mww_reference.py`.
-  No recording of a person.
 - `engines/engine-vitro/src/test/ha-frontend/hass-types.ts` (Vitro's island contract test, not in the APK): the
   `HomeAssistant` interfaces of home-assistant/frontend's `src/types.ts` (commit
   `421f8b19861cacc162da79a0459f522db2c1ec30`) and the public members of home-assistant-js-websocket's `Connection`
