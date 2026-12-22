@@ -87,14 +87,11 @@ if (!library) {
  */
 fun Test.readsRepoFiles(repo: File) {
     val readsDocs = project.path in setOf(":glassworks-core", ":pane-camera")
-    // ApkAbiListsTest reads the workflows, every frame's frame.json and frame-abis.sh; WakeWordsTest the host
-    // fetch script.
+    // ApkAbiListsTest reads the workflows, every frame's frame.json and frame-abis.sh.
     inputs.files(File(repo, ".github/workflows")).withPropertyName("workflows")
         .withPathSensitivity(PathSensitivity.RELATIVE)
     inputs.files(fileTree(File(repo, "frames")) { include("*/design/frame.json") }, File(repo, "tools/release/frame-abis.sh"))
         .withPropertyName("frameAbis").withPathSensitivity(PathSensitivity.RELATIVE)
-    inputs.files(File(repo, "tools/voice/fetch-models.sh")).withPropertyName("fetchModels")
-        .withPathSensitivity(PathSensitivity.NONE)
     val roots = listOf("libs", "core", "pane-api", "engines", "panes", "frames") // RepoFiles.SEARCH, by top folder
     inputs.files(roots.map { dir ->
         fileTree(File(repo, dir)) {

@@ -30,7 +30,6 @@ Glassworks is not a thin WebView wrapper. Most of the hard work lives in five la
 - **Unlocking hardware with a way back to stock:**
   - **Aqara Panel Hub S1 Plus:** Completely sealed out of the box—unlocked from scratch via Allwinner FEL recovery, UART serial bring-up, and DDR4 timing work (upstreamed to U-Boot). Kiln double-reads and hashes stock partitions before writing, verifies every write by read-back, and restores stock Aqara firmware cleanly (S1 Plus research).
   - **lululemon Studio Mirror (Qualcomm MSM8916, stock 1.x):** Previously only modifiable via a destructive, one-way image flash. Using a `userdata`-only fastboot probe app, `FS_IOC_FIEMAP` block mapping, and a root `dpmd` kernel-module dump, we extracted untouched raw `system` and `boot` images for the first time—unlocking an experimental browser-based **stock-in-place** patcher (in-browser DEX 035 string-table patching, silent Device Owner updates, and a byte-exact restore point back to stock firmware alongside the community Glass Panes image) (Mirror stock-probe research).
-- **Permanent open research:** Over 60 hardware research notes live in [docs/research/](research/README.md), including exact commands, redacted outputs, confidence tags, and dead ends.
 
 ### 2. Zero-`su` root boundary and defense-in-depth security
 
@@ -64,4 +63,3 @@ Every 1.0 panel updates automatically under Home Assistant's *Settings → Updat
 - [Glassworks Principles](principles.md) — design rules and explicit non-goals
 - [Getting Started](getting-started.md) — install Glassworks with Kiln
 - Developers — how frames and panes fit together
-- [Open Hardware Research](research/README.md) — teardowns, boot chains, and bring-up logs

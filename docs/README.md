@@ -48,7 +48,6 @@ The Android app internals are documented in [frames/generic-android/README.md](.
 
 Reverse-engineering notes, hardware bring-up logs, protocol captures, and design studies—including dead ends and dated measurements.
 
-- **[How we got here](research/README.md)** — The full engineering index, covering hardware teardowns, boot logs, FEL recovery and DRAM fixes, Magisk root, de-bloating, wall base UART protocols, and bring-up playbooks.
 - **[Onboarding design notes](onboarding.md)** — Technical design and protocol notes for automatic ESPHome encryption, how Home Assistant is found, and the dashboard picker.
 
 ## Images

@@ -673,7 +673,7 @@ shows a Legacy chip that says what it can't do, and the core ignores the `remote
 
 A pane that needs another origin in the page doesn't work on the legacy engine; none of today's do
 (their `requires` are hardware only). Which core features and panes run on Android 6–7, and what each
-still calls above API 23, is in [legacy-engine.md](../../../../../../docs/research/legacy-engine.md#what-runs-on-the-legacy-engine),
+still calls above API 23, is in `docs/research/legacy-engine.md` on master,
 with the research and the emulator and Mirror runs.
 
 ## Threads

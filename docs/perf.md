@@ -1136,7 +1136,7 @@ reverse the relay only ever sees `127.0.0.1` (adb's own connection), and the bro
 unknown to it, so it reports the media address there: with relay-only ICE that only labels the
 candidate. A relayed address the browser has no route to is fine (Firefox, `192.0.2.55`). The kiosk's
 Gecko prefs aren't the test's to change, so the fake avoids all three. The tries and the
-commands are in [research/gecko-turn.md](research/gecko-turn.md). `test/webrtc.gecko.test.mjs`
+commands are in `docs/research/gecko-turn.md` on master. `test/webrtc.gecko.test.mjs`
 holds this: it runs the fake's WebRTC in Firefox. HA sends only `iceServers`; the
 fake adds `iceTransportPolicy: "relay"`, which the frontend passes to `RTCPeerConnection` unchanged,
 so a browser on the computer's network can't pair its own address and skip the relay. What differs

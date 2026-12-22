@@ -241,7 +241,7 @@ so they could never run. Passkey sign-in is therefore not available in the kiosk
   `system/ca-certificates/files/6187b673.0`). A public certificate published for anyone to trust; its
   publisher attaches no licence terms, and every OS and browser CA store ships it. The app trusts it next to
   the system store on Android 6 and 7.0 only, which lack it (#456,
-  [android-ca-roots.md](docs/research/android-ca-roots.md)).
+  `docs/research/android-ca-roots.md` on master).
 - GeckoView's `omni.ja` has its own assets, such as the Liberation fonts used by its PDF viewer (SIL OFL 1.1). Those are listed in `about:license`.
 
 ### Not in the APK
