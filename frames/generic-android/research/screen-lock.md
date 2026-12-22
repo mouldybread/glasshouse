@@ -15,7 +15,7 @@ Devices: Android Emulator 36.4.9 on an Apple Silicon Mac, system images `android
 
 ## Question
 
-With a PIN, pattern or password, Android locks the device each time Glassworks turns the screen off, and someone has
+With a PIN, pattern or password, Android locks the device each time Glasshouse turns the screen off, and someone has
 to unlock it by hand (#522). The app reads `KeyguardManager.isDeviceSecure`. Kiln's `/android` has only adb's shell,
 without root, and should say the same on Done. Which shell command tells a secure lock from None or Swipe on
 Android 8 to 14, and what does it say when it can't tell?
@@ -87,7 +87,7 @@ only "a PIN, pattern or password", "none or swipe" or "unknown". Done shows its 
 
 A PIN can be removed over adb only with the PIN itself (`locksettings clear --old <pin>`), so Kiln advises: turn
 the lock off in Android's Settings → Security → Screen lock → None or Swipe ([Google's steps](https://support.google.com/android/answer/9079129)),
-or leave Glassworks' screen always on, its default since #522.
+or leave Glasshouse' screen always on, its default since #522.
 
 Kiln's run on the emulators (2026-11-18), with a debug build of the generic app and the same recipe Kiln runs
 (`run-node.ts --install`): API 35 with a PIN `"screenLock": "secure"`, API 26 with a PIN `secure`, API 30 without one

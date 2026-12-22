@@ -11,7 +11,7 @@
 
 <p align="center">
   <b>Any Android device, installed as a standard app with no root required</b><br>
-  Glassworks Core for tablets, old phones, and off-the-shelf Android panels.
+  Glasshouse Core for tablets, old phones, and off-the-shelf Android panels.
 </p>
 
 <p align="center">
@@ -48,11 +48,11 @@ This folder defines the **Generic Android** frame (`design/frame.json`, format),
 
 ## Status
 
-**Status: stable.** Glassworks installs on any Android 10+ tablet or phone as a standard APK, from a computer over adb or on the device with Obtainium.
+**Status: stable.** Glasshouse installs on any Android 10+ tablet or phone as a standard APK, from a computer over adb or on the device with Obtainium.
 
 ### What the Generic Android app includes
 
-The app is Glassworks Core: a full-screen Home Assistant dashboard, the on-panel settings, the Manage page and one ESPHome device. It has no optional panes.
+The app is Glasshouse Core: a full-screen Home Assistant dashboard, the on-panel settings, the Manage page and one ESPHome device. It has no optional panes.
 
 The app offers **Vitro (Beta)**, which draws supported dashboard cards with Android views. Choose it in *Settings → Home Assistant & dashboard*. Browser stays the default. [Try Vitro](../../docs/vitro.md) explains how to turn it on and off, and what happens if it fails.
 
@@ -87,11 +87,11 @@ Turn on **USB debugging** in the device's developer options, connect it to a com
 adb install -r glassworks-generic-android-arm64-v8a-<version>.apk
 ```
 
-`-r` installs over an existing copy and keeps its settings. Then open Glassworks and sign in to its [Manage page](../../docs/manage.md) to connect it to Home Assistant. To check a download, compare its SHA-256 with the one in the release's `.sha256` file.
+`-r` installs over an existing copy and keeps its settings. Then open Glasshouse and sign in to its [Manage page](../../docs/manage.md) to connect it to Home Assistant. To check a download, compare its SHA-256 with the one in the release's `.sha256` file.
 
 ### Install with Obtainium (Android 10+, no computer)
 
-If you use [Obtainium](https://obtainium.imranr.dev/) on your tablet or phone, tap below to import Glassworks with release and APK filters already configured:
+If you use [Obtainium](https://obtainium.imranr.dev/) on your tablet or phone, tap below to import Glasshouse with release and APK filters already configured:
 
 **[Add Glassworks to Obtainium →](https://apps.obtainium.imranr.dev/redirect?r=obtainium%3A%2F%2Fapp%2F%257B%2522id%2522%253A%2522dev.glassworks.generic_android%2522%252C%2522url%2522%253A%2522https%253A%252F%252Fgithub.com%252FGlassworksHQ%252Fglassworks%2522%252C%2522author%2522%253A%2522GlassworksHQ%2522%252C%2522name%2522%253A%2522Glassworks%2522%252C%2522additionalSettings%2522%253A%2522%257B%255C%2522fallbackToOlderReleases%255C%2522%253Atrue%252C%255C%2522filterReleaseTitlesByRegEx%255C%2522%253A%255C%2522%255EGlassworks%2520for%2520generic%2520Android%2520%255C%255C%255C%255Cd%255C%2522%252C%255C%2522versionExtractionRegEx%255C%2522%253A%255C%2522%255Egeneric-android-v(%255C%255C%255C%255Cd%252B%255C%255C%255C%255C.%255C%255C%255C%255Cd%252B%255C%255C%255C%255C.%255C%255C%255C%255Cd%252B.*)%2524%255C%2522%252C%255C%2522matchGroupToUse%255C%2522%253A%255C%25221%255C%2522%252C%255C%2522apkFilterRegEx%255C%2522%253A%255C%2522%255Eglassworks-generic-android-(%253F!legacy-).*%255C%255C%255C%255C.apk%2524%255C%2522%252C%255C%2522autoApkFilterByArch%255C%2522%253Atrue%257D%2522%257D)**
 
@@ -99,7 +99,7 @@ Because `GlassworksHQ/glassworks` publishes releases for several frames, the lin
 
 ### Uninstalling
 
-Android prevents uninstalling an app while it is an active device admin. Open Android's Settings, search for **Device admin apps**, and turn off Glassworks first. If Glassworks is the device owner, release that first (see [Device owner](#device-owner)).
+Android prevents uninstalling an app while it is an active device admin. Open Android's Settings, search for **Device admin apps**, and turn off Glasshouse first. If Glasshouse is the device owner, release that first (see [Device owner](#device-owner)).
 
 ## Choosing a wall mount
 
@@ -109,7 +109,7 @@ Before mounting, try the tablet in its final orientation with the cable connecte
 
 ## Updates
 
-Glassworks has no in-app updater, and Home Assistant does not install updates for it. Install a newer release the same way you installed the first one, with `adb install -r` or Obtainium. Settings, the Home Assistant sign-in and the dashboard carry over.
+Glasshouse has no in-app updater, and Home Assistant does not install updates for it. Install a newer release the same way you installed the first one, with `adb install -r` or Obtainium. Settings, the Home Assistant sign-in and the dashboard carry over.
 
 Each build tracks only its own GitHub releases:
 
@@ -119,14 +119,14 @@ Each build tracks only its own GitHub releases:
 
 ### Device owner
 
-Making Glassworks the Android **device owner** is optional. It lets Glassworks lock the screen and change settings without asking, and the Manage page's **Reboot** needs it (or a system app). Android only allows setting a device owner when the device has **no Google or other user accounts**, so do it on a freshly reset or account-free device:
+Making Glasshouse the Android **device owner** is optional. It lets Glasshouse lock the screen and change settings without asking, and the Manage page's **Reboot** needs it (or a system app). Android only allows setting a device owner when the device has **no Google or other user accounts**, so do it on a freshly reset or account-free device:
 
 ```sh
 adb shell dpm set-device-owner dev.glassworks.generic_android/dev.glassworks.AdminReceiver
 adb shell dumpsys device_policy | grep -A3 "Device Owner"
 ```
 
-While it is active, Android Settings notes that the device is managed and prevents uninstalling Glassworks. `dpm remove-active-admin` does not work on release builds, so release it by starting Glassworks with the `remove_admin` extra:
+While it is active, Android Settings notes that the device is managed and prevents uninstalling Glasshouse. `dpm remove-active-admin` does not work on release builds, so release it by starting Glasshouse with the `remove_admin` extra:
 
 ```sh
 adb shell am start -n dev.glassworks.generic_android/dev.glassworks.MainActivity --ez remove_admin true

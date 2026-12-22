@@ -108,7 +108,7 @@ server.start()
 
 `ReadmeExampleTest` keeps this example compiling and working.
 
-- **Persist the key.** Implement `NoiseKeyStore` over your own storage (Glassworks uses
+- **Persist the key.** Implement `NoiseKeyStore` over your own storage (Glasshouse uses
   SharedPreferences). `save` must be synchronous and return false when the key wasn't stored, and the
   key must never be logged. If your storage can hold a key it can't read for a while (a key store
   that is down), implement `ReadableNoiseKeyStore` and return `StoredKey.Unreadable` from `read()`

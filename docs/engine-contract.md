@@ -9,7 +9,7 @@
   </a>
 </p>
 
-The Glassworks core never talks to a browser directly. It shows the dashboard through an **engine**: the interface in
+The Glasshouse core never talks to a browser directly. It shows the dashboard through an **engine**: the interface in
 [`Engine.kt`](../core/src/main/java/dev/glassworks/engine/Engine.kt) (`Engine`, `Page`, `PagePort`, `PageHost` and
 `EngineSettings`). Two engines implement it today:
 

@@ -1,10 +1,10 @@
-# Glassworks documentation
+# Glasshouse documentation
 
-New to Glassworks? Install the app with the steps in the [generic Android README](../frames/generic-android/README.md), then connect it to Home Assistant from the [Manage page](manage.md).
+New to Glasshouse? Install the app with the steps in the [generic Android README](../frames/generic-android/README.md), then connect it to Home Assistant from the [Manage page](manage.md).
 
 ## User guide
 
-Guides for setting up and using Glassworks every day on any supported panel.
+Guides for setting up and using Glasshouse every day on any supported panel.
 
 | Guide | What it covers |
 |---|---|
@@ -24,12 +24,12 @@ Architecture, design philosophy, pane and frame development, standalone librarie
 
 | Guide | What it covers |
 |---|---|
-| [Glassworks Principles](principles.md) | Design philosophy, core rules, and what Glassworks deliberately does not build |
+| [Glasshouse Principles](principles.md) | Design philosophy, core rules, and what Glasshouse deliberately does not build |
 | [Pane API & what makes a pane](../pane-api/src/main/java/dev/glassworks/README.md) | Writing a pane plugin and the criteria for new features |
 | Writing a frame | Defining a new device (`frame.json` and its 3D model) |
 | [Clarity benchmark spec](perf.md) | Full Clarity benchmark specification, scoring rubric, and `tools/perf/run.sh` runner reference |
 | [Panel secrets and security](secrets.md) | How credentials and keys are sealed with the Android Keystore, and threat-model boundaries |
-| [Text and languages (i18n)](i18n.md) | Glassworks is English only: how text is stored in catalogs, how code asks for it, and the CI check |
+| [Text and languages (i18n)](i18n.md) | Glasshouse is English only: how text is stored in catalogs, how code asks for it, and the CI check |
 | [Running the tests](testing.md) | The unit-test commands, running them with `TZ=UTC` and a UTF-8 locale, and the known failures |
 | [Keeping Vitro in step with upstream](vitro-sync.md) | How the Vitro copy is kept identical to upstream `main`, where fork-only changes go, and how to update it |
 | [CI workflows](ci.md) | Which CI jobs run for each change, required checks, and adding new jobs |

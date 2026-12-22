@@ -9,7 +9,7 @@
   </a>
 </p>
 
-**Clarity** is the standardized performance benchmark for Glassworks wall panels. Running `tools/perf/run.sh` tests how smoothly a frame handles real Home Assistant dashboards and awards it a letter grade from **A+** to **E** (for example, *Clarity B*). Each letter represents the largest standardized dashboard where everyday wall-panel interactions—taps, scrolling, live state updates, more-info dialogs, and camera streams—still feel responsive:
+**Clarity** is the standardized performance benchmark for Glasshouse wall panels. Running `tools/perf/run.sh` tests how smoothly a frame handles real Home Assistant dashboards and awards it a letter grade from **A+** to **E** (for example, *Clarity B*). Each letter represents the largest standardized dashboard where everyday wall-panel interactions—taps, scrolling, live state updates, more-info dialogs, and camera streams—still feel responsive:
 
 | Grade | What it means |
 |---|---|
@@ -24,13 +24,13 @@ Because a live WebRTC camera stream is the heaviest load most dashboards carry�
 
 Every report opens with a plain-English headline and summary naming both the grade and the specific tasks holding the device back from the next letter up (for example: *"Aqara S1 Plus: Clarity C, a good wall panel for typical dashboards without a camera. Held back by large dashboards: scrolling averages 41.5 fps (p95 50 ms)."*). Grades are never hardcoded: each frame stores its measured [summary](#the-summary-glassworksperf-summary3), and `glassworks.dev` calculates the letter at render time against `tools/perf/page/rubric.json` (see [Showing the grade](#showing-the-grade)).
 
-Clarity runs **Clarity v1** (protocol 1, rubric 2) on three standardized **reference dashboards**—*light*, *typical*, and *heavy*—using a pinned release of Home Assistant's real frontend served by a local fake Home Assistant (`tools/perf/fakeha.py`). Because every panel receives identical cards, layout, and update streams from the test machine rather than from your Home Assistant server or personal dashboard, grades reflect the hardware and Glassworks runtime. When a run uses wireless adb or LAN camera streaming instead of staying strictly over USB, graded traffic crosses your local network—`netcheck.py` checks gateway latency before the run and marks the grade provisional if the test machine's network adds latency (see [The test computer's network](#the-test-computers-network)). Background panes, the radio, and device thermals remain active just as they do in daily use (see [What the grade does and doesn't tell you](#what-the-grade-does-and-doesnt-tell-you)), and thresholds come from published web and mobile UX guidelines (Core Web Vitals, RAIL, Android vitals) rather than tuning to any specific panel.
+Clarity runs **Clarity v1** (protocol 1, rubric 2) on three standardized **reference dashboards**—*light*, *typical*, and *heavy*—using a pinned release of Home Assistant's real frontend served by a local fake Home Assistant (`tools/perf/fakeha.py`). Because every panel receives identical cards, layout, and update streams from the test machine rather than from your Home Assistant server or personal dashboard, grades reflect the hardware and Glasshouse runtime. When a run uses wireless adb or LAN camera streaming instead of staying strictly over USB, graded traffic crosses your local network—`netcheck.py` checks gateway latency before the run and marks the grade provisional if the test machine's network adds latency (see [The test computer's network](#the-test-computers-network)). Background panes, the radio, and device thermals remain active just as they do in daily use (see [What the grade does and doesn't tell you](#what-the-grade-does-and-doesnt-tell-you)), and thresholds come from published web and mobile UX guidelines (Core Web Vitals, RAIL, Android vitals) rather than tuning to any specific panel.
 
 Alongside the graded tasks, Clarity records per-process and per-pane RAM usage, idle CPU, real-dashboard reload times, and animation capacity for engineering visibility without affecting the letter grade. For pre-release protocol and renumbering notes, see [Version history](#version-history) at the bottom of this page.
 
 ## Run it
 
-Before running Clarity, make sure you have `adb`, Python 3.11 or newer, `ffmpeg` with `libx264` (runs on your computer to generate camera streams), and a recent Glassworks build installed on the device (supporting the test hold and `test_dashboard` extras). The first run creates a local Python virtual environment in `~/.cache/glassworks-perf` for WebRTC cameras (`aiortc`, ~93 MB from `tools/perf/webrtc-requirements.txt`, verified by wheel hashes). Your computer needs an active non-loopback IPv4 interface (camera traffic stays strictly local).
+Before running Clarity, make sure you have `adb`, Python 3.11 or newer, `ffmpeg` with `libx264` (runs on your computer to generate camera streams), and a recent Glasshouse build installed on the device (supporting the test hold and `test_dashboard` extras). The first run creates a local Python virtual environment in `~/.cache/glassworks-perf` for WebRTC cameras (`aiortc`, ~93 MB from `tools/perf/webrtc-requirements.txt`, verified by wheel hashes). Your computer needs an active non-loopback IPv4 interface (camera traffic stays strictly local).
 
 Let the panel idle with its screen on for 10 minutes at room temperature with zoom left at default (`auto`). The benchmark never modifies your saved dashboard URL or Home Assistant sign-in (see [What it changes on the device](#what-it-changes-on-the-device)).
 
@@ -234,7 +234,7 @@ provisional. Android 6 has neither step and compiles an app in full when it inst
 
 ### Other Glassworks apps, and Android 6
 
-Clarity runs on any Glassworks app: the S1's (`sh.edm.s1kiosk`), the generic app
+Clarity runs on any Glasshouse app: the S1's (`sh.edm.s1kiosk`), the generic app
 (`dev.glassworks.generic_android`). Give the app with `--package`.
 
 **The activity.** Clarity's extras go to the activity the kiosk runs in. The runner reads it from the app's
@@ -1907,7 +1907,7 @@ aren't in it. Engine ready is still reported (`engine_ready_ms`).
 
 **When Android won't force-stop the app.** From Android 11 on, a Device Owner app is a protected
 package: `am force-stop` leaves it running, and Android logs `Ignoring request to force stop protected
-package` instead. The Glassworks app is the Device Owner on the Shelly Wall Display XL. The runner
+package` instead. The Glasshouse app is the Device Owner on the Shelly Wall Display XL. The runner
 notices the refusal from that log line, or, if it never comes, from the app still running 5 s later
 on the process it had before the stop. It then sends the app's own restart, `--ez restart true`,
 the same one it uses to switch engines. The app ends its process and asks Android to start it again
@@ -1976,7 +1976,7 @@ These have no published standard, or depend on your own Home Assistant:
 
 The budgets are the frame's own, in `frames/<id>/budgets.json` (#68): `ram` for the frame and
 `panes.<id>` for each pane. A frame without one that names a `base` in its `design/frame.json` has
-its base's: the Pixel Tablet runs Glassworks for generic Android, so `--frame google-pixel-tablet`
+its base's: the Pixel Tablet runs Glasshouse for generic Android, so `--frame google-pixel-tablet`
 reads `frames/generic-android/budgets.json`, for `--pane-ram`'s switches and for the report (#23).
 `tools/perf/budgets.json` is the default for a frame with neither; a frame's `ram` names only the
 keys it changes, and its panes are its own. Clarity reports a budget as `ok`, `over` or `n/a`; it
@@ -2261,7 +2261,7 @@ value across a band's edge (a 600.4 ms blocking median is poor; 600 isn't). A si
 
 Two numbers say whether a stored summary can still be graded. A change that doesn't change the work
 the device does, such as a colour value, doesn't bump either (2026-11-12: the pages moved to the
-Glassworks palette, below, within protocol 3):
+Glasshouse palette, below, within protocol 3):
 
 | Version | Where | Bump it when | A stored summary |
 |---|---|---|---|

@@ -1,8 +1,8 @@
 # The Manage page
 
-Every Glassworks panel serves a built-in **Manage** web interface at `http://<panel-ip>:8099/` once set up. The easiest way to open it is clicking **Visit** on your panel's ESPHome device page in Home Assistant, or typing the panel's local IP address directly (for example, `http://192.0.2.40:8099/`).
+Every Glasshouse panel serves a built-in **Manage** web interface at `http://<panel-ip>:8099/` once set up. The easiest way to open it is clicking **Visit** on your panel's ESPHome device page in Home Assistant, or typing the panel's local IP address directly (for example, `http://192.0.2.40:8099/`).
 
-Because Manage is part of Glassworks Core, every supported device has the exact same interface. You can check panel health, adjust every setting, review logs, download diagnostics, and even manage or copy settings across all the Glassworks panels in your house from a single browser tab.
+Because Manage is part of Glasshouse Core, every supported device has the exact same interface. You can check panel health, adjust every setting, review logs, download diagnostics, and even manage or copy settings across all the Glasshouse panels in your house from a single browser tab.
 
 > [!NOTE]
 > Always open Manage using the panel's IP address (or Android hostname). Custom router DNS aliases like `panel.lan` or trailing dots are rejected to protect against DNS rebinding attacks.
@@ -12,7 +12,7 @@ Because Manage is part of Glassworks Core, every supported device has the exact 
 | Page | What you can see and do |
 |---|---|
 | **Overview** | App version, uptime, Home Assistant status, Wi-Fi status, web engine and memory use. Quick actions: **Reload dashboard**, **Restart app** and, where the device allows it, **Reboot**. |
-| **All panels** | Every Glassworks panel in your Home Assistant in one place, a jump into any panel's Manage page without signing in again, and copying settings from one panel to another ([details below](#other-panels-through-home-assistant)). |
+| **All panels** | Every Glasshouse panel in your Home Assistant in one place, a jump into any panel's Manage page without signing in again, and copying settings from one panel to another ([details below](#other-panels-through-home-assistant)). |
 | **Home Assistant & dashboard** | The Home Assistant address and access token, the dashboard, and how it fills the screen. |
 | **Screen** | Brightness, orientation and when the screen is on. |
 | **Device** | Hardware details about the device. |
@@ -55,10 +55,10 @@ Just like **Reboot**, a few sensitive actions verify that someone is physically 
 
 | Action | What it does |
 |---|---|
-| **Restart the app** | Restarts Glassworks without rebooting Android. |
-| **Reboot** | Reboots the whole device, on a panel where Glassworks is allowed to (a device owner or a system app). |
+| **Restart the app** | Restarts Glasshouse without rebooting Android. |
+| **Reboot** | Reboots the whole device, on a panel where Glasshouse is allowed to (a device owner or a system app). |
 
-**Fast multi-address fallback:** If your Home Assistant `.local` hostname resolves to both IPv6 and IPv4 addresses—for instance, when an mDNS reflector advertises an unreachable IPv6 address—Glassworks races connections across addresses like a modern browser so sign-in succeeds quickly without timing out.
+**Fast multi-address fallback:** If your Home Assistant `.local` hostname resolves to both IPv6 and IPv4 addresses—for instance, when an mDNS reflector advertises an unreachable IPv6 address—Glasshouse races connections across addresses like a modern browser so sign-in succeeds quickly without timing out.
 
 ## How it keeps you safe
 
@@ -87,7 +87,7 @@ The HTTP server lives in `dev.glassworks.manage.ManageServer`, backed by each fr
 
 ## Other panels, through Home Assistant
 
-The **All panels** page (right below Overview in the sidebar) lets you monitor and configure every Glassworks panel in your home from a single screen—without any central server, shared keys, or extra Home Assistant integration.
+The **All panels** page (right below Overview in the sidebar) lets you monitor and configure every Glasshouse panel in your home from a single screen—without any central server, shared keys, or extra Home Assistant integration.
 
 1. **Single sign-in:** If you signed in to Manage using Home Assistant, **All panels** reuses that session automatically. If you signed in with a panel code (or after a panel restart), click **Continue with Home Assistant** once to sign in as an administrator. Opening another panel via **Manage** hands off a short-lived admin session so you do not have to log in again; clicking **Sign out** revokes the session cleanly.
 2. **Live discovery:** The page queries Home Assistant for all ESPHome devices whose **Visit** link points to a Manage page on port `8099`, displaying each panel's area, IP address, version, and live status. Unreachable panels show as **Down** after 6 seconds, while panels that reject your credentials show **Refused**, **Busy**, or **No answer**. Any non-panel device or off-LAN address is ignored and never receives your token.
