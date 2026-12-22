@@ -6,7 +6,7 @@ Everything runs on your local network. There is no custom Home Assistant integra
 
 ## Supported devices
 
-Glassworks runs on Android 10 or newer. The devices that have been tried, and what each needs, are listed in [frames/README.md](../frames/README.md): the Google Pixel Tablet, the Samsung Galaxy Tab A 10.1 (2016) on LineageOS, and any other tablet or phone that runs the [Generic Android app](../frames/generic-android/README.md).
+Glassworks runs on Android 10 or newer. The devices that have been tried, and what each needs, are listed in frames/README.md: the Google Pixel Tablet, the Samsung Galaxy Tab A 10.1 (2016) on LineageOS, and any other tablet or phone that runs the [Generic Android app](../frames/generic-android/README.md).
 
 ## What you need
 

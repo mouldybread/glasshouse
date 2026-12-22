@@ -18,7 +18,7 @@ Guides for setting up and using Glassworks every day on any supported panel.
 
 ## Devices
 
-Device-specific setup instructions, hardware details, and supported features live in each device's folder under [`frames/`](../frames/README.md).
+Device-specific setup instructions, hardware details, and supported features live in each device's folder under `frames/`.
 
 
 ## Developers and hardware makers
@@ -29,7 +29,7 @@ Architecture, design philosophy, pane and frame development, standalone librarie
 |---|---|
 | [Glassworks Principles](principles.md) | Design philosophy, core rules, and what Glassworks deliberately does not build |
 | [Pane API & what makes a pane](../pane-api/src/main/java/dev/glassworks/README.md) | Writing a pane plugin and the criteria for new features |
-| [Writing a frame](../frames/README.md) | Defining a new device (`frame.json` and its 3D model) |
+| Writing a frame | Defining a new device (`frame.json` and its 3D model) |
 | [Clarity benchmark spec](perf.md) | Full Clarity benchmark specification, scoring rubric, and `tools/perf/run.sh` runner reference |
 | [Panel secrets and security](secrets.md) | How credentials and keys are sealed with the Android Keystore, and threat-model boundaries |
 | [Text and languages (i18n)](i18n.md) | Glassworks is English only: how text is stored in catalogs, how code asks for it, and the CI check |

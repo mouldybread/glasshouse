@@ -63,5 +63,5 @@ Every 1.0 panel updates automatically under Home Assistant's *Settings → Updat
 
 - [Glassworks Principles](principles.md) — design rules and explicit non-goals
 - [Getting Started](getting-started.md) — install Glassworks with Kiln
-- [Developers](../frames/README.md) — how frames and panes fit together
+- Developers — how frames and panes fit together
 - [Open Hardware Research](research/README.md) — teardowns, boot chains, and bring-up logs

@@ -2403,7 +2403,7 @@ Each engine's folder holds:
 | `report.json` | The full report (`glassworks.perf/4`) |
 | `clarity.json` | The summary (`glassworks.perf-summary/3`), which the site grades with `grade.ts`; its `report` is report.md's GitHub URL (web's points at the top-level copy, the link the site has always used) |
 
-The engines a frame's app carries are in its `frame.json` (`engines`, [frames/README.md](../frames/README.md#engines)): which
+The engines a frame's app carries are in its `frame.json` (`engines`, frames/README.md): which
 one is the default, which is in beta, and whether glassworks.dev may show its grade yet. Since Vitro shipped in 1.1
 (2026-12-08), Vitro's says `published: true` on the frames with a committed Vitro result (the S1, the Shelly Wall
 Display XL and the Pixel Tablet) and `published: false` on the rest, the Mirror included, so a Vitro result can be

@@ -44,7 +44,7 @@
   <a href="#install-with-obtainium-android-10-no-computer">Install with Obtainium</a>
 </p>
 
-This folder defines the **Generic Android** frame (`design/frame.json`, [format](../README.md)), showcased at [glassworks.dev/frames/generic-android](https://www.glassworks.dev/frames/generic-android).
+This folder defines the **Generic Android** frame (`design/frame.json`, format), showcased at [glassworks.dev/frames/generic-android](https://www.glassworks.dev/frames/generic-android).
 
 ## Status
 

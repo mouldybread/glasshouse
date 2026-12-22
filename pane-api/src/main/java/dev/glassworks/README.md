@@ -253,7 +253,7 @@ optionally `docs`. The icon is 24 × 24, stroked with `currentColor` at 1.6 with
 has no fills or colours; a new icon is UI, so the maintainer approves it.
 `PaneCatalogTest` fails if a pane
 has no files or a file has no pane. Then run `npm run panes -w @glassworks/frame-card`
-([frames/README.md](../../../../../../frames/README.md#the-panes-a-frame-runs)).
+(frames/README.md).
 
 A pane may also list **Home Assistant blueprints** in its `pane.json`: `"blueprints": [{"file":
 "blueprints/<name>.yaml", "summary": "…"}]`, each file in the pane's module and its name unique in the repo.
