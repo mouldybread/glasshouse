@@ -19,9 +19,8 @@ import org.robolectric.shadows.ShadowBuild
 import org.robolectric.shadows.ShadowSystemProperties
 
 /**
- * #686: Android 6 turns the Mirror's auto-rotate on and its rotation to 0 on every update of the app, which turned the
- * dashboard sideways. The generic app on a Mirror now asks for portrait itself (`PORTRAIT`, which auto-rotate doesn't
- * turn), so the setting no longer matters. Every other device asks as before.
+ * The orientation the generic app asks Android for (#686): no device frame fixes it any more, so every device turns as
+ * Android says, except the Pixel Tablet, which stands landscape on its dock.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(
@@ -40,21 +39,6 @@ class MirrorOrientationTest {
     }
 
     private fun requested(): Int = GeckoPinHarness().use { it.activity.requestedOrientation }
-
-    /** The Mirror's system properties with the Glass Panes image (as DeviceFrameTest's). */
-    private fun aMirror() {
-        ShadowBuild.setManufacturer("Android")
-        ShadowBuild.setModel("MSM8916 for arm64")
-        ShadowSystemProperties.override("ro.board.platform", "msm8916")
-        ShadowSystemProperties.override("ro.bootimage.build.fingerprint", "mirror/mirror/msm8916_64:6.0.1/IFC-6309-2.0-MIR.S22Q401/2:user/test-keys")
-    }
-
-    /** Its panel is 1920x1080, so right after an update Android stands it landscape, at rotation 0. */
-    @Test @Config(qualifiers = "w960dp-h540dp-land-xhdpi")
-    fun theMirrorAsksForPortraitWhateverAutoRotateSays() {
-        aMirror()
-        assertEquals(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT, requested())
-    }
 
     @Test @Config(qualifiers = "w800dp-h1280dp-port-xhdpi")
     fun anotherMsm8916DeviceStillTurnsAsAndroidSays() {

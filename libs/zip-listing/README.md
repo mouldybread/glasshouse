@@ -1,6 +1,6 @@
 # zip-listing
 
-A Kotlin/JVM reader for the ZIP central directory shared by [shard packages](../shard-format/README.md)
+A Kotlin/JVM reader for the ZIP central directory shared by shard packages
 and frame bundles. `dev.glassworks.archive.ZipListing.read(file, maxBytes, maxEntries)` checks the
 directory and returns the entries and their attributes. Each caller enforces its own entry and signature rules.
 

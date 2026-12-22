@@ -39,38 +39,20 @@ include(":esphome-api")
 project(":esphome-api").projectDir = file("libs/esphome-api")
 include(":esphome-api-android")
 project(":esphome-api-android").projectDir = file("libs/esphome-api-android")
-include(":improv")
-project(":improv").projectDir = file("libs/improv")
 include(":sendspin")
 project(":sendspin").projectDir = file("libs/sendspin")
 include(":synced-audio")
 project(":synced-audio").projectDir = file("libs/synced-audio")
-// Shards (#940, docs/design/shards/README.md): the SDK a shard compiles against, the .gwp package format, and the
-// dev.glassworks.shard Gradle plugin that builds one. The hello shard template (shards/hello) is a build of its own,
-// built against these from mavenLocal like a third-party shard (pr.yml, libs-publish).
 include(":zip-listing")
 project(":zip-listing").projectDir = file("libs/zip-listing")
-include(":shard-sdk")
-project(":shard-sdk").projectDir = file("libs/shard-sdk")
-include(":shard-sdk-testing")
-project(":shard-sdk-testing").projectDir = file("libs/shard-sdk-testing")
-include(":shard-format")
-project(":shard-format").projectDir = file("libs/shard-format")
-include(":shard-gradle-plugin")
-project(":shard-gradle-plugin").projectDir = file("libs/shard-gradle-plugin")
 
-// Glassworks modules (#21): the pane API, the core, engines and panes. The S1 app above depends on them.
+// Glassworks modules (#21): the pane API, the core, engines and panes. The generic app above depends on them.
 include(":glassworks-pane-api")
 project(":glassworks-pane-api").projectDir = file("pane-api")
 include(":glassworks-core")
 project(":glassworks-core").projectDir = file("core")
 include(":engine-gecko")
 project(":engine-gecko").projectDir = file("engines/engine-gecko")
-// The frozen GeckoView for Android 6-7, locked to the panel's Home Assistant (#198), and the S1 app built on it as
-// a debug-only test APK (dev.glassworks.s1.legacy) until the generic-android frame (#23) replaces it.
-include(":engine-gecko-legacy")
-project(":engine-gecko-legacy").projectDir = file("engines/engine-gecko-legacy")
+// Vitro, the native renderer the app tries before Gecko.
 include(":engine-vitro")
 project(":engine-vitro").projectDir = file("engines/engine-vitro")
-// Vitro's WebRTC cameras on libs/ha-webrtc, for the apps that register them (libwebrtc is big).
-// The engine contract on emulators (docs/engine-contract.md): test code only, nothing ships.

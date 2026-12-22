@@ -40,7 +40,7 @@ Kotlin. Run it in any JVM or Android app and Home Assistant's ESPHome integratio
 an ESPHome device, with entities, encryption and the voice assistant. Most libraries implement the
 *client* side (talking to ESPHome devices). This one implements the device.
 
-It was extracted from [Glassworks for the Aqara S1 Plus](../../frames/aqara-s1-plus/android/README.md), where it runs the Aqara S1 Plus panel's
+It was extracted from Glassworks for the Aqara S1 Plus, where it runs the Aqara S1 Plus panel's
 ESPHome device. Package `dev.glassworks.esphome`, MIT licensed.
 
 ## What it does
@@ -78,7 +78,7 @@ ESPHome device. Package `dev.glassworks.esphome`, MIT licensed.
   and you answer with `sendBluetoothEvent(GattEvent…)`. Threads: the handler's calls come on the
   requesting client's reader thread, under the server's Bluetooth lock. Queue the work and return;
   never wait inside `onRequest` for a thread that answers, or it deadlocks. The Android side of both is
-  [bluetooth-proxy](../bluetooth-proxy/README.md).
+  bluetooth-proxy.
 - **Sendspin pairing-token hand-off:** for HA → Music Assistant, through `SendspinTokenSource`.
   Leave it unset if you don't have a Sendspin player.
 - **Noise cipher:** `NoiseCipher`, Noise's ChaChaPoly cipher state, is reusable on its own. S1
@@ -278,7 +278,7 @@ entity types marked Supported or Partial are exactly the ones the server lists.
 ### Bluetooth proxy
 
 The messages are here; the Android scanner and its own comparison are in
-[bluetooth-proxy](../bluetooth-proxy/README.md#compared-with-esphome).
+bluetooth-proxy.
 
 | Feature | ESPHome | esphome-api | Since | Notes |
 |---|---|---|---|---|

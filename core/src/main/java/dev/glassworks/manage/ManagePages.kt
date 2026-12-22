@@ -7,8 +7,6 @@ package dev.glassworks.manage
 import dev.glassworks.dock.DockRow
 import dev.glassworks.pane.copyKey
 import dev.glassworks.settings.CoreSettings
-import dev.glassworks.settings.GLASSWORKS_SITE
-import dev.glassworks.settings.ShardCatalogRows
 import dev.glassworks.pane.BlueprintAction
 import dev.glassworks.pane.BlueprintSurface
 import dev.glassworks.pane.ChipTone
@@ -51,24 +49,14 @@ class ManagePages(private val zone: TimeZone = TimeZone.getDefault(), private va
 
     // ------------------------------------------------------------------ sign in
 
-    /**
-     * "Manage this panel." One form: HA's button posts to `/manage/ha`, the code link to `/manage/code`, so
-     * the remember switch counts for both. [haOk]: HA's address is known and local, so HA's button shows.
-     */
-    fun signIn(name: String, next: String, haOk: Boolean, problem: String? = null): String {
+    /** "Manage this panel." One form: the code button posts to `/manage/code`, and the remember switch counts for it. */
+    fun signIn(name: String, next: String, problem: String? = null): String {
         val remember = """<div class="rem"><label class="sw"><input type="checkbox" name="remember" value="1" checked> ${esc(manageText("manage.signIn.remember"))}</label></div>"""
-        val form = """<form method="post" action="/manage/ha"><input type="hidden" name="next" value="${esc(next)}">""" +
-            (if (haOk) """<button class="btn" type="submit">${esc(manageText("manage.signIn.continue"))} <span aria-hidden="true">↗</span></button>$remember
-<div class="rule"></div><p class="alt">${esc(manageText("manage.signIn.down"))} <button class="lk" type="submit" formaction="/manage/code">${esc(manageText("manage.signIn.show"))}</button></p>"""
-            else """<button class="btn" type="submit" formaction="/manage/code">${esc(manageText("manage.signIn.show"))}</button>$remember""") + "</form>"
-        val text = when {
-            problem != null -> esc(problem)
-            haOk -> esc(manageText("manage.signIn.admin"))
-            else -> esc(manageText("manage.signIn.code"))
-        }
+        val form = """<form method="post" action="/manage/code"><input type="hidden" name="next" value="${esc(next)}">""" +
+            """<button class="btn" type="submit">${esc(manageText("manage.signIn.show"))}</button>$remember</form>"""
+        val text = if (problem != null) esc(problem) else esc(manageText("manage.signIn.code"))
         return PageShell.qrPage(name, manageText("manage.signIn.title"), text, if (problem != null) Look.PROBLEM else Look.START, button = form, extraCss = SIGN_IN_CSS).inPanelLanguage()
     }
-
     /** The code dialog over [behind] (#33's drawing 07): six boxes, Cancel and the action. */
     fun codeDialog(name: String, title: String, text: String, action: String, actionLabel: String, cancel: String,
                    hidden: Map<String, String>, problem: String?, danger: Boolean, behindHtml: String = ""): String {
@@ -98,10 +86,9 @@ ${if (problem != null) """<p class="err">${esc(problem)}</p>""" else ""}
         val panes = n.panes.joinToString("") { pane(it) } + if (n.off.isEmpty()) "" else
             """<details class="off"${if (n.off.any { "/" + it.id == current }) " open" else ""}><summary>${esc(manageText("manage.nav.off", "count" to n.off.size))}</summary>${n.off.joinToString("") { pane(it) }}</details>"""
         return """<div class="brand">${PageShell.mark(Look.DONE, "bm")}<div><b>${esc(s.name)}</b><small>${esc(if (s.name == "Glassworks Panel") s.frame else "Glassworks Panel · ${s.frame}")}</small></div></div>
-<nav>${item("/", manageText("manage.nav.overview"))}${item(PANELS, manageText("manage.nav.panels"))}""" +
+<nav>${item("/", manageText("manage.nav.overview"))}""" +
             (if (n.panel.isNotEmpty()) """<h3>${esc(manageText("manage.nav.panel"))}</h3>${n.panel.joinToString("") { item("/" + it.id, it.title) }}""" else "") +
             (if (n.panes.isNotEmpty() || n.off.isNotEmpty()) "<h3>${esc(manageText("manage.nav.panes"))}</h3>$panes" else "") +
-            (if (n.shards.isNotEmpty()) """<h3>${esc(SettingsNav.shardsTitle)}</h3>${n.shards.joinToString("") { item("/" + it.id, it.title) }}""" else "") +
             """<h3>${esc(manageText("manage.nav.system"))}</h3>${n.system.joinToString("") { item("/" + it.id, it.title) }}</nav>
 ${foot(viewer)}"""
     }
@@ -172,12 +159,11 @@ ${foot(viewer)}"""
      * A pane's [state] puts its chip after the heading on a phone, where the nav is folded away.
      * [dialog]: an item's edit or a question over the page. [problem]: what went wrong with the last change, a
      * link to the item at [problemSee] when it says where to fix it ([SettingsItem.Switch.see]).
-     * [restart]: a change waits for the app to start again. [lead] and [cards]: a surface's own cards before and
-     * after the section's (the Shards page's install screen, and Install a shard: [ManageShards]).
+     * [restart]: a change waits for the app to start again.
      */
     fun section(s: PanelStatus, v: Viewer, path: String, title: String, state: PaneState?, sec: SettingsSection?,
                 links: List<Pair<String, String>> = emptyList(), dialog: Dialog? = null, problem: String? = null, restart: Boolean = false,
-                notice: String? = null, problemSee: String? = null, paused: Boolean = false, lead: String = "", cards: String = ""): String {
+                notice: String? = null, problemSee: String? = null, paused: Boolean = false): String {
         val heading = sec?.heading ?: title
         val why = sec?.let { runCatching { it.unavailable() }.getOrNull() }
         val master = sec?.master?.takeIf { why == null }?.let { m -> toggle(v, sec.id, SettingsChange.MASTER, m, heading) }.orEmpty()
@@ -200,21 +186,13 @@ ${foot(viewer)}"""
             if (restart) """<div class="banner"><i class="dot work"></i><span>${esc(manageText("manage.section.restartHint"))}</span>${action(v, "/action/restart", manageText("manage.section.restart"), "pill primary")}</div>""" else null,
         ).joinToString("")
         val card = if (sec == null) """<section class="card list pg"><div class="row static note"><span>${esc(manageText("manage.section.notRunning"))}</span></div></section>"""
-            else {
-                val catalog = sec.items as? ShardCatalogRows
-                val grid = catalog?.let { rows ->
-                    shardCatalog(rows, v.homeAssistant) { group, action ->
-                        fields(v, sec.id, step(sec.id, group, group.title) + "/" + step(sec.id, action, action.title))
-                    }
-                }.orEmpty()
-                grid + """<section class="card list pg">${items(v, path, sec.id, catalog?.remaining ?: sec.items)}</section>"""
-            }
+            else """<section class="card list pg">${items(v, path, sec.id, sec.items)}</section>"""
         val off = state?.kind == PaneState.Kind.OFF
         val more = if (off || links.isEmpty()) "" else """<section class="card list">${links.joinToString("") { (label, href) ->
             """<a class="row" href="${esc(href)}"><div><b>${esc(label)}</b></div><i class="chev" aria-hidden="true">›</i></a>""" }}</section>"""
         val overlay = if (dialog != null && sec != null) dialog(v, path, sec, dialog) else ""
         val reload = if (live && !paused && overlay.isEmpty()) """<meta http-equiv="refresh" content="$LIVE_RELOAD_S;url=${esc(path)}">""" else ""
-        return frame(s, path, title, v, head + lines + lead + card + more + cards, notice, overlay, reload)
+        return frame(s, path, title, v, head + lines + card + more, notice, overlay, reload)
     }
 
     /** A question or an item's edit over a settings page, as the panel's sheet ([Dialog]). */
@@ -250,15 +228,14 @@ ${foot(viewer)}"""
      */
     private fun items(v: Viewer, path: String, section: String, items: List<SettingsItem>, prefix: String = ""): String = items.joinToString("") { item ->
         val key = prefix + step(section, item, SettingsChange.titleOf(item))
-        fun edit(title: String, value: String, dot: Int? = null) =
+        fun edit(title: String, value: String) =
             """<a class="row" id="${anchor(key)}" href="${esc(path)}?edit=${esc(enc(key))}"><div><b>${esc(title)}</b><span>""" +
-                dot?.let { """<i class="dot" style="background:${css(it)}" aria-hidden="true"></i>""" }.orEmpty() +
                 """${esc(value)}</span></div><i class="chev" aria-hidden="true">›</i></a>"""
         when (item) {
             is SettingsItem.Text -> if (SettingsChange.canChange(item)) {
                 val shown = safe { SettingsChange.shown(item) }
                 // A color shows itself next to its value.
-                edit(item.title, shown, if (item.kind == SettingsItem.TextKind.COLOR) Themes.colour(shown) else null)
+                edit(item.title, shown)
             }
                 else row(item.title, safe { SettingsChange.shown(item) }, dim = true)
             is SettingsItem.Switch -> """<div class="row" id="${anchor(key)}"><div><b>${esc(item.title)}</b>${if (item.detail.isNotEmpty()) "<span>${see(item.detail, item.see)}</span>" else ""}</div>${toggle(v, section, key, item, item.title)}</div>"""
@@ -269,8 +246,7 @@ ${foot(viewer)}"""
             }
             is SettingsItem.Duration -> edit(item.title, safe { item.shown(item.value()) })
             is SettingsItem.TimeRange -> edit(item.title, safe { item.shown(item.value()) })
-            is SettingsItem.Choice -> item.swatch?.let { sw -> themes(v, section, key, item, sw) }
-                ?: item.cards?.let { lines -> cards(v, section, key, item, lines) } ?: edit(item.title, safe { SettingsChange.shown(item) })
+            is SettingsItem.Choice -> item.cards?.let { lines -> cards(v, section, key, item, lines) } ?: edit(item.title, safe { SettingsChange.shown(item) })
             is SettingsItem.SignIn -> edit(item.title, safe { item.shown(item.isSet()) })
             // As the panel: a line that says what's missing and can be set is amber (fixable).
             // About's star line: the panel shows GitHub's address; here the row links to it, in a new tab (the address on its own line, as there).
@@ -280,9 +256,7 @@ ${foot(viewer)}"""
             is SettingsItem.Note -> """<div class="row static note"><span>${esc(safe { item.text() })}</span></div>"""
             // Another section's page opens here as on the panel; what the link opens, its twin under its title (#518).
             // Only another app (Android's settings, the licences) is on the panel alone: say so, rather than drop the row.
-            is SettingsItem.Link -> if (path == "/$SHARDS_PAGE" && item.detail == GLASSWORKS_SITE) {
-                externalLink(GLASSWORKS_SITE, item.title, GLASSWORKS_SITE)
-            } else item.section?.let { id ->
+            is SettingsItem.Link -> item.section?.let { id ->
                 """<a class="row" href="/${esc(id)}"><div><b>${esc(item.title)}</b>${if (item.detail.isNotEmpty()) "<span>${esc(item.detail)}</span>" else ""}</div><i class="chev" aria-hidden="true">›</i></a>"""
             } ?: SettingsChange.twinOf(item).takeIf { it.isNotEmpty() }?.let { group(v, path, section, item, item.title, it, prefix) }
                 ?: row(item.title, item.detail, right = ON_THE_PANEL, dim = item.detail.isEmpty())
@@ -340,34 +314,6 @@ ${foot(viewer)}"""
         return """<form class="ucs" id="${anchor(key)}" method="post" action="/settings">${fields(v, section, key)}<div class="gl">${esc(item.title)}</div>""" +
             """<div class="ucg">$buttons</div></form>"""
     }
-
-    /**
-     * A choice with swatches as the theme picker (#691), as the panel draws it: one card per theme with its light and
-     * its dark orb, each orb a button that posts its option; the picked orb ringed with a sun or moon badge.
-     */
-    private fun themes(v: Viewer, section: String, key: String, item: SettingsItem.Choice, swatch: (String) -> SettingsItem.Swatch): String {
-        val now = safe { item.value() }
-        val groups = LinkedHashMap<String, MutableList<Pair<String, SettingsItem.Swatch>>>()
-        for ((id, _) in runCatching { item.options() }.getOrDefault(emptyList())) runCatching { swatch(id) }.getOrNull()?.let { groups.getOrPut(it.group) { ArrayList() } += id to it }
-        val cards = groups.entries.joinToString("") { (name, orbs) ->
-            val on = orbs.any { it.first == now }
-            val buttons = orbs.joinToString("") { (id, s) ->
-                val picked = id == now
-                // Home Assistant's theme is light or dark as HA is: its badge is half sun, half moon.
-                val words = if (s.auto) manageText("manage.theme.auto", "name" to name) else if (s.dark) manageText("manage.theme.dark", "name" to name)
-                    else manageText("manage.theme.light", "name" to name)
-                """<button class="sw${if (s.dark) " dk" else ""}${if (picked) " on" else ""}" type="submit" name="value" value="${esc(id)}" aria-pressed="$picked" """ +
-                    """aria-label="${esc(words)}" title="${esc(words)}" style="--a:${css(s.a)};--b:${css(s.b)};--g:${css(s.ground)}">""" +
-                    (if (picked) """<i class="bd ${when { s.auto -> "auto"; s.dark -> "moon"; else -> "sun" }}" aria-hidden="true"></i>""" else "") + "</button>"
-            }
-            val note = orbs.first().second.note
-            """<div class="tc${if (on) " on" else ""}"><div class="pair">$buttons</div><b>${esc(name)}</b>${if (note.isNotEmpty()) "<span>${esc(note)}</span>" else ""}</div>"""
-        }
-        return """<form class="ths" id="${anchor(key)}" method="post" action="/settings">${fields(v, section, key)}<div class="thg">$cards</div></form>"""
-    }
-
-    /** A colour as CSS (#rrggbb). */
-    private fun css(argb: Int): String = String.format(Locale.ROOT, "#%06x", argb and 0xffffff)
 
     private fun externalLink(address: String, title: String, detail: String) =
         """<a class="row" href="https://${esc(address)}" target="_blank" rel="noopener noreferrer"><div><b>${esc(title)}</b>""" +
@@ -442,13 +388,7 @@ ${foot(viewer)}"""
             is Dialog.Confirm -> sheet(d.ask.title, d.ask.detail,
                 """<input type="hidden" name="value" value="${esc(d.value)}"><input type="hidden" name="answer" value="${esc(d.answer)}">""", d.ask.action, null)
             is Dialog.Edit -> when (item) {
-                // A color: the browser's color picker, offering the same swatches as the panel's sheet.
-                is SettingsItem.Text -> if (item.kind == SettingsItem.TextKind.COLOR) {
-                    val now = Themes.colour(d.typed ?: safe { item.value() })?.let(Themes::hex) ?: Themes.hex(Themes.GLASSWORKS.dark.a)
-                    val list = runCatching { item.suggestions() }.getOrDefault(emptyList()).mapNotNull { Themes.colour(it)?.let(Themes::hex) }
-                    sheet(item.title, "", """<div class="cpk"><input type="color" name="value" value="$now" list="cpk-s" autofocus aria-label="${esc(item.title)}">""" +
-                        """<datalist id="cpk-s">${list.joinToString("") { """<option value="$it"></option>""" }}</datalist></div>""", manageText("manage.edit.save"), d.problem)
-                } else {
+                is SettingsItem.Text -> {
                     val mode = when (item.kind) { SettingsItem.TextKind.NUMBER -> "numeric"; SettingsItem.TextKind.DECIMAL -> "decimal"; SettingsItem.TextKind.ADDRESS -> "url"; else -> "text" }
                     sheet(item.title, item.hint, """<input class="fld" name="value" value="${esc(d.typed ?: safe { item.value() })}" placeholder="${esc(item.hint)}" inputmode="$mode" autocomplete="off" spellcheck="false" autofocus aria-label="${esc(item.title)}">""",
                         manageText("manage.edit.save"), d.problem)
@@ -550,9 +490,9 @@ ${ownCard(v, s, "log")}<section class="card logs">$rows</section>"""
 
     /**
      * The signed-in browsers, then the core's Security section (#33's drawing 07: setup over the network, the factory reset),
-     * then [more]: a frame's own cards, such as "Allow a new computer". [dialog] and [problem] as on a settings page ([section]).
+     *. [dialog] and [problem] as on a settings page ([section]).
      */
-    fun security(s: PanelStatus, v: Viewer, sessions: List<Session>, mine: String, notice: String?, more: String = "",
+    fun security(s: PanelStatus, v: Viewer, sessions: List<Session>, mine: String, notice: String?,
                  dialog: Dialog? = null, problem: String? = null): String {
         val rows = sessions.joinToString("") { x ->
             val me = x.id == mine
@@ -563,7 +503,7 @@ ${ownCard(v, s, "log")}<section class="card logs">$rows</section>"""
         }
         val err = problem?.let { """<p class="err" role="alert">${esc(it)}</p>""" }.orEmpty()
         val main = """<h1 class="ph">${esc(manageText("manage.nav.security"))}</h1><p class="sub">${esc(manageText("manage.security.intro"))}</p>$err
-<section class="card list"><div class="lh"><b>${esc(manageText("manage.security.browsers"))}</b></div>$rows</section>${ownCard(v, s, SECURITY)}$more"""
+<section class="card list"><div class="lh"><b>${esc(manageText("manage.security.browsers"))}</b></div>$rows</section>${ownCard(v, s, SECURITY)}"""
         val sec = s.sections.firstOrNull { it.id == SECURITY }
         val overlay = if (dialog != null && sec != null) dialog(v, "/$SECURITY", sec, dialog) else ""
         return frame(s, "/$SECURITY", manageText("manage.nav.security"), v, main, notice, overlay)
@@ -573,28 +513,6 @@ ${ownCard(v, s, "log")}<section class="card logs">$rows</section>"""
         val rows = s.about.joinToString("") { (k, value) -> row(k, "", right = value) }
         val main = """<h1 class="ph">${esc(manageText("manage.nav.about"))}</h1><p class="sub">${esc(manageText("manage.about.intro"))}</p>${ownCard(v, s, "about")}<section class="card list">$rows</section>"""
         return frame(s, "/about", manageText("manage.nav.about"), v, main)
-    }
-
-    /**
-     * All panels (#466): every panel in Home Assistant, each with Manage, and Copy settings. The browser fills
-     * both in ([PANELS_SCRIPT]) with its own Home Assistant sign-in at [ha], this panel's local Home Assistant
-     * address; null when it has none, and the page says so. [session]: this browser's Manage session's public id: the
-     * tab keeps its Home Assistant sign-in for that session only, so a later sign-in here can't use it.
-     */
-    fun panels(s: PanelStatus, v: Viewer, ha: String?, session: String, noHa: String? = null, haSignIn: Boolean = false): String {
-        val first = when {
-            ha != null -> FINDING
-            noHa != null -> noHa
-            else -> manageText("manage.panels.noHa")
-        }
-        val scriptText = if (ha == null) "" else
-            """ data-words="${esc(panelWords().toString())}" data-start-error="${esc(manageText("manage.panels.startError"))}" """
-        val main = """<h1 class="ph">${esc(manageText("manage.nav.panels"))}</h1><p class="sub">${esc(manageText("manage.panels.intro"))}</p>
-<div id="gw-panels" data-ha="${esc(ha.orEmpty())}" data-session="${esc(session)}" data-ha-signin="${if (haSignIn) "1" else ""}" data-csrf="${esc(v.csrf)}"$scriptText><section class="card list" id="gw-list"><div class="lh"><b>${esc(manageText("manage.panels.heading"))}</b></div>
-<div class="row static note"><span>${esc(first)}</span></div></section><section class="card list" id="gw-copy" hidden></section></div>
-${if (ha == null) "" else """<noscript><style>#gw-list .note{display:none}</style><section class="card list"><div class="row static note"><span>${esc(NEEDS_SCRIPT)}</span></div></section></noscript>"""}
-${if (ha == null) "" else """<script src="$PANELS_BOOT" async></script><script type="module" src="$PANELS_SCRIPT"></script>"""}"""
-        return frame(s, PANELS, manageText("manage.nav.panels"), v, main, css = PANELS_CSS)
     }
 
     fun notFound(s: PanelStatus, v: Viewer): String =
@@ -633,27 +551,8 @@ ${if (ha == null) "" else """<script src="$PANELS_BOOT" async></script><script t
         /** The Security page's id; the core's section of that id draws on it ([security]). */
         const val SECURITY = "security"
 
-        /** All panels (#466), after the Overview in the nav. */
-        const val PANELS = "/panels"
-        const val PANELS_SCRIPT = "/manage/js/panels.js"
-        /** Says so if [PANELS_SCRIPT] can't start, rather than "Finding your panels…" for good. */
-        const val PANELS_BOOT = "/manage/js/panels-boot.js"
         /** Disables Manage → Security submit buttons while a frame-agent ADB action is in flight. */
         const val SECURITY_SCRIPT = "/manage/js/security.js"
-
-        /** All panels while its script starts (a slow panel or phone can take seconds), and without scripts (#466 run). */
-        val FINDING: String get() = manageText("manage.panels.find")
-        val NEEDS_SCRIPT: String get() = manageText("manage.panels.script")
-
-        /** All panels' own: the copy card's pickers and rows. */
-        val PANELS_CSS = """
-.lh .lk{background:none;border:0;padding:0;font:inherit;color:var(--muted);text-decoration:underline;text-underline-offset:3px;cursor:pointer}.lh .lk:hover{color:var(--fg)}.row .pill{white-space:nowrap}.pill.sm:disabled{opacity:.45;cursor:not-allowed}
-.cph{display:flex;align-items:flex-end;gap:16px;padding:16px 0;border-bottom:1px solid var(--edge)}.cph label{flex:1;display:flex;flex-direction:column;gap:6px;color:var(--muted);font-size:14px}
-.cph .arrow{color:var(--faint);font-size:22px;padding-bottom:12px}.cph select.fld{font-size:16px;padding:11px 14px}
-label.row.cp{cursor:pointer}.row.cp input{width:20px;height:20px;accent-color:var(--sky);flex:none}.row.cp.bad span{color:var(--rose)}
-.cpa{margin:14px 0;padding:14px 18px;border-radius:16px;border:1px solid rgba(251,113,133,.45)}.cpa b{font-weight:500}.cpa p{color:var(--muted);margin:6px 0;font-size:15px}
-.cpf{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:16px 0 12px;color:var(--muted);font-size:15px}
-@media (max-width:900px){.cph{flex-direction:column;align-items:stretch}.cph .arrow{display:none}.cpf{flex-direction:column;align-items:stretch}}"""
 
         /** The sidebar's foot for a browser signed in with the code the panel showed. */
         /** How often a page with a live row ([DockRow], [CoreSettings.VITRO_DETAILS]) reloads, in seconds: about as often as the panel's menu reads it (2 s). */

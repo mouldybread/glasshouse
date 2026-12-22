@@ -11,9 +11,9 @@ private val T = Catalog("onboarding")
  *
  * After a reboot the panel joins its saved Wi-Fi a few seconds after the app starts. Saying "No network
  * yet" plus how to set up Wi-Fi in that window is wrong and alarming, so while Wi-Fi is on and a join is
- * underway or expected, it says "Connecting to Wi-Fi…" instead. The setup hint (setup screen, Improv)
+ * underway or expected, it says "Connecting to Wi-Fi…" instead. The setup hint (the setup screen)
  * comes only when there is nothing to wait for: Wi-Fi off, no saved network, or no connection within
- * [graceMs] (the same 30 s after which Improv starts by itself, ImprovController.BOOT_GRACE_MS).
+ * [graceMs].
  * "Wi-Fi is off" only when Android said so: a read that failed says "No network yet" (#448).
  * Never shows an SSID. Pure, for tests; MainActivity gathers the [Facts].
  */
@@ -42,6 +42,12 @@ object OfflineText {
     val SETUP_HINT: String get() = T("onboarding.offline.setup_hint")
     /** The button under [SETUP_HINT]: Android's Wi-Fi settings, where Wi-Fi can be turned on and a network chosen. */
     val SETUP_ACTION: String get() = T("onboarding.offline.setup_action")
+
+    val SETUP_TITLE: String get() = T("onboarding.setup.title")
+
+    /** A panel with no dashboard yet: where on the network to open Manage. Nothing to show without an address. */
+    fun setUp(ip: String?, port: Int): Text? =
+        ip?.let { Text(SETUP_TITLE, T("onboarding.setup.detail", "ip" to it, "port" to port.toString()), connecting = true) }
 
     /**
      * Wi-Fi is joining a network right now, from WifiManager's SupplicantState and ConnectivityManager's

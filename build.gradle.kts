@@ -14,7 +14,7 @@ plugins {
     id("org.jetbrains.kotlinx.binary-compatibility-validator") version "0.18.2" apply false
 }
 
-// The ABI this APK is built for: -Ps1Abi=arm64-v8a or S1_ABI. Unset: the S1's. One APK per ABI, because
+// The ABI this APK is built for: -Ps1Abi=arm64-v8a or S1_ABI. Unset: the first ABI a frame declares. One APK per ABI, because
 // each per-ABI GeckoView AAR carries its own classes.jar and omni.ja, so two cannot share a classpath
 // (docs/releasing.md "ABIs"). Every ABI's APK has the same versionCode. Each frame declares the ABIs its
 // device runs (`abis` in frames/<id>/design/frame.json), and the release builds them all (#98).
@@ -30,19 +30,9 @@ val releaseAbis = frameAbis.values.flatten().distinct()
     .ifEmpty { throw GradleException("no frame declares abis (frames/*/design/frame.json)") }
 val s1Abi: String = ((findProperty("s1Abi") as String?) ?: System.getenv("S1_ABI"))
     ?.trim()?.takeIf { it.isNotEmpty() }
-    ?: frameAbis["aqara-s1-plus"]?.first() ?: throw GradleException("frames/aqara-s1-plus/design/frame.json is missing")
+    ?: releaseAbis.first()
 if (s1Abi !in releaseAbis) throw GradleException("s1Abi '$s1Abi' must be one of ${releaseAbis.joinToString()}")
 extra["s1Abi"] = s1Abi
-// The legacy engine's test APK (engines/engine-gecko-legacy, #198): -PlegacyAbi or LEGACY_ABI. Unset: the lululemon
-// Mirror's first ABI (arm64-v8a: a 64-bit zygote on its MSM8916, frames/lululemon-mirror/research/mirror-abis.md),
-// else the S1's. Lazy: only the two legacy modules read it, so no other build depends on the Mirror's frame.
-extra["legacyAbi"] = lazy {
-    val abi = (providers.gradleProperty("legacyAbi").orNull ?: System.getenv("LEGACY_ABI"))?.trim()?.takeIf { it.isNotEmpty() }
-        ?: frameAbis["lululemon-mirror"]?.first() ?: s1Abi
-    if (abi !in releaseAbis) throw GradleException("legacyAbi '$abi' must be one of ${releaseAbis.joinToString()}")
-    abi
-}
-
 // The libraries published to Maven Central as dev.glassworks:<module name> (#153, docs/releasing.md
 // "Libraries"). A library opts in by applying com.vanniktech.maven.publish and org.jetbrains.dokka, and
 // keeps its own `version` and `description` in its gradle.properties. Only the release workflow has the
@@ -167,15 +157,7 @@ subprojects {
         // interface default methods and no `$jd` bridges. Apps on Kotlin 2.1 and older that implement a library's
         // interface call those DefaultImpls, so a library never drops them (no @JvmDefaultWithoutCompatibility, no
         // other mode). The app's own modules build without them (build-logic/glassworks.android).
-        // One exception, set in its gradle.properties (glassworks.jvmDefault=no-compatibility): shard-sdk compiles with
-        // -jvm-default=no-compatibility, real interface default methods and no DefaultImpls. A shard is built against one
-        // SDK and loaded by a panel with a newer one: a member the SDK adds to Shard later, with a body, must reach the
-        // old shard's class as a JVM default method, or the panel's call fails with AbstractMethodError
-        // (docs/design/shards/README.md, "The SDK"). Not `enable`: its `$jd` compatibility bridges would put classes
-        // Android 10 verifies again at every start on the panel's start path (docs/research/art-start-path.md,
-        // StartPathVerifyTest). Every shard is built by dev.glassworks.shard in the same mode, so none needs DefaultImpls.
-        val jvmDefault = if (findProperty("glassworks.jvmDefault") == "no-compatibility") org.jetbrains.kotlin.gradle.dsl.JvmDefaultMode.NO_COMPATIBILITY
-            else org.jetbrains.kotlin.gradle.dsl.JvmDefaultMode.DISABLE
+        val jvmDefault = org.jetbrains.kotlin.gradle.dsl.JvmDefaultMode.DISABLE
         tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinJvmCompile>().configureEach {
             compilerOptions.jvmDefault.set(jvmDefault)
         }
@@ -212,7 +194,7 @@ subprojects {
     }
 }
 
-// An app built from these modules (the S1 app) gets its licence texts from its own licence pages (assets/
+// An app built from these modules (the generic app) gets its licence texts from its own licence pages (assets/
 // licenses, THIRD-PARTY-NOTICES), not from the libraries' META-INF: drop their extraLicenses files and NOTICEs as
 // AGP drops META-INF/LICENSE by default.
 subprojects {

@@ -23,7 +23,6 @@ import dev.glassworks.pane.Pane
 import dev.glassworks.pane.PaneContext
 import dev.glassworks.pane.PaneSwitch
 import dev.glassworks.pane.PanelEvent
-import dev.glassworks.pane.PanelSignals
 import dev.glassworks.pane.VoiceMicrophone
 import dev.glassworks.pane.forEachPane
 import dev.glassworks.pane.stopAll
@@ -48,10 +47,7 @@ import dev.glassworks.dashboard.Dashboard
 import dev.glassworks.dashboard.DashboardOptions
 import dev.glassworks.dashboard.Dashboards
 import dev.glassworks.dashboard.StableChange
-import dev.glassworks.setup.SetupSignals
-import dev.glassworks.update.UpdateManager
 import dev.glassworks.assist.Chimes
-import dev.glassworks.assist.ExoAudioPlayer
 import dev.glassworks.assist.TtsPlayer
 
 /**
@@ -94,9 +90,6 @@ class PanelDevice(
     )
 
     companion object {
-        /** Home Assistant's media player on the panel, by name among the panel's players ([PanelSignals]). */
-        const val SPEAKER_PLAYER = "speaker"
-
         /**
          * The MAC for a chip [serial]. The salt is the device's identity, not branding: a new one gives every panel a new
          * MAC and HA a new device, so it keeps the old app's name (#527).
@@ -145,20 +138,6 @@ class PanelDevice(
             image == mac -> "saved, the same as build.prop"
             else -> "saved; build.prop has another, the saved one wins"
         } + ")"
-
-        /**
-         * Set to `1` in build.prop by an installer that carries the API key over a reflash ([SecretHandover], #574):
-         * the fresh app then keeps its API server shut until the key comes, so Home Assistant, which still holds that
-         * key, never meets a device without one and opens no re-authentication.
-         */
-        const val API_KEY_HANDOVER_PROP = "ro.glassworks.api_key.handover"
-
-        /** How long the API server waits for a carried key before it starts without one (provisionable, as before). */
-        const val API_KEY_WAIT_MS = 15 * 60_000L
-
-        /** Whether the API server still waits for the key [API_KEY_HANDOVER_PROP] promises, [waitedMs] after it began. */
-        internal fun waitsForKey(handover: String, hasKey: Boolean, waitedMs: Long): Boolean =
-            handover == "1" && !hasKey && waitedMs < API_KEY_WAIT_MS
 
         private fun localMac(seed: String): ByteArray = java.security.MessageDigest.getInstance("SHA-256")
             .digest(seed.toByteArray()).copyOf(6).also {
@@ -215,31 +194,12 @@ class PanelDevice(
     val nodeName: String? get() = if (::identity.isInitialized) identity.name else null
     private lateinit var entities: List<ApiEntity>
     private lateinit var coreEntities: List<ApiEntity>
-    private val voicePlayer = ExoAudioPlayer(context, "voice", AudioAttributes.USAGE_ASSISTANT)
-    private val mediaPlayer = ExoAudioPlayer(context, "media", AudioAttributes.USAGE_MEDIA)
-
-    /** Home Assistant's media player on the panel, for a shard ([PanelSignals]): it plays a URL, so no track text. */
-    private val speakerPlaying = PanelSignals.Player {
-        PanelSignals.Playing(when {
-            mediaPlayer.isPlaying -> PanelSignals.Playing.State.PLAYING
-            mediaPlayer.isPaused -> PanelSignals.Playing.State.PAUSED
-            else -> PanelSignals.Playing.State.IDLE
-        })
-    }
     private var chimePlayer: TtsPlayer? = null
     /** The master volume: Home Assistant's *Speaker* volume and mute set it, whichever panes are on. */
     private val volume = runtime.volume(ctx)
     /** The features that add entities and react to the panel (Sendspin, voice, timers, ...); built in [initEntities]. */
     @Volatile private var panes: List<Pane> = emptyList()
 
-    /** The shards that are on, run like panes: started after them, stopped before them. */
-    @Volatile private var shards: List<Pane> = emptyList()
-    /**
-     * App updates from GitHub Releases (docs/releasing.md); the "App update" entity. runCatching:
-     * the update thread may still report while [stop] has already shut [exec] down.
-     */
-    private val updates = UpdateManager(ctx, runtime, channel = { prefs.updateChannel }, onChange = { runCatching { exec.execute { server?.publishStates() } } })
-    @Volatile private var announcing = false
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
 
@@ -280,13 +240,9 @@ class PanelDevice(
         screen.removeListener(screenListener)
         HaAuth.removeListener(authListener)
         Dashboards.removeListener(dashboardsListener)
-        // Shards first, then panes, while esphome-main still runs: the wall base's thread can still post to it.
-        val shardsGone = shards
-        runtime.extensions?.forget(shardsGone)
-        shards = emptyList()
-        val shardsInterrupted = shardsGone.stopAll()
+        // Panes stop while esphome-main still runs: the wall base's thread can still post to it.
         val gone = panes
-        val interrupted = gone.stopAll() || shardsInterrupted
+        val interrupted = gone.stopAll()
         panes = emptyList()
         // A newer device may have published its own already.
         if (runtime.panes === gone) runtime.panes = emptyList()
@@ -294,15 +250,10 @@ class PanelDevice(
         synchronized(stopHooks) { stopHooks.toList().also { stopHooks.clear() } }.forEach { hook ->
             try { hook() } catch (e: Exception) { EspHomeLog.w("A pane's stop hook failed: $e") }
         }
-        host?.let { it.cancelVoice = null; it.onVoicePlaying = null }
         dockWatcher?.let { w -> if (Looper.myLooper() == Looper.getMainLooper()) w.stop() else main.post { w.stop() } }
         exec.shutdownNow()
         mdns.stop()
         synchronized(lifecycle) { server.also { server = null } }?.stop()
-        updates.stop()
-        PanelSignals.removePlayer(SPEAKER_PLAYER, speakerPlaying)
-        voicePlayer.release()
-        mediaPlayer.release()
         chimePlayer?.release()
         releaseLocks()
         // Passed on only now, so no step of the shutdown above is cut short by it.
@@ -335,32 +286,16 @@ class PanelDevice(
             model = "${frame.hardware.model} (${runtime.build.product})",
             voiceFeatures = voiceFeatures(),
             // Home Assistant's "Visit" link on the device page opens the Manage page (#33).
-            webserverPort = OAuth.SIGNIN_PORT,
+            webserverPort = OAuth.MANAGE_PORT,
         )
         EspHomeLog.i("ESPHome device '${id.name}' mac ${id.macAddress}, voice=${id.voiceFeatures != 0}")
         if (!unlessStopped { initEntities(id); acquireLocks() }) return
         applyVolume()
         if (!unlessStopped { volume.onChange = volumeListener }) return
-        mediaPlayer.onStateChanged = {
-            exec.execute { server?.publishStates() }
-            PanelSignals.playerChanged()
-        }
-        // Under the lifecycle lock: a stop that already ran never leaves it registered, released.
-        if (!unlessStopped { PanelSignals.addPlayer(SPEAKER_PLAYER, speakerPlaying) }) return
-        voicePlayer.onStateChanged = {
-            host?.onVoicePlaying?.invoke(voicePlayer.isPlaying)
-            exec.execute { server?.publishStates() }
-        }
 
         for ((pane, s) in switches) EspHomeLog.i("Pane $pane ${if (s.on) "on" else "off"}")
         panes.forEachPane("start") { pane -> unlessStopped { if (isOn(pane)) { pane.start(); started += pane.id } } }
-        // Shards after the panes, each guarded like one; their entities join the list once they've started.
-        if (shards.isNotEmpty()) {
-            shards.forEachPane("start") { shard -> unlessStopped { shard.start() } }
-            unlessStopped { rebuildEntities() }
-        }
-        if (!unlessStopped { updates.start() }) return
-        startServerWhenKeyed(SystemClock.elapsedRealtime())
+        startServer()
         unlessStopped {
             prefs.registerListener(prefListener)
             extraSwitchFiles.forEach { it.registerOnSharedPreferenceChangeListener(prefListener) }
@@ -400,9 +335,6 @@ class PanelDevice(
         val devicePanes = buildPanes(host).filter { it.id !in cantRun }
         panes = devicePanes
         runtime.panes = devicePanes
-        shards = runtime.extensions?.panes(
-            paneContext, { this.identity }, devicePanes.firstNotNullOfOrNull { it as? VoiceMicrophone },
-        ).orEmpty()
         // The screen's entities the device can back (#476), from the facts its settings and the Manage page show;
         // every pane's on/off, also while the pane is off. Android gives the app its sensor list once, so this holds
         // until the app starts again.
@@ -422,19 +354,7 @@ class PanelDevice(
     // ------------------------------------------------------------------ dashboard select
 
     private fun assemble(): List<ApiEntity> {
-        val own = EntityRegistry(panes).assemble(coreEntities + listOfNotNull(dockedEntity.takeIf { hasDockedEntity() }) + dashboardSelect(dashboardRebuild.applied()))
-        if (shards.isEmpty()) return own
-        // A shard's entities are in its own namespace (ShardEntities); one that still meets the panel's is left out,
-        // with that shard's other entities, so a shard can never take the panel's entity list down.
-        val taken = own.mapTo(HashSet()) { it.objectId }
-        val fromShards = shards.flatMap { shard ->
-            val list = shard.entities()
-            if (list.any { it.objectId in taken }) {
-                EspHomeLog.w("Shard ${shard.id.removePrefix("shard_")}'s entities clash with the panel's; left out")
-                emptyList()
-            } else list.also { l -> l.forEach { taken += it.objectId } }
-        }
-        return own + fromShards
+        return EntityRegistry(panes).assemble(coreEntities + listOfNotNull(dockedEntity.takeIf { hasDockedEntity() }) + dashboardSelect(dashboardRebuild.applied()))
     }
 
     private fun hasDockedEntity() = Docked.hasEntity(frame.dock, prefs.dockSeen)
@@ -509,42 +429,18 @@ class PanelDevice(
         prefs.dashboardsJson = DashboardOptions.toJson(list)
     }
 
-    /**
-     * Starts the API server, unless the image says the installer hands over the key and it hasn't come yet
-     * ([waitsForKey]): then nothing listens or announces, and Home Assistant only retries, until the key comes or
-     * [API_KEY_WAIT_MS] has passed. esphome-main.
-     */
-    private fun startServerWhenKeyed(since: Long) {
-        if (synchronized(lifecycle) { stopped }) return
-        val handover = systemProperty(API_KEY_HANDOVER_PROP)
-        val waited = SystemClock.elapsedRealtime() - since
-        if (waitsForKey(handover, prefs.apiEncryption, waited)) {
-            if (waited == 0L) EspHomeLog.i("API server waits for the key the installer hands over (up to ${API_KEY_WAIT_MS / 60_000} min)")
-            exec.schedule({ startServerWhenKeyed(since) }, 1, TimeUnit.SECONDS)
-            return
-        }
-        if (handover == "1") {
-            // startServer reads the store again, so a key handed over since this object was made is the one it uses.
-            EspHomeLog.i(if (prefs.apiEncryption) "API key handed over: starting the API server with it"
-                else "No API key handed over in ${API_KEY_WAIT_MS / 60_000} min: starting without one, Home Assistant may ask to re-authenticate")
-        }
-        startServer()
-    }
-
     private fun startServer() {
-        // The store as it is now, not as it was when this object was made: a switch's hand-over may have come since.
+        // The store as it is now, not as it was when this object was made.
         val s = ApiServer(apiPort, { identity }, entities, serverKeys.forStart(), apiBindAddress)
         panes.forEachPane("bind") { it.bind(s) }
         s.onCommand = { exec.execute { s.publishStates() } }
         s.onClientHello = { info, addr ->
-            if (ApiServer.isHomeAssistant(info)) SetupSignals.onHaHello()
             onApiHello(info, addr)
         }
         // HA subscribes only after it has added the panel: remember that (setup screen, step 2).
         s.onStatesSubscribed = { info, addr, authenticated ->
             if (ApiServer.isHomeAssistant(info)) {
                 if (!prefs.haSeen) { prefs.haSeen = true; EspHomeLog.i("Home Assistant has added the panel") }
-                SetupSignals.onHaSubscribed()
                 emit(PanelEvent.HomeAssistantSubscribed(addr, authenticated))
             }
         }
@@ -585,7 +481,6 @@ class PanelDevice(
 
     private fun emit(event: PanelEvent) {
         panes.forEachPane("onEvent") { it.onEvent(event) }
-        shards.forEachPane("onEvent") { it.onEvent(event) }
     }
 
     /** esphome-main thread. */
@@ -638,11 +533,6 @@ class PanelDevice(
     /** Home Assistant is connected and listening to the panel's states now. */
     fun homeAssistantConnected(): Boolean = server?.hasSubscriber == true
 
-    /** The user cancelled the current voice run (tap on the overlay). */
-    fun cancelVoice() {
-        exec.execute { host?.cancelVoice?.invoke() }
-    }
-
     /** Hooks the app's panes left for [stop] ([DeviceHost.onStop]). */
     private val stopHooks = ArrayList<() -> Unit>()
 
@@ -651,16 +541,11 @@ class PanelDevice(
 
     private inner class Host(override val paneContext: PaneContext, override val cantRun: Set<String>) : DeviceHost {
         override val exec get() = this@PanelDevice.exec
-        override val voicePlayer get() = this@PanelDevice.voicePlayer
-        override val mediaPlayer get() = this@PanelDevice.mediaPlayer
-        override val announcing get() = this@PanelDevice.announcing
         override fun chimes() = this@PanelDevice.chimes()
         override fun silenceChimes() { synchronized(this@PanelDevice) { chimePlayer }?.cancel() }
         override fun resolveUrl(url: String) = this@PanelDevice.resolveUrl(url)
         override fun ipAddress() = this@PanelDevice.ipAddress()
         override fun onStop(block: () -> Unit) { synchronized(stopHooks) { stopHooks += block } }
-        @Volatile override var cancelVoice: (() -> Unit)? = null
-        @Volatile override var onVoicePlaying: ((Boolean) -> Unit)? = null
     }
 
     // ------------------------------------------------------------------ entities
@@ -769,7 +654,7 @@ class PanelDevice(
             },
         ),
         // --- kiosk
-        // authOnly (#847) here and on open_settings, improv_ble and sign_out: on a panel with no ESPHome key yet anyone
+        // authOnly (#847) here and on open_settings and sign_out: on a panel with no ESPHome key yet anyone
         // on the LAN can talk plaintext to the API. The dashboard's host becomes a secure context that gets the
         // microphone and the camera, so only Home Assistant with the key may set it. The panel and Manage still can.
         TextEntity(
@@ -788,43 +673,11 @@ class PanelDevice(
             "restart_app", "Restart app", "mdi:restart", EntityCategory.CONFIG, deviceClass = "restart",
             press = { toActivity { putExtra("restart", true) } },
         ),
-        ButtonEntity(
-            "improv_ble", "Start Wi-Fi setup (Bluetooth)", "mdi:bluetooth-settings", EntityCategory.CONFIG,
-            disabledByDefault = true, press = { ui { dev.glassworks.provisioning.ImprovController.startOnDemand("Home Assistant button") } },
-        ).apply { authOnly = true },
         // Pairing over the LAN closes once Home Assistant has added the panel; this opens it for a while (#34).
-        ButtonEntity(
-            "lan_setup", "Allow setup over the network", "mdi:lan-connect", EntityCategory.CONFIG,
-            press = { prefs.armLanSetup(); EspHomeLog.i("Pairing over the network re-armed from Home Assistant") },
-        ),
         SwitchEntity(
             "hide_ha_header", "Hide HA header", "mdi:page-layout-header", EntityCategory.CONFIG,
             disabledByDefault = true, get = { prefs.hideHeader },
             set = { v -> toActivity { putExtra("hide_header", v); putExtra("hide_sidebar", v) } },
-        ),
-        // --- audio
-        MediaPlayerEntity(
-            "speaker", "Speaker", "mdi:speaker",
-            // mp3 for everything: HA's ffmpeg proxy converts media/announcements, and the assist
-            // satellite asks the TTS engine for this format (assist_satellite.py _update_tts_format).
-            formats = listOf("mp3" to 0, "mp3" to 1),
-            featureFlags = MediaPlayerEntity.FEATURE_PAUSE or MediaPlayerEntity.FEATURE_VOLUME_SET or
-                MediaPlayerEntity.FEATURE_VOLUME_MUTE or MediaPlayerEntity.FEATURE_PLAY_MEDIA or
-                MediaPlayerEntity.FEATURE_VOLUME_STEP or MediaPlayerEntity.FEATURE_STOP or
-                MediaPlayerEntity.FEATURE_PLAY or MediaPlayerEntity.FEATURE_BROWSE_MEDIA or
-                MediaPlayerEntity.FEATURE_MEDIA_ANNOUNCE,
-            get = {
-                MediaPlayerStateData(
-                    state = when {
-                        mediaPlayer.isPlaying || (announcing && voicePlayer.isPlaying) -> MediaState.PLAYING
-                        mediaPlayer.isPaused -> MediaState.PAUSED
-                        else -> MediaState.IDLE
-                    },
-                    volume = volume.level,
-                    muted = volume.muted,
-                )
-            },
-            handle = ::onMediaCommand,
         ),
         // --- diagnostics
         TextSensorEntity("ip_address", "IP address", "mdi:ip-network", EntityCategory.DIAGNOSTIC, get = ::ipAddress),
@@ -832,25 +685,6 @@ class PanelDevice(
             "app_version", "App version", "mdi:new-box", EntityCategory.DIAGNOSTIC,
             disabledByDefault = true, get = { runtime.build.versionName },
         ),
-        // --- app updates (GitHub Releases; update/UpdateManager.kt)
-        UpdateEntity(
-            "app_update", "App update", "mdi:cellphone-arrow-down",
-            get = { updates.model.view() }, onCommand = updates::onCommand,
-        ),
-        // The frame's own parts (#139): only on a frame with releases of its own, the S1 and the Mirror.
-        *listOfNotNull(updates.frame?.let { f ->
-            UpdateEntity("frame_update", "Frame update", "mdi:package-up", get = f::entityState, onCommand = updates::onFrameCommand)
-        }).toTypedArray(),
-        TextSensorEntity(
-            "update_status", "Update status", "mdi:update", EntityCategory.DIAGNOSTIC,
-            disabledByDefault = true, get = { updates.statusText() },
-        ),
-        // On: it's what people check to know whether an update needs someone at the panel (#422). Not on a Google Play
-        // build (#1499): Play installs its updates, so the app has none of its own to make silent.
-        *listOfNotNull(TextSensorEntity(
-            "silent_updates", "Silent updates", "mdi:auto-download", EntityCategory.DIAGNOSTIC,
-            get = { updates.silentUpdates?.state.orEmpty() },
-        ).takeIf { runtime.releases.playId == null }).toTypedArray(),
         // --- Home Assistant sign-in (docs/onboarding.md)
         TextSensorEntity(
             "home_assistant_url", "Home Assistant URL", "mdi:home-assistant", EntityCategory.DIAGNOSTIC,
@@ -869,44 +703,7 @@ class PanelDevice(
         ).apply { authOnly = true },
     )
 
-    private fun onMediaCommand(c: MediaPlayerCommandData) {
-        c.volume?.let { volume.set(it) }
-        c.mediaUrl?.takeIf { it.isNotEmpty() }?.let { raw ->
-            val url = resolveUrl(raw)
-            when {
-                c.announcement -> announce(url)
-                c.command == MediaCommand.ENQUEUE -> mediaPlayer.enqueue(url)
-                else -> mediaPlayer.play(listOf(url)) { exec.execute { server?.publishStates() } }
-            }
-            return
-        }
-        when (c.command) {
-            MediaCommand.PLAY -> mediaPlayer.resume()
-            MediaCommand.PAUSE -> mediaPlayer.pause()
-            MediaCommand.STOP, MediaCommand.CLEAR_PLAYLIST -> mediaPlayer.stop()
-            MediaCommand.TOGGLE -> if (mediaPlayer.isPlaying) mediaPlayer.pause() else mediaPlayer.resume()
-            MediaCommand.MUTE -> volume.mute(true)
-            MediaCommand.UNMUTE -> volume.mute(false)
-            MediaCommand.VOLUME_UP -> volume.step(up = true)
-            MediaCommand.VOLUME_DOWN -> volume.step(up = false)
-        }
-    }
-
-    /** media_player announce: pause music, play on the voice channel, resume. */
-    private fun announce(url: String) {
-        val resume = mediaPlayer.isPlaying
-        if (resume) mediaPlayer.pause()
-        announcing = true
-        emit(PanelEvent.SpeakerClaimed(true))
-        voicePlayer.play(listOf(url)) {
-            announcing = false
-            emit(PanelEvent.SpeakerClaimed(false))
-            if (resume) mediaPlayer.resume()
-            exec.execute { server?.publishStates() }
-        }
-    }
-
-    /**
+/**
      * Android's media volume is the master ([volume]): the players play at full under it. Only where the device keeps
      * its volume fixed do they scale themselves ([dev.glassworks.audio.MasterVolume.gain]): the voice and media
      * players, the chimes and notification sounds, and the panes' own players ([PanelEvent.VolumeGain]). The
@@ -914,8 +711,6 @@ class PanelDevice(
      */
     private fun applyVolume() {
         val g = volume.gain
-        voicePlayer.setVolume(g)
-        mediaPlayer.setVolume(g)
         synchronized(this) { chimePlayer }?.setVolume(g)
         emit(PanelEvent.VolumeGain(g, if (volume.muted) 0f else volume.level))
     }

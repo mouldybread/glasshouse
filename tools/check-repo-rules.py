@@ -26,23 +26,13 @@ FORBIDDEN_BIN_EXTS = {
     '.img', '.elf', '.apk', '.so', '.odex', '.vdex', '.oat',
     '.mbn', '.fex', '.gbl', '.ota', '.fw',
 }
-# Self-built MIT/open-source binaries intentionally checked in for the Mirror overlay & probe.
-ALLOWED_BINARIES = {
-    'frames/lululemon-mirror/overlay/GlassworksFramework.apk',
-    'frames/lululemon-mirror/overlay/GlassworksSettings.apk',
-    'tools/mirror/stock-probe-app/prebuilt/libfiemap.so',
-    'tools/mirror/stock-probe-app/prebuilt/stock-probe.apk',
-}
+# Binaries allowed in git. None in this fork: the lululemon Mirror overlays and probe app that were listed here are gone.
+ALLOWED_BINARIES: set[str] = set()
 
 # User-facing guide pages (must stay free of internal PR refs and lab dates).
 USER_DOCS = (
     'docs/getting-started.md',
     'docs/manage.md',
-    'docs/voice-and-timers.md',
-    'docs/sendspin.md',
-    'docs/airplay.md',
-    'docs/notifications.md',
-    'docs/video.md',
     'docs/esphome.md',
     'docs/updates.md',
     'docs/blueprints.md',
@@ -96,8 +86,7 @@ def check_mksh_scripts(root: Path, files: list[str]) -> list[str]:
         if not f.endswith('.sh'):
             continue
         in_scope = (
-            f.startswith('frame-agent/')
-            or re.match(r'^frames/[^/]+/tools/(root|radio)/[^/]+\.sh$', f)
+            re.match(r'^frames/[^/]+/tools/(root|radio)/[^/]+\.sh$', f)
         )
         if not in_scope or any(m in Path(f).name for m in HOST_SCRIPT_MARKERS):
             continue

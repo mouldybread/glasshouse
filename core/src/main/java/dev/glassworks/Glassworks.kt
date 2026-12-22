@@ -10,16 +10,10 @@ import dev.glassworks.manage.ManagePage
 import dev.glassworks.manage.PanelCode
 import dev.glassworks.pane.Pane
 import dev.glassworks.pane.PaneDefinition
-import dev.glassworks.pane.SetupStep
 import dev.glassworks.platform.AppBuild
 import dev.glassworks.screen.PresenceRelay
 import dev.glassworks.screen.ScreenPolicy
-import dev.glassworks.auth.HaTokenClient
-import dev.glassworks.auth.SignInServer
 import dev.glassworks.discovery.HaDiscovery
-import dev.glassworks.setup.PanesStep
-import dev.glassworks.setup.SetupPane
-import dev.glassworks.update.UpdateManager
 import dev.glassworks.assist.OrbBakes
 
 /**
@@ -51,43 +45,12 @@ interface Glassworks {
     /** The panel's master volume ([dev.glassworks.audio.MasterVolume]): one for the process, made on first use. */
     fun volume(context: Context): dev.glassworks.audio.MasterVolume
 
-    /** Present only in distributions that can load additional panes. */
-    val extensions: PanelExtensions?
-
     /**
      * Every pane's definition, made once: their on/off, setup steps, settings sections and adb extras.
      * MainActivity and KioskService ask for them first thing, before discovery can save an HA URL in
      * this process (the radio step's one-time check needs that).
      */
     fun paneDefinitions(context: Context): List<PaneDefinition>
-
-    /** The panes' setup steps, in order, for the setup screen and the setup channel. */
-    fun setupSteps(context: Context): List<SetupStep>
-
-    /** The panes on setup's Panes step, in definition order: each card with its pane's usable steps. */
-    fun setupPanes(context: Context): List<SetupPane>
-
-    /**
-     * Setup's Panes step for the whole process, over [setupPanes], made once: the panel's screen and the setup
-     * channel's `panes.set` answer the same one.
-     */
-    fun panesStep(context: Context): PanesStep
-
-    /**
-     * The device's own setup steps, after Panes, each a rail row of its own (#422's Silent updates). Made once. None by
-     * default.
-     */
-    fun deviceSetupSteps(context: Context): List<SetupStep> = emptyList()
-
-    /**
-     * Setup is over, on the panel or from a browser over the network: each of the device's own steps counts as
-     * answered, also one that setup skipped because there was nothing to ask. A grant lost later then never brings the
-     * setup screen back over a working panel, and a browser's Done never leaves the panel waiting on one (CodeRabbit
-     * on #524). The Device page still shows what each step would ask.
-     */
-    fun settleDeviceSteps(context: Context) {
-        deviceSetupSteps(context).forEach { step -> step.ops["answer"]?.run(org.json.JSONObject()) }
-    }
 
     /**
      * Whether camera frames are leaving the panel now (a still to Home Assistant, a stream), for the
@@ -122,33 +85,12 @@ interface Glassworks {
      */
     val afterFirstFrame: AfterFirstFrame
 
-    /**
-     * The setup hotspot (#197), set while KioskService runs (it needs the service's foreground). The setup screen
-     * draws it and asks for it; Wi-Fi details, setup's end and the setup page's Done stop it. Set and used on the main
-     * thread; other threads (the setup page's pairing gate) read only its `isOn`.
-     */
-    var setupHotspot: dev.glassworks.setup.SetupHotspot?
-
-    /**
-     * Setup over the network (#34), set while the panel's web server runs (HaAuth.startServer): "Close setup over the
-     * network" ends its paired browsers through it. Any thread.
-     */
-    var lanSetup: dev.glassworks.setup.LanSetup?
-
-    /**
-     * The networks the panel saw just before its setup hotspot started: while it runs, the radio can't scan on most
-     * devices (S1 panel run, 2026-11-16), so the setup page lists these. Any thread.
-     */
-    var hotspotScan: List<dev.glassworks.setup.WifiNetwork>
 
     /**
      * Applies an intent's extras in the running activity (main thread), like onNewIntent. Used by the
      * ESPHome device so Home Assistant can drive the kiosk without starting activities from the background.
      */
     var commandSink: ((Intent) -> Unit)?
-
-    /** The running update manager, for UpdateInstallReceiver. */
-    var updates: UpdateManager?
 
     /** The code the panel shows for the Manage page (sign-in without HA, dangerous actions). KioskService draws it. */
     val panelCode: PanelCode
@@ -158,9 +100,6 @@ interface Glassworks {
 
     /** Called on the main thread after every voice event (the activity's voice overlay). */
     var onVoiceUi: (() -> Unit)?
-
-    /** Cancels the current voice run (stops streaming and playback); null while the service isn't running. */
-    var voiceCancel: (() -> Unit)?
 
     /** The app's classes for the core's components ([AppComponents]): start and name these, never the core's own. */
     val components: AppComponents
@@ -172,7 +111,7 @@ interface Glassworks {
     val dashboardAccount: dev.glassworks.auth.DashboardAccount
 
     /** The app's Manage page behind the sign-in pages ([signIn]), for the panel's web server. */
-    fun managePage(context: Context, signIn: SignInServer, tokens: HaTokenClient, prefs: KioskPrefs): ManagePage
+    fun managePage(context: Context, prefs: KioskPrefs): ManagePage
 }
 
 /** The app's Application: it owns the runtime. */

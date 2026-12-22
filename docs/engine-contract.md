@@ -11,12 +11,11 @@
 
 The Glassworks core never talks to a browser directly. It shows the dashboard through an **engine**: the interface in
 [`Engine.kt`](../core/src/main/java/dev/glassworks/engine/Engine.kt) (`Engine`, `Page`, `PagePort`, `PageHost` and
-`EngineSettings`). Three engines implement it today:
+`EngineSettings`). Two engines implement it today:
 
 | Engine | Module | Runs on |
 |---|---|---|
 | GeckoView, current | [`engines/engine-gecko`](../engines/engine-gecko) | Android 8 and later |
-| GeckoView, legacy (frozen, locked to the dashboard's origin) | [`engines/engine-gecko-legacy`](../engines/engine-gecko-legacy) | Android 6 and later |
 | Vitro (Beta), native Lovelace, over a Gecko engine for every page that isn't a dashboard | [`engines/engine-vitro`](../engines/engine-vitro) | Android 6 and later |
 
 This page says what an engine must do for the core, and which test holds it to that. The test is the same for every
@@ -49,23 +48,23 @@ After any of these, the main thread must still answer within 5 seconds (no ANR),
 Engines don't skip checks. Where they differ on purpose, each one declares it as a capability, and the test checks
 what it declared:
 
-| Capability | GeckoView | Legacy GeckoView | Vitro |
-|---|---|---|---|
-| Locked down (`lockedDown`) | No | Yes | As its fallback |
-| Renders in content processes of its own | Yes | Yes | As its fallback, for the fallback's pages. Dashboards draw in the app's process |
-| Opens a fallback engine's page for what it can't draw | No | No | Yes, every page that isn't a dashboard |
+| Capability | GeckoView | Vitro |
+|---|---|---|
+| Locked down (`lockedDown`) | No | As its fallback |
+| Renders in content processes of its own | Yes | As its fallback, for the fallback's pages. Dashboards draw in the app's process |
+| Opens a fallback engine's page for what it can't draw | No | Yes, every page that isn't a dashboard |
 
 Vitro also has an off switch. When Vitro is off at start, the apps run on the Gecko engine alone, and a Vitro engine
 that is off behaves exactly like its fallback.
 
 ## The test that enforces it
 
-The checks live in [`engines/conformance`](../engines/conformance), a test-only module:
+The checks live in `engines/conformance`, a test-only module:
 
 | File | What it checks |
 |---|---|
 | `EngineContract.kt` | Every row of the table above, once per engine. Each engine's test class extends it |
-| `GeckoEngineContractTest.kt` | The run's Gecko engine: current or legacy |
+| `GeckoEngineContractTest.kt` | The run's Gecko engine |
 | `VitroEngineContractTest.kt` | Vitro over that Gecko engine, built the way the apps build it with Vitro on, plus that it draws a dashboard itself. `VitroOffTest` checks the off switch |
 | `FakeHomeAssistant.kt` | A Home Assistant on the device's loopback: a page for every page path, and enough of the websocket API for Vitro to draw a two-view dashboard |
 
@@ -80,18 +79,13 @@ hand, in the same jobs as the core's conformance test:
 | Emulator | Engines |
 |---|---|
 | API 34 | GeckoView 159, and Vitro over it |
-| API 23 (Android 6) | The legacy GeckoView 144, and Vitro over it, with the legacy build's desugaring |
-
-On API 23 this is Android 6's own runtime and verifier, which is what the lululemon Mirror runs.
 
 ### Running it yourself
 
 On an emulator only, never a panel. On an x86_64 emulator (an Intel or Linux machine):
 
 ```sh
-./gradlew :engine-conformance:connectedDebugAndroidTest                    # Android 8 or later
-./gradlew --init-script tools/legacy/api23-emulator.gradle -PengineConformanceGecko=legacy \
-    :engine-conformance:connectedDebugAndroidTest                          # Android 6
+./gradlew :engine-conformance:connectedDebugAndroidTest
 ```
 
 On an Apple Silicon Mac, add `-PengineConformanceAbi=arm64-v8a` for an arm64 emulator. The engines' GeckoView is

@@ -51,7 +51,7 @@ Glassworks turns a wall panel into a clean, dependable Home Assistant device. Be
 6. **Local only.** Glassworks runs without a cloud backend, telemetry, or phoning home, and continues working even when your internet connection is down.
 7. **Off by default, cheap when on.** Features you leave disabled should consume zero resources. Performance and memory budgets are set by the slowest supported hardware—currently the 32-bit Aqara S1 Plus, which shares its RAM with the embedded web engine.
 8. **Write it once.** Features are built to work across every compatible frame. Device-specific drivers and workarounds stay isolated inside that device's frame folder.
-9. **Never brick, always a way back.** Read before writing, back up and verify every partition change, and provide a reliable undo path for every device modification. Where a device can't give its original software back, the way back is the closest working state it can return to, and we say so before anything is written: the lululemon Studio Mirror's bootloader can't read its partitions back, so its image install's way back is the community Lemon Glass Panes image, while its install on the stock software keeps a restore point of the parts it changes ([details](updates.md#lululemon-studio-mirror)). Kiln uses a single installer engine driven by per-frame data ([frames as data](design/kiln/frames-as-data.md)) so every device receives the same safety checks as the S1 Plus.
+9. **Never brick, always a way back.** Read before writing, back up and verify every partition change, and provide a reliable undo path for every device modification. Where a device can't give its original software back, the way back is the closest working state it can return to, and we say so before anything is written: the lululemon Studio Mirror's bootloader can't read its partitions back, so its image install's way back is the community Lemon Glass Panes image, while its install on the stock software keeps a restore point of the parts it changes ([details](updates.md)). Kiln uses a single installer engine driven by per-frame data (frames as data) so every device receives the same safety checks as the S1 Plus.
 10. **Simple beats complete.** One feature done thoughtfully is better than ten confusing toggles. When a configuration option only exists because we could not agree on a good default, we make the decision instead of passing it to the user.
 
 ## What we're not building
@@ -92,15 +92,6 @@ A frame defines a single hardware device: its sensors, CPU architectures (ABIs),
 - **Frames isolate vendor internals.** Vendor daemons, binder calls, and serial ports stay hidden behind clean frame interfaces.
 - **No vendor firmware in the repository.** Document offsets and protocol behavior in research notes, and never commit proprietary binaries.
 
-#### The frame agent
-
-The **frame agent** is the privileged root-side service a rooted frame runs to handle hardware tasks the Android app cannot perform directly—such as managing a Zigbee/Thread radio, stopping vendor daemons, or binding privileged ports. On the Aqara S1 Plus, this service is `glassworks_agent` ([frame-loader.md](../frames/aqara-s1-plus/research/frame-loader.md)), which handles radio modes and firewall rules, radio firmware flashing, persistent time zones, Bluetooth address lookup, and the setup hotspot portal ([radio.md](../frames/aqara-s1-plus/docs/radio.md)).
-
-- **Executes, never decides:** The agent carries out requests from the app and reports status back, leaving all user decisions to the app and Home Assistant.
-- **Validates every input:** It only reads verified files owned by the app and never lets unprivileged Android properties trigger unsigned code (see the S1 Plus threat model in [root.md](../frames/aqara-s1-plus/research/root.md)).
-- **Updatable via the frame bundle:** Fixes reach panels without a full reflash, while the boot image keeps a fallback copy.
-- **One agent per frame:** Root capabilities live in a single unified agent rather than a separate root daemon per pane.
-
 ### Panes
 
 <a href="https://www.glassworks.dev/brand#parts"><picture><source media="(prefers-color-scheme: dark)" srcset="https://www.glassworks.dev/brand/badge-pane-on-dark.svg"><img alt="Glassworks Pane" src="https://www.glassworks.dev/brand/badge-pane-on-light.svg" height="30"></picture></a>
@@ -128,16 +119,6 @@ Home Assistant's ESPHome device page works best as a clean control surface rathe
 - Entities start enabled by default only when people use them regularly. One-time setup options (such as changing the radio mode) start disabled in Home Assistant and can be enabled on the device page anytime.
 - Hardware calibration and purely local setup options stay on the panel and Manage page instead of cluttering Home Assistant.
 - Panes that are turned off avoid adding noise to the entities a user interacts with.
-
-### Shards (coming in 1.2)
-
-Shards are add-ons a panel owner installs from the Manage page: code from other people that runs inside Glassworks and does what Core and the panes leave out, such as a SIP intercom or a photo screensaver ([design](design/shards/README.md)).
-
-- **Trusted, not sandboxed:** A shard runs with the same access as Glassworks itself, native code included. You install one because you trust its publisher, and the install screen says so plainly. Updates must be signed by the same key.
-- **Narrow on purpose:** The shard SDK gives a shard no Home Assistant token, no frame agent, and no other pane's settings. That keeps shards simple and stable; it's not a security boundary, and we never call it one.
-- **Still a panel:** Shards reach Home Assistant only through the panel's ESPHome device, install turned off, and cost nothing while off. Nothing gets installed in Home Assistant.
-- **Can't take the panel down for good:** Crashes after a start turn shards off on the next one, the way Vitro is guarded.
-- **Panes stay reviewed:** A feature everyone needs belongs in a pane, held to the pane rules. A shard that proves itself can become one.
 
 ### Libraries (`libs/*`)
 

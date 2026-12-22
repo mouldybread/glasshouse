@@ -22,7 +22,7 @@ private val T = Catalog("auth")
 /**
  * The panel's core settings (SharedPreferences, private to the app). The app decides where each pane's
  * settings live (PanePrefs in the S1 app). Secrets (the ESPHome API encryption key in `kiosk.xml`,
- * which Home Assistant provisions, and the HA refresh token in `auth.xml`, see [auth]) are sealed
+ * which Home Assistant provisions, and the HA long-lived token in `auth.xml`, see [auth]) are sealed
  * with the Keystore key ([SecretFiles]) and never logged.
  */
 class KioskPrefs(
@@ -115,32 +115,6 @@ class KioskPrefs(
     var haSeen: Boolean
         get() = sp.getBoolean(KEY_HA_SEEN, false)
         set(v) = sp.edit().putBoolean(KEY_HA_SEEN, v).apply()
-
-    /**
-     * Until when (wall clock, ms) pairing over the LAN is open again after Home Assistant adopted the panel: the
-     * Home Assistant button or the installer's USB op re-arm it (dev.glassworks.setup.LanSetup, #34). 0 = not armed.
-     */
-    var lanSetupUntil: Long
-        get() = sp.getLong("lan_setup_until", 0L)
-        private set(v) = sp.edit().putLong("lan_setup_until", v).apply()
-
-    /** Pairing over the LAN is open: Home Assistant hasn't adopted the panel yet, or it was re-armed lately. */
-    val lanPairingOpen: Boolean
-        get() = !haSeen || System.currentTimeMillis() < lanSetupUntil
-
-    /** Opens pairing over the LAN for [dev.glassworks.setup.LanSetup.ARM_MS] from now. */
-    fun armLanSetup() {
-        lanSetupUntil = System.currentTimeMillis() + dev.glassworks.setup.LanSetup.ARM_MS
-    }
-
-    /** Ends a re-arm now: pairing over the LAN is closed again once Home Assistant has the panel. */
-    fun closeLanSetup() {
-        lanSetupUntil = 0L
-    }
-
-    /** Pairing over the LAN is open because someone re-armed it, not only because Home Assistant hasn't added the panel. */
-    val lanSetupArmed: Boolean
-        get() = haSeen && System.currentTimeMillis() < lanSetupUntil
 
     /**
      * Native Lovelace rendering engine (Vitro Beta): off by default, read once at process start. Written with
@@ -301,46 +275,12 @@ class KioskPrefs(
         get() = sp.getBoolean("setup_ha_skipped", false)
         set(v) = sp.edit().putBoolean("setup_ha_skipped", v).apply()
 
-    /**
-     * Whether the setup screen was up when the app restarted itself (Gecko reads Home Assistant's host only at startup):
-     * the new process puts it up again at once, so nothing else shows in between. Written with commit(), as the
-     * process exits right after; read once ([takeSetupUpAtRestart]).
-     */
-    fun markSetupUpAtRestart(up: Boolean) {
-        sp.edit().putBoolean(SETUP_UP_AT_RESTART, up).commit()
-    }
-
-    /** [markSetupUpAtRestart]'s mark, cleared as it is read: only the first start after the restart has it. */
-    fun takeSetupUpAtRestart(): Boolean {
-        val up = sp.getBoolean(SETUP_UP_AT_RESTART, false)
-        if (sp.contains(SETUP_UP_AT_RESTART)) sp.edit().remove(SETUP_UP_AT_RESTART).commit()
-        return up
-    }
-
-    /** Setup's Silent updates step was answered: Continue or Not now, or the panel was set up before the step (#422). */
-    var silentUpdatesAnswered: Boolean
-        get() = sp.getBoolean("setup_silent_updates_answered", false)
-        set(v) = sp.edit().putBoolean("setup_silent_updates_answered", v).apply()
-
-    /**
-     * Which releases the app updates to (#605): Stable, the default, or Beta, which also takes pre-releases. The update
-     * check reads it every time; the Device page's *Update channel* row and the Manage page set it.
-     */
-    var updateChannel: dev.glassworks.update.UpdateChannel
-        get() = dev.glassworks.update.UpdateChannel.of(sp.getString(KEY_UPDATE_CHANNEL, null))
-        set(v) { sp.edit().putString(KEY_UPDATE_CHANNEL, v.id).apply() }
-
-    /** The device's own setup steps had their once-per-install check (GlassworksRuntime.deviceSetupSteps). */
-    var deviceStepsMigrated: Boolean
-        get() = sp.getBoolean("setup_device_steps_migrated", false)
-        set(v) = sp.edit().putBoolean("setup_device_steps_migrated", v).apply()
-
     /** Lovelace dashboards the "Dashboard" select was last built from (`[{url_path,title}]`). */
     var dashboardsJson: String
         get() = sp.getString("dashboards", "") ?: ""
         set(v) = sp.edit().putString("dashboards", v).apply()
 
-    // ---- Home Assistant sign-in (QR + OAuth, see auth/HaAuth.kt). Never log these values.
+    // ---- Home Assistant sign-in (the long-lived token, see auth/HaAuth.kt). Never log these values.
 
     var auth: StoredAuth?
         get() {
@@ -362,32 +302,6 @@ class KioskPrefs(
         }
 
     val hasAuth: Boolean get() = authSp.contains("refresh_token")
-
-    /**
-     * The sign-ins the panel's sign-in page started and Home Assistant hasn't sent back yet ([dev.glassworks.auth.StateStore]),
-     * so one survives the app restarting meanwhile. Sealed: each holds its PKCE verifier. Null for none. Throws
-     * [SignInNotStored] when it couldn't be written (a key store outage).
-     */
-    var pendingSignIns: String?
-        get() = authSp.getString("pending_signins", null)
-        set(v) {
-            val e = authSp.edit()
-            if (v == null) e.remove("pending_signins") else e.putString("pending_signins", v)
-            if (!e.commit()) throw SignInNotStored(T("auth.store.cant_store_pending"))
-        }
-
-    /** The refresh token as it reads now, for the installer's hand-over ([dev.glassworks.device.SecretHandover], #584). */
-    fun refreshTokenSecret(): SecretPrefs.Secret = authSp.secret("refresh_token")
-
-    /**
-     * The refresh token an installer carried across a reinstall (#584), into the sign-in its data copy holds: the
-     * Home Assistant address and client id are plain settings, so they came across, and only the sealed token didn't.
-     * Null when there is no such sign-in here (the data didn't come across). See [SecretPrefs.carryOver].
-     */
-    fun carryOverRefreshToken(token: String): SecretPrefs.CarryOver? {
-        if (authSp.getString("ha_base", null) == null || authSp.getString("client_id", null) == null) return null
-        return authSp.carryOver("refresh_token", token)
-    }
 
     /**
      * Page zoom as a CSS device-pixel ratio override (Gecko pref `layout.css.devPixelsPerPx`).
@@ -415,51 +329,6 @@ class KioskPrefs(
     var hideHeader: Boolean
         get() = sp.getBoolean("hide_header", true)
         set(v) = sp.edit().putBoolean("hide_header", v).apply()
-
-    /**
-     * The overlays' theme (#691): a [dev.glassworks.theme.Themes] pick id, `glassworks/dark` when none is saved. An id
-     * this build doesn't know reads as the default. A factory reset clears it, as the other settings.
-     */
-    var overlayTheme: String
-        get() = dev.glassworks.theme.Themes.pick(sp.getString("overlay_theme", null), customTheme, haTheme).id
-        set(v) = sp.edit().putString("overlay_theme", dev.glassworks.theme.Themes.pick(v, customTheme, haTheme).id).apply()
-
-    /**
-     * The custom theme's palettes (#691's "Custom themes"), or null while none are saved: then `custom/…` reads as the
-     * default. Stored as [dev.glassworks.theme.Themes.encode]'s text; a factory reset clears it.
-     */
-    var customTheme: dev.glassworks.theme.Themes.Theme?
-        get() = dev.glassworks.theme.Themes.decode(sp.getString("overlay_custom", null))
-        set(v) = sp.edit().apply { if (v == null) remove("overlay_custom") else putString("overlay_custom", dev.glassworks.theme.Themes.encode(v)) }.apply()
-
-    /**
-     * How a voice run shows (#691): `glow`, Spark's edge glow with the dashboard in view (the default), or `orb`, the
-     * glass orb over a dimmed dashboard. Anything else, or nothing saved, reads as the edge glow.
-     */
-    var assistLook: String
-        get() = sp.getString(KEY_ASSIST_LOOK, null).takeIf { it == ASSIST_ORB } ?: ASSIST_GLOW
-        set(v) = sp.edit().putString(KEY_ASSIST_LOOK, if (v == ASSIST_ORB) ASSIST_ORB else ASSIST_GLOW).apply()
-
-    /**
-     * What the overlays draw with now: the saved pick, the custom theme's palettes for `custom/…`. While
-     * [followHaDark] is on and Home Assistant has said which it is ([haDark]), the picked theme in HA's variant.
-     */
-    val overlayPick: dev.glassworks.theme.Themes.Pick
-        get() {
-            val saved = dev.glassworks.theme.Themes.pick(sp.getString("overlay_theme", null), customTheme, haTheme)
-            // Home Assistant's own theme is already in HA's variant.
-            if (saved.theme.id == dev.glassworks.theme.Themes.HA) return saved
-            val dark = haDark?.takeIf { followHaDark } ?: return saved
-            return dev.glassworks.theme.Themes.Pick(saved.theme, dark)
-        }
-
-    /**
-     * The overlays' theme takes Home Assistant's light or dark (#691's "Follow Home Assistant's dark mode"): the picked
-     * theme stays, its variant follows HA's dark mode. Off by default.
-     */
-    var followHaDark: Boolean
-        get() = sp.getBoolean(KEY_FOLLOW_HA_DARK, false)
-        set(v) = sp.edit().putBoolean(KEY_FOLLOW_HA_DARK, v).apply()
 
     /**
      * Home Assistant's theme (#691): the colors its dashboard shows now (primary, accent, background), as the kiosk
@@ -497,11 +366,6 @@ class KioskPrefs(
     var screensaver: String
         get() = sp.getString(SCREENSAVER, "").orEmpty()
         set(v) = sp.edit().putString(SCREENSAVER, v).apply()
-
-    /** Shorter than [idleOffSec]'s default, or the screen would turn off before the screensaver starts (#2929). */
-    var screensaverSec: Int
-        get() = sp.getInt(SCREENSAVER_SEC, 60)
-        set(v) = sp.edit().putInt(SCREENSAVER_SEC, v).apply()
 
     override var idleOffSec: Int
         get() = sp.getInt("idle_off_sec", 120)
@@ -591,17 +455,6 @@ class KioskPrefs(
         }
     }
 
-    /**
-     * The API key an installer hands over ([dev.glassworks.device.SecretHandover]): into an empty store (a reflash,
-     * #574), or over one sealed with a key this app no longer has (a reinstall that kept the data, #584). Never over a
-     * key in use. See [SecretPrefs.carryOver].
-     */
-    fun carryOverApiKey(key: ByteArray): SecretPrefs.CarryOver = when {
-        // Encryption off: whatever api_key holds (an `api_key` extra without `api_encryption`) isn't a key in use.
-        !apiEncryption -> if (noiseKeyStore.save(key)) SecretPrefs.CarryOver.STORED else SecretPrefs.CarryOver.NOT_STORED
-        else -> sp.carryOver("api_key", Base64.encodeToString(key, Base64.NO_WRAP)) { it.putBoolean("api_encryption", true) }
-    }
-
     /** Stable MAC reported to Home Assistant (its config entry is keyed by it). */
     var deviceMac: String
         get() = sp.getString("device_mac", "") ?: ""
@@ -632,25 +485,6 @@ class KioskPrefs(
         sp.edit().remove("speaker_volume").apply()
         return v
     }
-
-    // ---- Improv Wi-Fi via BLE (see improv/ImprovController)
-
-    /** Start Improv provisioning automatically when there's no network 30 s after boot. */
-    var improvAuto: Boolean
-        get() = sp.getBoolean("improv_auto", true)
-        set(v) = sp.edit().putBoolean("improv_auto", v).apply()
-
-    /**
-     * Also accept an approach (the screen's presence going far to near: the S1's VI5300, or the camera's presence on a
-     * device without a sensor) as the Improv authorization. Read [improvProximityAuthChosen]: unset, the frame decides.
-     */
-    var improvProximityAuth: Boolean
-        get() = sp.getBoolean("improv_proximity_auth", false)
-        set(v) = sp.edit().putBoolean("improv_proximity_auth", v).apply()
-
-    /** [improvProximityAuth] once it was set (`--ez improv_proximity_auth`), else null (on without touch, ImprovSelfAuth). */
-    val improvProximityAuthChosen: Boolean?
-        get() = if (sp.contains("improv_proximity_auth")) improvProximityAuth else null
 
     /**
      * What the web engine starts with that the dashboard address can change: the secure-context hosts, and the
@@ -702,9 +536,6 @@ class KioskPrefs(
         const val KEY_HA_DARK = "overlay_ha_dark"
         const val KEY_HA_COLORS = "overlay_ha_colors"
 
-        /** The settings the overlays' theme reads ([overlayPick]): a change to one of them, and they take the theme again. */
-        val THEME_KEYS = setOf("overlay_theme", "overlay_custom", KEY_FOLLOW_HA_DARK, KEY_HA_DARK, KEY_HA_COLORS)
-
         val RESET_KEEPS = setOf("api_key", "api_encryption", "device_mac", "setup_device_steps_migrated")
         private val RESET_KEEPS_PREFIXES = listOf("radio_", "setup_radio_")
 
@@ -732,7 +563,6 @@ class KioskPrefs(
         private const val KEY_VITRO_OFF_NOTICE = "vitro_off_notice"
         private const val KEY_VITRO_START = "vitro_start"
         private const val KEY_VITRO_STARTS = "vitro_starts"
-        const val KEY_UPDATE_CHANNEL = "update_channel"
         const val KEY_SCREEN_ROTATION = "screen_rotation"
         const val KEY_HA_SEEN = "ha_seen"
         const val KEY_WIFI_SEEN = "wifi_seen"

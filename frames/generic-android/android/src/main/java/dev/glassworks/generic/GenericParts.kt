@@ -16,14 +16,11 @@ import dev.glassworks.MainActivity
 import dev.glassworks.OverlayHost
 import dev.glassworks.PaneFiles
 import dev.glassworks.PaneOverlay
-import dev.glassworks.auth.HaTokenClient
-import dev.glassworks.auth.SignInServer
 import dev.glassworks.device.DeviceHost
 import dev.glassworks.manage.AppManage
 import dev.glassworks.manage.ManagePage
 import dev.glassworks.pane.Pane
 import dev.glassworks.pane.PaneDefinition
-import dev.glassworks.update.UpdateInstallReceiver
 
 /** The slim app's parts: no panes and no overlays, only the core's dashboard, sign-in, Manage page and updater. */
 class GenericParts : AppParts {
@@ -33,7 +30,7 @@ class GenericParts : AppParts {
 
     override fun overlays(runtime: GlassworksRuntime, host: OverlayHost): List<PaneOverlay> = emptyList()
 
-    override val components = AppComponents(MainActivity::class.java, KioskService::class.java, AdminReceiver::class.java, UpdateInstallReceiver::class.java)
+    override val components = AppComponents(MainActivity::class.java, KioskService::class.java, AdminReceiver::class.java)
 
     override fun serviceStarted(context: Context, runtime: GlassworksRuntime) {
         runtime.voiceState = "off"
@@ -44,8 +41,8 @@ class GenericParts : AppParts {
         return PaneFiles.open(context, namespace)
     }
 
-    override fun managePage(context: Context, runtime: GlassworksRuntime, signIn: SignInServer, tokens: HaTokenClient, prefs: KioskPrefs): ManagePage =
-        AppManage(context, runtime, signIn, tokens, prefs, own = FrameAgentFactory.manageOwn(runtime.frame.agent))
+    override fun managePage(context: Context, runtime: GlassworksRuntime, prefs: KioskPrefs): ManagePage =
+        AppManage(context, runtime, prefs)
 
     override fun devicePanes(runtime: GlassworksRuntime, host: DeviceHost): List<Pane> =
         runtime.frame.panes(host.paneContext, host.exec)

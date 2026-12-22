@@ -37,7 +37,6 @@ class PlatformTest {
         Triple("hasActivityManagerGetService", 26) { it.hasActivityManagerGetService },
         Triple("hasNotificationChannels", 26) { it.hasNotificationChannels },
         Triple("hasForegroundServiceStart", 26) { it.hasForegroundServiceStart },
-        Triple("hasPerAppUnknownSources", 26) { it.hasPerAppUnknownSources },
         Triple("hasDisplayCutoutMode", 28) { it.hasDisplayCutoutMode },
         Triple("hasSigningInfo", 28) { it.hasSigningInfo },
         Triple("hasLongVersionCode", 28) { it.hasLongVersionCode },
@@ -61,7 +60,6 @@ class PlatformTest {
         Triple("hasWindowMetrics", 30) { it.hasWindowMetrics },
         Triple("hasStateDescription", 30) { it.hasStateDescription },
         Triple("hasSystemCameraIndicator", 31) { it.hasSystemCameraIndicator },
-        Triple("canInstallWithoutUserAction", 31) { it.canInstallWithoutUserAction },
         Triple("hasApplicationExitInfo", 30) { it.hasApplicationExitInfo },
         Triple("hasBootCount", 24) { it.hasBootCount },
         Triple("foregroundServiceTypesNeedTheirPermission", 34) { it.foregroundServiceTypesNeedTheirPermission },
@@ -70,25 +68,8 @@ class PlatformTest {
     )
 
     @Test
-    fun `the target a silent self-update needs, per Android`() {
-        val docs = mapOf(31 to 29, 32 to 29, 33 to 30, 34 to 31, 35 to 33, 36 to 34, 37 to 35)
-        for (level in 21..30) assertEquals("API $level", null, PlatformApi(level).silentInstallMinTarget)
-        docs.forEach { (level, target) -> assertEquals("API $level", target, PlatformApi(level).silentInstallMinTarget) }
-    }
-
-    @Test
-    fun `the setup hotspot - hidden API below Android 8, then local-only, and the permission each needs`() {
-        for (level in 21..40) {
-            assertEquals("kind at API $level", if (level >= 26) HotspotKind.LOCAL_ONLY else HotspotKind.HIDDEN_AP, PlatformApi(level).hotspotKind)
-            val permission = when {
-                level >= 33 -> android.Manifest.permission.NEARBY_WIFI_DEVICES
-                level >= 26 -> android.Manifest.permission.ACCESS_FINE_LOCATION
-                else -> null
-            }
-            assertEquals("permission at API $level", permission, PlatformApi(level).hotspotPermission)
-            assertEquals("location on at API $level", level in 26..32, PlatformApi(level).hotspotNeedsLocationOn)
-            assertEquals("an app turns Wi-Fi on at API $level", level < 29, PlatformApi(level).appCanEnableWifi)
-        }
+    fun `an app turns Wi-Fi on only below Android 10`() {
+        for (level in 21..40) assertEquals("an app turns Wi-Fi on at API $level", level < 29, PlatformApi(level).appCanEnableWifi)
     }
 
     /** #1930: from Android 13 notifications are off until the app asks for them, and Samsung's screen wakes need them. */

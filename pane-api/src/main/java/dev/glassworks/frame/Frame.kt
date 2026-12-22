@@ -72,14 +72,6 @@ interface Frame {
     val mayAutoRotate: Boolean get() = true
 
     /**
-     * Whether the device refuses to turn the screen on for an app whose notifications are off (#1930). False (the
-     * default). True on Samsung's One UI, which cancels an `ACQUIRE_CAUSES_WAKEUP` wake lock then ("Screen__On : Cancel
-     * (notifications are disabled …)"), so nothing wakes the screen: not someone near, Home Assistant, voice or a
-     * notification. The Screen page says so while they're off.
-     */
-    val wakeNeedsNotifications: Boolean get() = false
-
-    /**
      * The most pixels the camera and its stream may run at (frame.json's `camera.maxPixels`), for a device whose memory
      * can't hold more next to the page; null (the default) for the camera pane's own limit, 1080p.
      */
@@ -101,12 +93,6 @@ interface Frame {
 
     /** Minimum screen pixels per design pixel (frame.json's boot.scaleFloor), or zero to fit the viewport. */
     val bootScaleFloor: Float get() = 0f
-
-    /**
-     * The frame's agent (docs/frame-agent.md): what it asks of the root side, by capability, never by frame id.
-     * [NoAgent] (the default) for a frame without one.
-     */
-    val agent: FrameAgent get() = NoAgent
 
     /**
      * The frame's own version and releases (#139), or null on a device its vendor updates (any generic Android device):

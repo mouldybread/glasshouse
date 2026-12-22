@@ -42,7 +42,7 @@ where the output really is (`AudioTrack.getTimestamp`) and corrects as it goes: 
 dropped now and then for a small error, a jump for a large one.
 
 It came out of the Glassworks [`sendspin`](../sendspin/README.md) player, where it keeps a panel in
-sync with Music Assistant's other speakers, and the [`raop`](../raop/README.md) AirPlay receiver
+sync with Music Assistant's other speakers, and the `raop` AirPlay receiver
 plays through it too. Package `dev.glassworks.syncedaudio`, MIT licensed, minSdk 23.
 
 ## Use it in your own app
