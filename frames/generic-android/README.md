@@ -50,7 +50,7 @@ This folder defines the **Generic Android** frame (`design/frame.json`, [format]
 
 **Status: stable.** Glassworks installs on any Android 10+ tablet or phone as a standard APK, from a computer over adb or on the device with Obtainium. On a Google Pixel Tablet, dashboard loading, Home Assistant ESPHome adoption and automatic pane hiding have all been verified.
 
-**Tested devices:** the [Google Pixel Tablet](../google-pixel-tablet/README.md), tested by Glassworks on stock Android, and the [Samsung Galaxy Tab A 10.1 (2016)](../samsung-galaxy-tab-a-10-1-2016/README.md), tested by the community on LineageOS. Tried Glassworks on another device? Tell us how it went with a [device report](https://github.com/GlassworksHQ/glassworks/issues/new?template=device-report.yml), even if everything worked: it's how a device becomes a tested device. If you installed with Kiln, **Tell us how it goes** on its Done screen sends one for you, without a GitHub account.
+**Tested devices:** the Google Pixel Tablet, tested by Glassworks on stock Android, and the Samsung Galaxy Tab A 10.1 (2016), tested by the community on LineageOS. Tried Glassworks on another device? Tell us how it went with a [device report](https://github.com/GlassworksHQ/glassworks/issues/new?template=device-report.yml), even if everything worked: it's how a device becomes a tested device. If you installed with Kiln, **Tell us how it goes** on its Done screen sends one for you, without a GitHub account.
 
 ### What the Generic Android app includes
 

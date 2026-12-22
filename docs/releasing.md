@@ -135,7 +135,7 @@ check skips any other tag (`Releases.tagVersion`). So a library tag never makes 
    git push origin libs/esphome-api/v0.1.0
    ```
 
-3. [`libs-release.yml`](../.github/workflows/libs-release.yml) uploads the release (below). While
+3. `libs-release.yml` uploads the release (below). While
    `MANUAL_PUBLISH` is `'true'` (it must be exactly `'true'` or `'false'`; the job fails on anything
    else), open [Deployments](https://central.sonatype.com/publishing/deployments)
    on the Central Portal, check the files, and press **Publish**. It's on Maven Central 10 to 30

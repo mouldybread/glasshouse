@@ -59,7 +59,7 @@ that is off behaves exactly like its fallback.
 
 ## The test that enforces it
 
-The checks live in [`engines/conformance`](../engines/conformance), a test-only module:
+The checks live in `engines/conformance`, a test-only module:
 
 | File | What it checks |
 |---|---|

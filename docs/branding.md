@@ -14,7 +14,7 @@ uses. It doesn't restate the rules. When this page and glassworks.dev disagree, 
 | Licence, status and roadmap badges (instead of shields.io) | [glassworks.dev/brand#info](https://www.glassworks.dev/brand#info) |
 | README banners (core, Kiln, libraries, frames) | [glassworks.dev/brand#banners](https://www.glassworks.dev/brand#banners) |
 | What you may and may not do with the names | [glassworks.dev/trademarks](https://www.glassworks.dev/trademarks) |
-| Source of the assets, and the generator | [`site/`](../site/README.md), the site's app in this repo: `public/brand/`, `scripts/brand/` |
+| Source of the assets, and the generator | `site/`, the site's app in this repo: `public/brand/`, `scripts/brand/` |
 
 Every badge and banner comes as `-on-dark.svg` and `-on-light.svg`. Text is outlined, so they need
 no fonts. Each section on /brand has a README snippet you can copy. It uses `<picture>`, so the
@@ -110,4 +110,4 @@ matter most when you build UI here:
 
 The boot splash and boot animation show the Glassworks stack and wordmark, drawn in #63, with the
 frame's name under them. The social preview still shows S1's older Glass Tile mark. Both live in
-[`branding/`](../branding/glass-tile/README.md) and use the same colours and type (Inter).
+`branding/` and use the same colours and type (Inter).

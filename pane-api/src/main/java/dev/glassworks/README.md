@@ -67,7 +67,7 @@ It's its own Gradle module, `:glassworks-pane-api` in `pane-api/`, and the core 
 | `NotificationsPane` | (`dev.glassworks.notifications`) Notifications from Home Assistant: the `notify` action, Do not disturb, the rules for each priority, and a tapped button as the bus event `esphome.notification_action`. A core pane, on by default. The panel's overlay draws what its `NotificationsHub` holds. How to use it: docs/notifications.md. |
 | `VideoPane` | (`dev.glassworks.video`) A video or audio link from Home Assistant on the screen: the `play_media` and `stop_media` actions and the `video_status` sensor. Off by default. Phones cast to the same player over FCast (libs/urlcast) behind its own switch, `video_fcast`, also off by default. The overlay draws what its `VideoHub` holds, full screen for a picture and as the audio halo for audio; Media3 plays it. How to use it: docs/video.md. |
 | `DiagnosticsPane` | (`dev.glassworks.diagnostics`) The panel's health as diagnostic entities: CPU, temperature, RAM, storage, Wi-Fi, uptime, the last restart reason. A core pane, so every frame has it. The entities are in [docs/esphome.md](../../../../../../docs/esphome.md). |
-| `BluetoothProxyPane` | (`dev.glassworks.bluetoothproxy`) The panel as an ESPHome Bluetooth proxy (#121). The work is in the bluetooth-proxy library; the pane gives it the device's server and adds two diagnostic entities. Its page is `BluetoothProxyPage`, drawn from a [`BluetoothProxyModel`](../../../../../../panes/bluetooth-proxy/src/main/java/dev/glassworks/bluetoothproxy/ProxyPhase.kt), the same in both apps. See its README. |
+| `BluetoothProxyPane` | (`dev.glassworks.bluetoothproxy`) The panel as an ESPHome Bluetooth proxy (#121). The work is in the bluetooth-proxy library; the pane gives it the device's server and adds two diagnostic entities. Its page is `BluetoothProxyPage`, drawn from a `BluetoothProxyModel`, the same in both apps. See its README. |
 | `Catalog` | (`dev.glassworks.i18n`) A pane's texts by key, in the panel's language (`Language`): the HA profile's, else Android's, else English. ICU MessageFormat, CLDR plurals. See [Adding text](#adding-text). |
 | `Engine` | (`dev.glassworks.engine`) The web engine that shows the dashboard: open a page, load, reload, go back, restart after a crash, and talk to the page's scripts. `GeckoEngine` (`dev.glassworks.engine.gecko`) is the only code that uses GeckoView. One per process, on `GlassworksRuntime.engine`. |
 
@@ -197,7 +197,7 @@ Every S1 entity, with its category, default and reason:
 
 A pane takes its `PaneContext` in the constructor and overrides only what it needs. This is the
 shape of the Sendspin pane, the first one moved out of the S1 app
-([`SendspinPane.kt`](../../../../../../panes/sendspin/src/main/java/dev/glassworks/speaker/SendspinPane.kt)):
+(`SendspinPane.kt`):
 
 ```kotlin
 class MusicPane(ctx: PaneContext) : Pane {
@@ -221,16 +221,16 @@ class MusicPane(ctx: PaneContext) : Pane {
 `PanelEvent` is an open interface. A pane handles the events it cares about and ignores the rest:
 a `when` statement (not an expression) may simply leave out the events it does not use, as
 `SendspinPane` does. A new event does not touch the panes that do not use it. A pane does not have
-to add entities: [`TimersPane.kt`](../../../../../../panes/timers/src/main/java/dev/glassworks/timers/TimersPane.kt) has none and only
+to add entities: `TimersPane.kt` has none and only
 reacts to `TimersChanged` and `TimerFinished`. The voice assistant
-([`AssistPane.kt`](../../../../../../panes/assist/src/main/java/dev/glassworks/assist/AssistPane.kt)) is the pane that raises those: it calls
+(`AssistPane.kt`) is the pane that raises those: it calls
 `ctx.emit(PanelEvent.TimerFinished(name))`, and `SpeakerClaimed` while it listens and talks.
 
 **Who builds the pane.** The app does, once per device run. The panel's device (`PanelDevice`) hands the
 app a `DeviceHost`: the pane context, the device's thread, the speaker's players and chime player, the
 panel's address, and hooks for its stop and for cancelling a voice run. The app builds its panes from it in
 the order they start and list their entities, the frame's own panes included (the S1's:
-[`S1Panes.kt`](../../../../../../frames/aqara-s1-plus/android/src/main/java/dev/glassworks/s1/S1Panes.kt)). The device drops
+`S1Panes.kt`). The device drops
 the ones the frame can't run (`CantRun`), then starts, stops and lists the rest. A pane that needs
 something from the device takes it in its constructor; it never reaches for the device itself.
 
@@ -251,7 +251,7 @@ Every pane also has a **`pane.json` and an `icon.svg`** in its folder, next to i
 `id`, `name`, `does` (one line), `requires` (hardware words), `status`, `frame` for a frame pane, and
 optionally `docs`. The icon is 24 × 24, stroked with `currentColor` at 1.6 with round caps and joins, and
 has no fills or colours; a new icon is UI, so the maintainer approves it.
-[`PaneCatalogTest`](../../../../../../frames/aqara-s1-plus/android/src/test/java/dev/glassworks/pane/PaneCatalogTest.kt) fails if a pane
+`PaneCatalogTest` fails if a pane
 has no files or a file has no pane. Then run `npm run panes -w @glassworks/frame-card`
 ([frames/README.md](../../../../../../frames/README.md#the-panes-a-frame-runs)).
 
@@ -265,7 +265,7 @@ buttons open Home Assistant's own import dialog; the panel never writes to Home 
 The core raises `HomeAssistantSubscribed(address, authenticated)` each time Home Assistant subscribes
 to the states. `authenticated` is true when the connection uses the key Home Assistant provisioned.
 Only then is the address proven to be Home Assistant's, so a pane that trusts the address checks it.
-The radio ([`RadioPane.kt`](../../../../../../panes/zigbee-thread/src/main/java/dev/glassworks/radio/RadioPane.kt)) does: it lets only that
+The radio (`RadioPane.kt`) does: it lets only that
 address reach its TCP services.
 
 On an authenticated connection the core also asks Home Assistant for the time, and raises
@@ -275,7 +275,7 @@ not an IANA id). The time zone pane offers it on its page.
 ### Entities that change, and events
 
 A pane's entity list may change while the panel runs. The wall base
-([`WallBasePane.kt`](../../../../../../frames/aqara-s1-plus/panes/wall-base/src/main/java/dev/glassworks/s1/base/WallBasePane.kt)) adds relays, buttons and power
+(`WallBasePane.kt`) adds relays, buttons and power
 sensors when a switch base is mounted. The pane then calls `ctx.entitiesChanged()`. The core builds
 the device's list again from its own entities and every pane's `entities()`, and gives it to Home
 Assistant, which reconnects and lists the entities again. `entities()` must return the new list from
@@ -332,14 +332,14 @@ The count may only go down. Move what you touch into the catalog, then run `tool
 
 English is the only language Glassworks ships. Its CLDR plural rules and number format are in
 [`languages.json`](../../../resources/dev/glassworks/i18n/languages.json).
-The Timers pane ([`TimerTexts`](../../../../../../panes/timers/src/main/java/dev/glassworks/timers/TimerTexts.kt)) is
+The Timers pane (`TimerTexts`) is
 the pattern.
 
 ## Settings
 
 A pane gets its settings file with `ctx.prefs(id)`, where the namespace is the pane's own id. It
 wraps the file in its own typed class and reads and writes only its own keys there, as the Sendspin
-pane does with [`SendspinPrefs`](../../../../../../panes/sendspin/src/main/java/dev/glassworks/speaker/SendspinPrefs.kt):
+pane does with `SendspinPrefs`:
 
 ```kotlin
 private val prefs = SendspinPrefs(ctx.prefs(id))
@@ -347,7 +347,7 @@ private val prefs = SendspinPrefs(ctx.prefs(id))
 
 The frame decides which file holds a namespace. A namespace is the owner of a set of keys, not a
 file or a key prefix. On the S1 every pane's settings stay in `kiosk.xml`, under the key names they
-had before panes ([`PanePrefs.PANE_FILES`](../../../../../../frames/aqara-s1-plus/android/src/main/java/dev/glassworks/s1/PanePrefs.kt)), because panels
+had before panes (`PanePrefs.PANE_FILES`), because panels
 update in place and no stored value may move. `PrefsPinTest` pins every file, key, type and default.
 `ctx.prefs` refuses a namespace the frame does not know.
 
@@ -380,7 +380,7 @@ is its part of the setup channel's state, under the step's id; `ops` are the req
 it, on the wire as `<step id>.<op>`. That way the installer can finish every step without the
 screen, and the setup screen is one more client. `SetupChannelStepsTest` fails if a step has no
 requests that finish it. The radio's step is
-[`RadioDefinition`](../../../../../../panes/zigbee-thread/src/main/java/dev/glassworks/radio/RadioDefinition.kt). Its `radio.set_mode` accepts
+`RadioDefinition`. Its `radio.set_mode` accepts
 only the ids the step offers (`RadioStep.OPTIONS`, the state's `radio.options`). Any other mode is
 refused, so a mode only appears to the installer once the step offers it. Asking for the mode in
 effect, running or on its way, answers the step and leaves the radio alone, and the state's
@@ -611,7 +611,7 @@ A frame (`dev.glassworks.frame.Frame`) is what the core asks the device:
 The app makes one frame at start, and `GlassworksRuntime` holds it. The device shell
 (`PanelDevice`) reads only these members; `PanelDeviceFrameTest` fails if it reaches past them.
 
-The S1's frame is [`AqaraS1Plus`](../../../../../../frames/aqara-s1-plus/android/src/main/java/dev/glassworks/s1/frame/AqaraS1Plus.kt) (`aqara-s1-plus`). Its
+The S1's frame is `AqaraS1Plus` (`aqara-s1-plus`). Its
 presence source is the VI5300 time-of-flight sensor, with Lumi's `proximity_threshold` range table,
 and its light source is the MK6212 sensor. Its panes are the wall base (with Aqara's cloud daemon,
 which holds the wall base UART) and the time zone. It also holds its agent (`S1Agent`, with the root update service) and

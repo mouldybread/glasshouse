@@ -272,9 +272,9 @@ Android 17 a SurfaceView's name also starts with the view's hash:
 | Android | The app's frames in `--list` |
 |---|---|
 | 10 (the S1) | `SurfaceView - <pkg>/<activity>#0` |
-| 12 to 14 | `SurfaceView[<pkg>/<activity>](BLAST)#163` |
-| 15, 16 | `RequestedLayerState{SurfaceView[<pkg>/<activity>](BLAST)#169 parentId=168}` |
-| 17 | `RequestedLayerState{f5fea55 SurfaceView[<pkg>/<activity>](BLAST)#163 parentId=162}` |
+| 12 to 14 | `SurfaceView<pkg>/<activity>#163` |
+| 15, 16 | `RequestedLayerState{SurfaceView<pkg>/<activity>#169 parentId=168}` |
+| 17 | `RequestedLayerState{f5fea55 SurfaceView<pkg>/<activity>#163 parentId=162}` |
 
 `--latency` takes only the whole name, hash and `#<id>` included. Any other form gets the refresh
 period alone, as an unknown name does. The runner reads the name out of the wrapper and passes it on
