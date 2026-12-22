@@ -7,7 +7,7 @@ Vitro draws supported cards in your Home Assistant dashboard with native Android
 
 ## Where it runs
 
-Vitro comes with every Glassworks app: the Aqara S1 Plus app, the Shelly Wall Display XL app, Glassworks for generic Android (Android 8 and newer), and that app's legacy build for Android 6 and 7, which the lululemon Studio Mirror runs. It has been tried most on the S1 Plus and on Android tablets. The legacy build has seen the least testing so far, so expect rough edges there.
+Vitro comes with every Glasshouse app: the Aqara S1 Plus app, the Shelly Wall Display XL app, Glasshouse for generic Android (Android 8 and newer), and that app's legacy build for Android 6 and 7, which the lululemon Studio Mirror runs. It has been tried most on the S1 Plus and on Android tablets. The legacy build has seen the least testing so far, so expect rough edges there.
 
 ## Turn it on
 
@@ -72,7 +72,7 @@ Vitro only draws what it can draw exactly the way Home Assistant does, and anyth
 - **Scripts** show when they last ran and how many runs are active or waiting. Tap **Cancel all** to stop every run of a queued or parallel script. If a script has input fields or a description, or Vitro can't confirm its action, Home Assistant opens its own dialog.
 - **A More Info dialog** Vitro doesn't draw yet, such as a person's or a calendar's, opens Home Assistant's own dialog over the same view.
 - **One-way cameras and stills** open Home Assistant's player in More Info. You can zoom, use fullscreen when available, and mute or unmute streams that have sound. Vitro shows a snapshot if available while it waits for the camera's capabilities. It opens Home Assistant's player if the initial request fails. Once Talk is available, Vitro keeps the session open while it retries a failed refresh.
-- **Download snapshot** appears in the camera menu for members and admins. In Vitro’s native player, tapping it shows “Not supported on Glassworks”. The panel never requests or saves a snapshot for this action.
+- **Download snapshot** appears in the camera menu for members and admins. In Vitro’s native player, tapping it shows “Not supported on Glasshouse”. The panel never requests or saves a snapshot for this action.
 - **Two-way cameras** show **Start talking** in More Info when Home Assistant reports two-way audio. The picture adjusts to the stream and leaves room for the button on short screens. Talking requires WebRTC and microphone permission. Assist pauses while you talk. Tap **Stop talking** or close the dialog to give the microphone back. Camera cards stay silent. Builds without a two-way player open Home Assistant's own dialog. The lululemon Studio Mirror build disables WebRTC, so the button stays disabled there.
 - **Fullscreen and zoom** are available in the two-way camera player. Double-tap the picture or pinch to zoom, drag to pan, and tap **Reset zoom** to see the whole picture again. Tap **Full screen** to fill the window. Back returns to the dialog. The screen stays awake while the player is visible. If the microphone is connecting or recording, **Stop talking** stays visible in fullscreen so you can release it without leaving the player.
 - **Stream connection** shows how your camera is connected. Tap the picture to reveal the badge, then tap the badge to see which protocols the camera supports and which one is in use. If HLS is playing while WebRTC connects, the badge shows both.
@@ -118,6 +118,6 @@ Home Assistant's own look is the goal, so any difference is worth a report. [Ope
 
 - the card's YAML, with entity names and anything private taken out,
 - a screenshot of the card in Home Assistant and one on the panel with Vitro on,
-- your panel and its Glassworks version.
+- your panel and its Glasshouse version.
 
 If the card doesn't show at all, or shows as a small browser view you didn't expect, the compatibility check's reason for that card helps too.

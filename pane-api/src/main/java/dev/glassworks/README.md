@@ -7,7 +7,7 @@
   </a>
 </p>
 
-<h1 align="center">Glassworks pane API</h1>
+<h1 align="center">Glasshouse pane API</h1>
 
 <p align="center">
   <b>Features for an open Home Assistant wall panel, written once and run on any device.</b><br>
@@ -41,7 +41,7 @@
 
 ---
 
-Glassworks is the device-neutral core in
+Glasshouse is the device-neutral core in
 [this repository](../../../../../../README.md), pulled out of the S1's app one step at a time. A **frame** describes a device.
 A **pane** is a feature: the Music Assistant player, voice, timers, the radio. This package
 (`dev.glassworks.pane`) is the contract between the two.
@@ -73,9 +73,9 @@ It's its own Gradle module, `:glassworks-pane-api` in `pane-api/`, and the core 
 
 ## What makes a pane
 
-Glassworks is native to Home Assistant: a panel joins HA as an ESPHome device and needs nothing
+Glasshouse is native to Home Assistant: a panel joins HA as an ESPHome device and needs nothing
 else. Panes keep it that way. The reasons are in
-[Glassworks Principles](../../../../../../docs/principles.md). Before you write a pane, check
+[Glasshouse Principles](../../../../../../docs/principles.md). Before you write a pane, check
 it against these four rules.
 
 ### 1. It adds something only the panel can do
@@ -330,7 +330,7 @@ English lacks also fails a JVM test that reaches it; on a panel it is logged and
 It also keeps a ratchet (`tools/i18n/ratchet.json`): per module, the English still written straight into the code.
 The count may only go down. Move what you touch into the catalog, then run `tools/i18n/check.py --update-ratchet`.
 
-English is the only language Glassworks ships. Its CLDR plural rules and number format are in
+English is the only language Glasshouse ships. Its CLDR plural rules and number format are in
 [`languages.json`](../../../resources/dev/glassworks/i18n/languages.json).
 The Timers pane (`TimerTexts`) is
 the pattern.
@@ -583,7 +583,7 @@ Code outside `dev.glassworks.platform` never reads `Build.VERSION.SDK_INT`. If y
 check, add a query to `Platform` that names the capability and says in its KDoc where the boundary
 comes from, then call it. `PlatformTest` pins each boundary, and `PlatformConfinementTest` fails
 `./gradlew test` with the file and line of any other read. The libraries in `libs/` do not depend
-on Glassworks, so each keeps its own checks in an internal `Compat.kt`, which the same test allows.
+on Glasshouse, so each keeps its own checks in an internal `Compat.kt`, which the same test allows.
 
 ## Frames
 
@@ -691,7 +691,7 @@ sets the flag again at the end of its own shutdown.
 
 ## Licence
 
-Glassworks Core is licensed under the [Mozilla Public License 2.0](../../../../../../LICENSES/MPL-2.0.txt):
+Glasshouse Core is licensed under the [Mozilla Public License 2.0](../../../../../../LICENSES/MPL-2.0.txt):
 the files in `core/`, `pane-api/`, `engines/` and `panes/`. A few files there keep their own MIT header because
 they were ported from an MIT project: the camera pane's ONVIF, RTSP and motion detection code, which came from
 android-ip-camera ([THIRD-PARTY-NOTICES.md](../../../../../../THIRD-PARTY-NOTICES.md)).
@@ -700,8 +700,8 @@ The rest of the repository is MIT, including the libraries in [`libs/`](../../..
 (`dev.glassworks.esphome`, `dev.glassworks.improv` and the others) and the apps built on the core, such as the S1
 app and the generic Android app.
 
-The MPL works file by file. You can ship Glassworks inside a closed product, and your own frames
-and panes, in their own files, can use any licence. Changes to Glassworks' own files must be
+The MPL works file by file. You can ship Glasshouse inside a closed product, and your own frames
+and panes, in their own files, can use any licence. Changes to Glasshouse' own files must be
 published. The reasoning is in the planning repo's decision log.
 
 Saying "Built on Glassworks" is fine. Naming a product Glassworks or using the mark needs

@@ -11,7 +11,7 @@
 
 <p align="center">
   <b>Play audio on Android at the exact time it's due.</b><br>
-  Glassworks plays Sendspin and AirPlay through it, in plain Kotlin.
+  Glasshouse plays Sendspin and AirPlay through it, in plain Kotlin.
 </p>
 
 <p align="center">
@@ -41,7 +41,7 @@ source's clock, and it plays each sample through an `AudioTrack` when that time 
 where the output really is (`AudioTrack.getTimestamp`) and corrects as it goes: a frame repeated or
 dropped now and then for a small error, a jump for a large one.
 
-It came out of the Glassworks [`sendspin`](../sendspin/README.md) player, where it keeps a panel in
+It came out of the Glasshouse [`sendspin`](../sendspin/README.md) player, where it keeps a panel in
 sync with Music Assistant's other speakers, and the `raop` AirPlay receiver
 plays through it too. Package `dev.glassworks.syncedaudio`, MIT licensed, minSdk 23.
 

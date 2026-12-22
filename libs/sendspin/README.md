@@ -40,7 +40,7 @@ device as one of its own players, plays to it in sync with its other Sendspin sp
 it with them. The library finds the server, pairs, runs the Noise handshake, decodes FLAC (or takes
 PCM) and schedules the audio against the server's clock.
 
-It has no Pane API and no S1 classes (#152). The Glassworks `sendspin` pane wraps it with settings,
+It has no Pane API and no S1 classes (#152). The Glasshouse `sendspin` pane wraps it with settings,
 entities and the settings page. Package `dev.glassworks.sendspin`, MIT licensed, minSdk 23.
 
 ## Use it in your own app
@@ -62,7 +62,7 @@ val player = SendspinPlayer(
 player.start()
 ```
 
-Then hand the pairing token to Music Assistant. On a Glassworks panel, Home Assistant reads it over
+Then hand the pairing token to Music Assistant. On a Glasshouse panel, Home Assistant reads it over
 the ESPHome API (`esphome-api`'s `SendspinTokenSource`) and passes it on:
 
 ```kotlin

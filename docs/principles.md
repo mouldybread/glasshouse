@@ -7,11 +7,11 @@
   </a>
 </p>
 
-<h1 align="center">Glassworks Principles</h1>
+<h1 align="center">Glasshouse Principles</h1>
 
 <p align="center">
   <b>An opinionated, simple Home Assistant panel controller</b><br>
-  What Glassworks builds, what it avoids, and the design rules every part follows.
+  What Glasshouse builds, what it avoids, and the design rules every part follows.
 </p>
 
 <p align="center">
@@ -35,20 +35,20 @@
 
 ---
 
-Glassworks turns a wall panel into a clean, dependable Home Assistant device. Because wall panels easily become bloated when they try to duplicate everything Home Assistant already does, Glassworks is deliberately opinionated. This page outlines what we build, what we leave to Home Assistant, and the rules that guide every component. If a proposal or pull request conflicts with these rules, point to this page—and if a rule itself needs to change, open a `Decide:` issue to update this document before changing the code.
+Glasshouse turns a wall panel into a clean, dependable Home Assistant device. Because wall panels easily become bloated when they try to duplicate everything Home Assistant already does, Glasshouse is deliberately opinionated. This page outlines what we build, what we leave to Home Assistant, and the rules that guide every component. If a proposal or pull request conflicts with these rules, point to this page—and if a rule itself needs to change, open a `Decide:` issue to update this document before changing the code.
 
 ## In one sentence
 
-**Home Assistant is the brain, while the panel provides the screen, microphones, speaker, sensors, and radios on the wall—and Glassworks connects them simply.**
+**Home Assistant is the brain, while the panel provides the screen, microphones, speaker, sensors, and radios on the wall—and Glasshouse connects them simply.**
 
 ## Principles
 
-1. **Home Assistant is the brain.** Glassworks does not include its own automations, rules, scenes, schedules, or user accounts. Anything that makes decisions about your home belongs in Home Assistant.
+1. **Home Assistant is the brain.** Glasshouse does not include its own automations, rules, scenes, schedules, or user accounts. Anything that makes decisions about your home belongs in Home Assistant.
 2. **ESPHome is the wire.** Every panel presents itself as a native ESPHome device. State, settings, and commands travel over the ESPHome API rather than a custom control channel.
-3. **The dashboard is the UI.** The panel displays a Home Assistant dashboard full screen instead of inventing a separate home interface. Glassworks only draws native UI for panel-specific tasks like setup, voice runs, timers, notifications, and calls.
+3. **The dashboard is the UI.** The panel displays a Home Assistant dashboard full screen instead of inventing a separate home interface. Glasshouse only draws native UI for panel-specific tasks like setup, voice runs, timers, notifications, and calls.
 4. **Nothing to install in Home Assistant.** You never need a custom integration, HACS add-on, cloud account, or third-party service. Adopting the discovered ESPHome device is the entire Home Assistant setup.
 5. **Open standards out.** Whenever a panel speaks to software outside Home Assistant, it uses an existing open standard such as Sendspin, Matter, or ONVIF rather than a proprietary protocol.
-6. **Local only.** Glassworks runs without a cloud backend, telemetry, or phoning home, and continues working even when your internet connection is down.
+6. **Local only.** Glasshouse runs without a cloud backend, telemetry, or phoning home, and continues working even when your internet connection is down.
 7. **Off by default, cheap when on.** Features you leave disabled should consume zero resources. Performance and memory budgets are set by the slowest supported hardware—currently the 32-bit Aqara S1 Plus, which shares its RAM with the embedded web engine.
 8. **Write it once.** Features are built to work across every compatible frame. Device-specific drivers and workarounds stay isolated inside that device's frame folder.
 9. **Never brick, always a way back.** Read before writing, back up and verify every partition change, and provide a reliable undo path for every device modification. Where a device can't give its original software back, the way back is the closest working state it can return to, and we say so before anything is written: the lululemon Studio Mirror's bootloader can't read its partitions back, so its image install's way back is the community Lemon Glass Panes image, while its install on the stock software keeps a restore point of the parts it changes. Kiln uses a single installer engine driven by per-frame data (frames as data) so every device receives the same safety checks as the S1 Plus.
@@ -58,7 +58,7 @@ Glassworks turns a wall panel into a clean, dependable Home Assistant device. Be
 
 | Out of scope | Why | Use instead |
 |---|---|---|
-| A kiosk browser with hundreds of knobs | Every extra option adds complexity someone has to learn and maintain | A Home Assistant dashboard plus the small set of panel controls Glassworks needs |
+| A kiosk browser with hundreds of knobs | Every extra option adds complexity someone has to learn and maintain | A Home Assistant dashboard plus the small set of panel controls Glasshouse needs |
 | A custom dashboard designer or home UI | Home Assistant already excels at dashboards | Home Assistant dashboards and community cards |
 | An on-panel automation engine | Home Assistant already handles automations | Home Assistant automations, scripts, and blueprints |
 | A separate fleet manager that bypasses Home Assistant | Panel settings are ESPHome entities, so Home Assistant can already manage them across rooms | Home Assistant scenes and scripts, or the Manage page (which authenticates through Home Assistant) |
@@ -74,7 +74,7 @@ Glassworks turns a wall panel into a clean, dependable Home Assistant device. Be
 
 <a href="https://www.glassworks.dev/brand#parts"><picture><source media="(prefers-color-scheme: dark)" srcset="https://www.glassworks.dev/brand/badge-core-on-dark.svg"><img alt="Glassworks Core" src="https://www.glassworks.dev/brand/badge-core-on-light.svg" height="30"></picture></a>
 
-Glassworks Core provides the shared runtime for every panel: the ESPHome device server, screen policy (presence wake, ambient light, idle timeout), embedded browser engine, first-boot setup, the Manage web page, and the pane host.
+Glasshouse Core provides the shared runtime for every panel: the ESPHome device server, screen policy (presence wake, ambient light, idle timeout), embedded browser engine, first-boot setup, the Manage web page, and the pane host.
 
 - **Device-neutral:** Hardware paths and vendor services stay out of Core and belong in individual frames.
 - **Small by design:** Code moves into Core only when every panel needs it or at least two panes share it; otherwise it stays inside its pane.
@@ -126,7 +126,7 @@ Home Assistant's ESPHome device page works best as a clean control surface rathe
 
 Protocol implementations are extracted into standalone MIT-licensed libraries (`esphome-api`, `esphome-api-android`, `improv`, `bluetooth-proxy`, `sendspin`, and `voice`) so other projects can reuse them directly:
 
-- **One protocol per library:** Libraries may depend on other Glassworks libraries (for example, `voice` and `sendspin` build on `esphome-api`), but never on the Pane API, Glassworks Core, or any frame app (`LibraryBoundaryTest` enforces this boundary).
+- **One protocol per library:** Libraries may depend on other Glasshouse libraries (for example, `voice` and `sendspin` build on `esphome-api`), but never on the Pane API, Glasshouse Core, or any frame app (`LibraryBoundaryTest` enforces this boundary).
 - **Pure Kotlin where possible:** Keeping JVM libraries free of Android imports makes them easy to embed and fast to unit test.
 - **Verified against reference implementations:** `esphome-api` is tested against `aioesphomeapi`, and `sendspin` against a real `aiosendspin` server. When behavior diverges, the reference implementation wins.
 - **Clean licensing:** Libraries are MIT licensed, with ported upstream files preserving their original licenses (such as Apache-2.0 and BSD-3-Clause in `voice`'s `MicroFrontend.kt`).
