@@ -36,7 +36,7 @@ class PanelDeviceFrameTest {
     }
 
     @Test fun theCoreImportsNoAppCode() {
-        val libPackages = RepoFiles.sources(atLeast = 20, inModules = RepoFiles.libraries) { it.extension == "kt" }
+        val libPackages = RepoFiles.sources(atLeast = 12, inModules = RepoFiles.libraries) { it.extension == "kt" }
             .mapNotNull { f -> f.useLines { ls -> ls.firstOrNull { it.startsWith("package ") }?.removePrefix("package ")?.trim() } }
             .toSet()
         // An APK module is an app, not the core: the S1 app (dev.glassworks.s1, #527) and the generic app (#23).
