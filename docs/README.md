@@ -1,6 +1,6 @@
 # Glassworks documentation
 
-New to Glassworks? Start with **[Getting started](getting-started.md)** to install Glassworks on your panel and connect it to Home Assistant.
+New to Glassworks? Install the app with the steps in the [generic Android README](../frames/generic-android/README.md), then connect it to Home Assistant from the [Manage page](manage.md).
 
 ## User guide
 
@@ -8,12 +8,9 @@ Guides for setting up and using Glassworks every day on any supported panel.
 
 | Guide | What it covers |
 |---|---|
-| [Getting started](getting-started.md) | What Glassworks is, supported devices, installing the app, connecting it to Home Assistant, and picking your dashboard |
 | [The Manage page](manage.md) | Managing your panel from a browser at `http://<panel>:8099/`: first-time setup, the access-code sign-in, settings, logs, diagnostics, and managing multiple panels |
-| [ESPHome entities](esphome.md) | Complete reference for every sensor, switch, control, and action your panel exposes to Home Assistant |
-| [Blueprints](blueprints.md) | Ready-made Home Assistant automations for night mode, doorbells, interactive questions, and motion-triggered lights |
-| [Updating and removing Glassworks](updates.md) | Installing a newer version with adb or Obtainium, moving from a development build, and uninstalling |
 | [Clarity performance grades](clarity.md) | What Clarity A+ to E grades mean, what gets tested, and how to read a device's grade |
+| [Generic Android app](../frames/generic-android/README.md) | Installing and updating with adb or Obtainium, device owner and uninstalling |
 | [Try Vitro](vitro.md) | Choose Vitro (Beta) during setup, check compatibility and report a card that looks wrong |
 
 ## Devices
@@ -35,11 +32,8 @@ Architecture, design philosophy, pane and frame development, standalone librarie
 | [Text and languages (i18n)](i18n.md) | Glassworks is English only: how text is stored in catalogs, how code asks for it, and the CI check |
 | [Running the tests](testing.md) | The unit-test commands, running them with `TZ=UTC` and a UTF-8 locale, and the known failures |
 | [Keeping Vitro in step with upstream](vitro-sync.md) | How the Vitro copy is kept identical to upstream `main`, where fork-only changes go, and how to update it |
-| [APK size budgets](size.md) | Splitting a release APK into parts and checking it against its size budget by hand |
 | [CI workflows](ci.md) | Which CI jobs run for each change, required checks, and adding new jobs |
 | [Releasing](releasing.md) | How to build, sign and name a generic app release, plus library and npm publishing |
-| [Branding](branding.md) | Official Glassworks logos, badges, banners, and usage rules |
-| [Legal notes](legal.md) | Scope, trademarks, licensing, and [third-party notices](../THIRD-PARTY-NOTICES.md) |
 | [Changelog](../CHANGELOG.md) | User-visible changes in each release |
 
 The Android app internals are documented in [frames/generic-android/README.md](../frames/generic-android/README.md).
@@ -48,7 +42,6 @@ The Android app internals are documented in [frames/generic-android/README.md](.
 
 Reverse-engineering notes, hardware bring-up logs, protocol captures, and design studies—including dead ends and dated measurements.
 
-- **[Onboarding design notes](onboarding.md)** — Technical design and protocol notes for automatic ESPHome encryption, how Home Assistant is found, and the dashboard picker.
 
 ## Images
 

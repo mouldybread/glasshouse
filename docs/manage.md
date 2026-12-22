@@ -29,7 +29,7 @@ A new panel has no Home Assistant yet, so you finish setup from a phone or lapto
 2. **Sign in with the access code.** Type the panel's 6-digit access code into the sign-in page. The code is on the panel's access code screen. To open that screen from a computer, run `adb shell am start -n com.tpn.glasshouse/dev.glassworks.manage.CodeActivity` (use `com.tpn.glasshouse.debug` for a debug build). Check **Remember this browser for 30 days** to stay signed in.
 3. **Connect Home Assistant.** Open **Home Assistant & dashboard**. The panel looks for Home Assistant on its own and fills in the address (for example `http://homeassistant.local:8123`); correct it if needed. Then, in Home Assistant, open your profile, go to **Security**, create a **long-lived access token**, and paste it into **Home Assistant access token**.
 4. **Pick a dashboard,** if your Home Assistant has custom dashboards.
-5. **Add the panel in Home Assistant.** It appears under **Settings -> Devices & services** as a discovered ESPHome device; see [Getting started](getting-started.md#3-add-the-panel-in-home-assistant).
+5. **Add the panel in Home Assistant.** It appears under **Settings -> Devices & services** as a discovered ESPHome device.
 
 Manage runs over plain HTTP on your LAN, so set up on a network you trust (see [What plain HTTP on a LAN does not protect](#what-plain-http-on-a-lan-does-not-protect)).
 
