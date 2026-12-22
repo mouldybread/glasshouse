@@ -1,4 +1,4 @@
-package dev.glassworks.sendspin
+package dev.glassworks.auth
 
 import org.junit.Assert.fail
 import org.junit.Test

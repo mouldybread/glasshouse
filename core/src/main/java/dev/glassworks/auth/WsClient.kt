@@ -1,4 +1,4 @@
-package dev.glassworks.sendspin
+package dev.glassworks.auth
 
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
@@ -333,16 +333,16 @@ public class WsClient private constructor(
                     val ssl = (SSLSocketFactory.getDefault() as SSLSocketFactory)
                         .createSocket(plain, host, port, true) as SSLSocket
                     s = ssl
-                    if (Compat.hasEndpointIdentification) ssl.sslParameters = ssl.sslParameters.apply { endpointIdentificationAlgorithm = "HTTPS" }
+                    if ((android.os.Build.VERSION.SDK_INT >= 24)) ssl.sslParameters = ssl.sslParameters.apply { endpointIdentificationAlgorithm = "HTTPS" }
                     ssl.soTimeout = connectTimeoutMs
                     ssl.startHandshake()
-                    if (!Compat.hasEndpointIdentification && !HttpsURLConnection.getDefaultHostnameVerifier().verify(host, ssl.session)) {
+                    if (!(android.os.Build.VERSION.SDK_INT >= 24) && !HttpsURLConnection.getDefaultHostnameVerifier().verify(host, ssl.session)) {
                         throw IOException("certificate doesn't match $host")
                     }
                 }
                 s.soTimeout = readTimeoutMs
                 val input = BufferedInputStream(s.getInputStream(), 64 * 1024)
-                val key = Base64.encode(ByteArray(16).also { SecureRandom().nextBytes(it) })
+                val key = java.util.Base64.getEncoder().encodeToString(ByteArray(16).also { SecureRandom().nextBytes(it) })
                 val hostHeader = if (host.contains(':')) "[$host]" else host
                 val req = "GET $path HTTP/1.1\r\n" +
                     "Host: $hostHeader:$port\r\n" +
@@ -360,7 +360,7 @@ public class WsClient private constructor(
                     val i = line.indexOf(':')
                     if (i > 0 && line.substring(0, i).trim().equals("Sec-WebSocket-Accept", true)) accept = line.substring(i + 1).trim()
                 }
-                val expected = Base64.encode(
+                val expected = java.util.Base64.getEncoder().encodeToString(
                     MessageDigest.getInstance("SHA-1").digest((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").toByteArray())
                 )
                 if (accept != expected) throw IOException("bad Sec-WebSocket-Accept")

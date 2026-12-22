@@ -12,7 +12,7 @@ import dev.glassworks.engine.vitro.data.HaOversize
 import dev.glassworks.engine.vitro.data.HaToken
 import dev.glassworks.engine.vitro.data.locked
 import dev.glassworks.engine.vitro.model.DashboardConfig
-import dev.glassworks.sendspin.WsClient
+import dev.glassworks.auth.WsClient
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
