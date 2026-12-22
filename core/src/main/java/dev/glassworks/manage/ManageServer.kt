@@ -484,7 +484,7 @@ class ManageServer(
     private fun diagnostics(): HttpResponse {
         val now = System.currentTimeMillis()
         val text = buildString {
-            append("Glassworks Panel diagnostics, ").append(Date(now)).append("\n\n")
+            append("Glasshouse diagnostics, ").append(Date(now)).append("\n\n")
             append(host.diagnostics()).append("\n\nLog, the last 7 days, newest first:\n")
             for (e in log.read(limit = 5000)) append(pages.time(e.timeMs)).append(' ').append(e.level.name[0]).append(' ').append(e.source).append(": ").append(e.text).append('\n')
         }

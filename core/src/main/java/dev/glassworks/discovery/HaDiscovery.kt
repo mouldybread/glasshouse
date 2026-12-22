@@ -33,6 +33,8 @@ class HaDiscovery(
         const val SOURCE_MDNS = "mdns"
         const val SOURCE_ESPHOME = "esphome"
         const val SOURCE_MANUAL = "manual"
+        /** Glasshouse never goes looking for Home Assistant: the address comes from the Manage page. */
+        private const val AUTO = false
         private const val BROWSE_MS = 60_000L
     }
 
@@ -50,7 +52,7 @@ class HaDiscovery(
 
     /** Browses for [BROWSE_MS]. KioskService calls it once the first dashboard frame is up ([dev.glassworks.AfterFirstFrame]). */
     fun start() {
-        if (!exec.isShutdown) runCatching { exec.execute { startBrowse() } }
+        if (AUTO && !exec.isShutdown) runCatching { exec.execute { startBrowse() } }
     }
 
     /**
@@ -58,7 +60,7 @@ class HaDiscovery(
      * DHCP may have moved Home Assistant (#449). An mDNS answer with a new address replaces the old one.
      */
     fun findAgain() {
-        if (!exec.isShutdown) runCatching { exec.execute { startBrowse() } }
+        if (AUTO && !exec.isShutdown) runCatching { exec.execute { startBrowse() } }
     }
 
     fun stop() {
@@ -68,7 +70,7 @@ class HaDiscovery(
 
     /** From the ESPHome API server (any thread). */
     fun onApiHello(clientInfo: String, remote: InetAddress?) {
-        if (!ApiServer.isHomeAssistant(clientInfo) || remote == null || esphomeTried) return
+        if (!AUTO || !ApiServer.isHomeAssistant(clientInfo) || remote == null || esphomeTried) return
         esphomeTried = true
         exec.execute {
             if (prefs.haUrlSource == SOURCE_MANUAL || prefs.haUrlSource == SOURCE_MDNS) return@execute

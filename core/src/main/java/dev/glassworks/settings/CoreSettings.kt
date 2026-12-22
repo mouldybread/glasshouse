@@ -66,9 +66,9 @@ class CoreSettings(
     fun sections(): Map<SettingsPlace, SettingsSection> = mapOf(
         SettingsPlace.DASHBOARD to SettingsSection("dashboard", DASHBOARD_TITLE, listOfNotNull(
             SettingsItem.Text(
-                "Home Assistant", HA_ADDRESS_HINT, TextKind.ADDRESS,
+                "Home Assistant URL", HA_ADDRESS_HINT, TextKind.ADDRESS,
                 value = { prefs.urlSetting.takeIf { !it.equals(KioskPrefs.AUTO, ignoreCase = true) }.orEmpty() },
-                shown = { it.ifBlank { found() } }, restartsApp = true,
+                shown = { it.ifBlank { HA_ADDRESS_HINT } }, restartsApp = true,
                 // The panel's own connection: copying another panel's would sign this one's dashboard out (#466 panel run).
                 perPanel = true,
             ) { raw, done ->
@@ -100,7 +100,6 @@ class CoreSettings(
                     }
                 }
             },
-            SettingsItem.Note { settingsText("settings.dashboard.tokenHint") },
             dashboard(),
             account()?.let { SettingsItem.Info(title = { ACCOUNT_TITLE }, detail = { account().orEmpty() }) },
             vitroTurnedOff(),

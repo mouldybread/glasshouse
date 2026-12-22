@@ -2,7 +2,7 @@
   "panel.close": "Close",
   "panel.licenses.title": "Open source licenses",
   "panel.licenses.notices": "Notices: what ships, versions, sources",
-  "panel.licenses.own": "Glassworks license (MIT)",
+  "panel.licenses.own": "Glasshouse license (MIT)",
   "panel.licenses.unreadable": "Couldn't open this license file.",
   "panel.service.notification": "Tap for panel settings · screen, sensors & panel service running",
   "panel.service.panel_settings": "Panel settings",

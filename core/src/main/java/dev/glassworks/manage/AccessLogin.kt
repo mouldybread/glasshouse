@@ -67,7 +67,6 @@ class AccessLogin(
     }
 
     private fun page(next: String, problem: String?, status: Int, extra: Map<String, String> = emptyMap()): HttpResponse {
-        val command = "adb shell am start -n $packageName/dev.glassworks.manage.CodeActivity"
         val error = if (problem != null) """<p class="err" role="alert">${esc(problem)}</p>""" else ""
         val body = """<div class="wrap"><main class="card">
 <div class="hd">${PageShell.mark(PageShell.Look.START, "lg")}<div><h1>${esc(accessText("access.title"))}</h1><p class="sub">${esc(accessText("access.subtitle"))}</p></div></div>
@@ -78,7 +77,6 @@ $error
 <input class="code" id="code" name="code" type="text" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9 ]{6,7}" maxlength="7" required autofocus>
 <div class="rem"><input id="rem" type="checkbox" name="remember" value="1" checked><label for="rem">${esc(accessText("access.remember"))}</label></div>
 <button type="submit">${esc(accessText("access.signIn"))}</button>
-<p class="hint">${esc(accessText("access.hint", "command" to command))}</p>
 </form></main></div>"""
         val document = PageShell.document(server.name(), CSS, body).inPanelLanguage()
         return server.html(status, document, extra = extra)
