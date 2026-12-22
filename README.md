@@ -15,6 +15,7 @@
 # Glasshouse: Glassworks, but slimmed
 
 </div>
+
 A fork of the amazing [Glassworks](https://github.com/GlassworksHQ/glassworks).
 
 This fork is a heavily reduced version that targets plain Android only. It leaves out the onboarding flow and OAuth. In their place is a simple control panel for setup and settings, and Home Assistant sign-in uses a long-lived access token.
