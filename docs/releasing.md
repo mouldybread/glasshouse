@@ -68,7 +68,7 @@ over a newer one. Don't add a path that writes plaintext back for older builds.
 ## Libraries
 
 The libraries in `libs/` go to Maven Central as `dev.glassworks:<name>` (#153): `esphome-api` (a jar),
-`esphome-api-android` (an AAR). `zip-listing` (a jar) is set up the same way but not released yet. Each has its own semver version, in `version=` in
+`esphome-api-android` (an AAR). Each has its own semver version, in `version=` in
 `libs/<name>/gradle.properties`, and its own `libs/<name>/CHANGELOG.md`, apart from the app's. Each
 release ships the jar or AAR, a sources jar, a KDoc jar (Dokka), the POM (MIT, the GlassworksHQ org as
 developer) and a `.asc` signature for each. The licence is in the jar as `META-INF/LICENSE`. Their

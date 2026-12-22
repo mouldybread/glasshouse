@@ -26,7 +26,7 @@ class LibraryBoundaryTest {
 
     @Test fun `a library's build file names only library modules`() {
         val libraries = RepoFiles.libraries.map { it.canonicalFile }.toSet()
-        assertTrue("scan found no libraries", libraries.size >= 3)
+        assertTrue("scan found no libraries", libraries.size >= 2)
         val bad = libraries.flatMap { lib ->
             Regex("""project\("(:[\w-]+)"\)""").findAll(File(lib, "build.gradle.kts").readText()).map { it.groupValues[1] }
                 .filter { path -> modules[path].let { it == null || it !in libraries } }
@@ -38,7 +38,7 @@ class LibraryBoundaryTest {
 
     @Test fun `a library's sources never name the app's packages`() {
         val qualified = Regex("""\bsh\.edm\.[a-z0-9_.]*[a-z0-9_]|\bdev\.glassworks\.(pane|platform|frame|secrets|s1|generic)\b""")
-        val bad = RepoFiles.code(atLeast = 15, inModules = RepoFiles.libraries).flatMap { f ->
+        val bad = RepoFiles.code(atLeast = 14, inModules = RepoFiles.libraries).flatMap { f ->
             f.readLines().withIndex().filter { (_, line) ->
                 val code = line.substringBefore("//").trim()
                 !code.startsWith("*") && !code.startsWith("/*") && qualified.containsMatchIn(code)
