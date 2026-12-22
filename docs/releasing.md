@@ -36,7 +36,7 @@ A release uses the tag `generic-android-v1.2.3` and one file per ABI, `glasswork
 
 `targetSdk` is in `frames/generic-android/android/build.gradle.kts`, and only there. It opts the app
 into newer Android rules on newer devices. It doesn't change which devices can install the app:
-`minSdk` (29) decides that.
+`minSdk` (28) decides that.
 
 Raise it once a year, when a new Android version comes out. Generic Android devices on Android 12+
 install updates without a tap only if the new APK targets a recent enough API, and each Android
