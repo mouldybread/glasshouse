@@ -315,7 +315,10 @@ class ManageServer(
         }
         // Then, for an action that needs someone at the panel, the code it shows: the same one-shot answer binds the code to this change.
         if (atPanel) codeGate(req, s, viewer, id, key, page, item as SettingsItem.Action, confirmed)?.let { return it }
+        val baseBefore = haBase()
         val problem = apply(item, raw)
+        // Saving the address moves haBase(); this browser's session moves with it instead of ending on the redirect.
+        if (problem == null && haBase() != baseBefore) sessions.rebind(s.id, haBase())
         val did = if (item is SettingsItem.Action) "ran" else "changed"
         if (problem == PENDING) {
             event("${who(s)} $did $what (still applying)")

@@ -107,6 +107,9 @@ open class MainActivity : Activity() {
 
     private var offlineSince = 0L
 
+    /** The setup screen is up: it already says where Manage is, so the footer stays empty. */
+    private var setUpScreen = false
+
 
     private val authListener: (Boolean) -> Unit = { signedIn ->
         // The sign-in changed: the next page is another one's (the dashboard, or the sign-in page), shown in full.
@@ -122,7 +125,7 @@ open class MainActivity : Activity() {
             Log.i(TAG, "Signed out; showing the sign-in screen")
             authRedirectGuard.reset()
             signedOutHere = true
-            if (!testing) prefs.url.takeIf { it.isNotEmpty() }?.let { page?.load(it) }
+            if (!testing && hasNetwork()) showSetUp()
         }
     }
 
@@ -131,7 +134,7 @@ open class MainActivity : Activity() {
         val ip = dev.glassworks.platform.PanelAddress.now(this)
         val code = dev.glassworks.manage.AccessCode.forApp(this).current()
         loadingOverlay.footer =
-            if (loadingOverlay.isShowing && prefs.url.isNotEmpty() && ip != null)
+            if (loadingOverlay.isShowing && !setUpScreen && prefs.url.isNotEmpty() && ip != null)
                 OfflineText.setUp(ip, dev.glassworks.auth.OAuth.MANAGE_PORT, code)?.title.orEmpty()
             else ""
     }
@@ -299,6 +302,11 @@ open class MainActivity : Activity() {
             if (hasNetwork()) showSetUp()
             return
         }
+        if (!HaAuth.signedIn) {
+            Log.i(TAG, "No token stored: setup screen, not Home Assistant's login page")
+            if (hasNetwork()) showSetUp()
+            return
+        }
         val route = prefs.dashboardRoute
         if (!prefs.isAutoUrl && route != loggedRoute) {
             loggedRoute = route
@@ -415,7 +423,7 @@ open class MainActivity : Activity() {
 
     /** Hides the connecting screen, and says why in the log (one line per reason, for panel runs). */
     private fun hideConnecting(reason: String) {
-        if (prefs.url.isEmpty() && glassworks.screen.testDashboard == null) {
+        if ((prefs.url.isEmpty() || !HaAuth.signedIn) && glassworks.screen.testDashboard == null) {
             Log.i(TAG, "Connecting screen kept: no dashboard yet ($reason)")
             return
         }
@@ -438,6 +446,7 @@ open class MainActivity : Activity() {
 
     /** The full loading screen in [s], over everything the page shows: the next page change shows it too. */
     private fun showLoadingScreen(s: LoadingOverlay.State) {
+        setUpScreen = false
         pageShown = false
         hideLoadingBar(null)
         loadingOverlay.show(s)
@@ -448,6 +457,7 @@ open class MainActivity : Activity() {
     private fun showSetUp() {
         val t = OfflineText.setUp(dev.glassworks.platform.PanelAddress.now(this), dev.glassworks.auth.OAuth.MANAGE_PORT, dev.glassworks.manage.AccessCode.forApp(this).current()) ?: return
         showLoadingScreen(LoadingOverlay.State.Connecting(t.title, t.detail, host = false))
+        setUpScreen = true
     }
 
     /** Which picture request is current: an answer to an older one is dropped. */

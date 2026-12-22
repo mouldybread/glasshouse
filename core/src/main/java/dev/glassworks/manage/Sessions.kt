@@ -98,6 +98,16 @@ class SessionStore(
         return sessions.values.filter { now < it.expiresMs }.sortedByDescending { it.lastUsedMs }
     }
 
+    /**
+     * The browser [id] changed the panel's HA address itself: its session follows to [haBase], so it isn't signed out
+     * of the page it just saved. The other browsers still end with the old address ([endOthers]).
+     */
+    @Synchronized
+    fun rebind(id: String, haBase: String?) {
+        val s = sessions.values.firstOrNull { it.id == id } ?: return
+        sessions[s.key] = s.copy(haBase = haBase)
+        saveOrDelete()
+    }
     /** The ids of the sessions not run out, for every HA address, ending none: the sweep reads, it doesn't prune. */
     @Synchronized
     fun liveIds(): Set<String> {
