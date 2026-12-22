@@ -26,11 +26,27 @@ Some tests depend on the machine's time zone and locale: dates, text and right-t
 TZ=UTC LC_ALL=C.UTF-8 ./gradlew testDebugUnitTest
 ```
 
+On Windows, PowerShell, set the same through the JVM:
+
+```powershell
+$env:JAVA_TOOL_OPTIONS = "-Duser.timezone=UTC -Dfile.encoding=UTF-8"
+./gradlew testDebugUnitTest assembleDebug --continue
+```
+
 On Linux with `TZ=UTC` and a UTF-8 locale, the date, text and RTL failures seen on other machines pass. The `WebFontsTest` and network failures are specific to Windows and still fail there.
 
 ## Known failures
 
-The last full run on this branch (at `144a884`) ran 7394 tests: 11 failed, 34 were skipped, and `generic-android-debug.apk` built. Ten of the failures also fail on upstream's `a918e1186`, the merge-base with upstream `main`, so they come from the Vitro copy and not from this fork:
+With UTC and UTF-8 set as above, the last full `testDebugUnitTest` run on Windows (after `b8afb58`) failed only in `engine-vitro`: 6648 tests, 3 failed, 27 skipped.
+
+| Test | Failing |
+|---|---|
+| `WebFontsTest` | 2 |
+| `ParityHarnessSelfTest` | 1 |
+
+Both also fail on upstream's `a918e1186`, the merge-base with upstream `main`, so they come from the Vitro copy and not from this fork.
+
+An earlier full run, at `144a884`, ran 7394 tests: 11 failed, 34 were skipped, and `generic-android-debug.apk` built. Ten of the failures also fail on upstream's `a918e1186`:
 
 | Test | Failing |
 |---|---|
@@ -40,4 +56,4 @@ The last full run on this branch (at `144a884`) ran 7394 tests: 11 failed, 34 we
 | `NativeCardsAndRowsTest` | 1 |
 | `ParityHarnessSelfTest` | 1 |
 
-The eleventh, `IslandOriginAndBridgeTest.withoutMemoryEveryStartTakesAnEphemeralPort`, failed once and passed in three of three re-runs. A full run shows only these ten when nothing else is wrong. See [Keeping Vitro in step with upstream](vitro-sync.md) for how the Vitro copy relates to upstream.
+The eleventh, `IslandOriginAndBridgeTest.withoutMemoryEveryStartTakesAnEphemeralPort`, failed once and passed in three of three re-runs. A full run shows only failures from these lists when nothing else is wrong. See [Keeping Vitro in step with upstream](vitro-sync.md) for how the Vitro copy relates to upstream.
