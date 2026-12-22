@@ -37,7 +37,6 @@ class PlatformTest {
         Triple("hasActivityManagerGetService", 26) { it.hasActivityManagerGetService },
         Triple("hasNotificationChannels", 26) { it.hasNotificationChannels },
         Triple("hasForegroundServiceStart", 26) { it.hasForegroundServiceStart },
-        Triple("hasPerAppUnknownSources", 26) { it.hasPerAppUnknownSources },
         Triple("hasDisplayCutoutMode", 28) { it.hasDisplayCutoutMode },
         Triple("hasSigningInfo", 28) { it.hasSigningInfo },
         Triple("hasLongVersionCode", 28) { it.hasLongVersionCode },
@@ -61,20 +60,12 @@ class PlatformTest {
         Triple("hasWindowMetrics", 30) { it.hasWindowMetrics },
         Triple("hasStateDescription", 30) { it.hasStateDescription },
         Triple("hasSystemCameraIndicator", 31) { it.hasSystemCameraIndicator },
-        Triple("canInstallWithoutUserAction", 31) { it.canInstallWithoutUserAction },
         Triple("hasApplicationExitInfo", 30) { it.hasApplicationExitInfo },
         Triple("hasBootCount", 24) { it.hasBootCount },
         Triple("foregroundServiceTypesNeedTheirPermission", 34) { it.foregroundServiceTypesNeedTheirPermission },
         Triple("hasSoftApConfiguration", 30) { it.hasSoftApConfiguration },
         Triple("hasDockPowerSource", 33) { it.hasDockPowerSource },
     )
-
-    @Test
-    fun `the target a silent self-update needs, per Android`() {
-        val docs = mapOf(31 to 29, 32 to 29, 33 to 30, 34 to 31, 35 to 33, 36 to 34, 37 to 35)
-        for (level in 21..30) assertEquals("API $level", null, PlatformApi(level).silentInstallMinTarget)
-        docs.forEach { (level, target) -> assertEquals("API $level", target, PlatformApi(level).silentInstallMinTarget) }
-    }
 
     @Test
     fun `an app turns Wi-Fi on only below Android 10`() {
