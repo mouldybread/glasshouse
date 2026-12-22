@@ -66,7 +66,7 @@ It's its own Gradle module, `:glassworks-pane-api` in `pane-api/`, and the core 
 | `Platform` | (`dev.glassworks.platform`) What the running Android can do, as named queries (`hasNotificationChannels`, `hasWindowInsetsController`, …) and small shims. The only place that reads `Build.VERSION.SDK_INT`. |
 | `NotificationsPane` | (`dev.glassworks.notifications`) Notifications from Home Assistant: the `notify` action, Do not disturb, the rules for each priority, and a tapped button as the bus event `esphome.notification_action`. A core pane, on by default. The panel's overlay draws what its `NotificationsHub` holds. How to use it: docs/notifications.md. |
 | `VideoPane` | (`dev.glassworks.video`) A video or audio link from Home Assistant on the screen: the `play_media` and `stop_media` actions and the `video_status` sensor. Off by default. Phones cast to the same player over FCast (libs/urlcast) behind its own switch, `video_fcast`, also off by default. The overlay draws what its `VideoHub` holds, full screen for a picture and as the audio halo for audio; Media3 plays it. How to use it: docs/video.md. |
-| `DiagnosticsPane` | (`dev.glassworks.diagnostics`) The panel's health as diagnostic entities: CPU, temperature, RAM, storage, Wi-Fi, uptime, the last restart reason. A core pane, so every frame has it. The entities are in [docs/esphome.md](../../../../../../docs/esphome.md). |
+| `DiagnosticsPane` | (`dev.glassworks.diagnostics`) The panel's health as diagnostic entities: CPU, temperature, RAM, storage, Wi-Fi, uptime, the last restart reason. A core pane, so every frame has it. The entities are in docs/esphome.md. |
 | `BluetoothProxyPane` | (`dev.glassworks.bluetoothproxy`) The panel as an ESPHome Bluetooth proxy (#121). The work is in the bluetooth-proxy library; the pane gives it the device's server and adds two diagnostic entities. Its page is `BluetoothProxyPage`, drawn from a `BluetoothProxyModel`, the same in both apps. See its README. |
 | `Catalog` | (`dev.glassworks.i18n`) A pane's texts by key, in the panel's language (`Language`): the HA profile's, else Android's, else English. ICU MessageFormat, CLDR plurals. See [Adding text](#adding-text). |
 | `Engine` | (`dev.glassworks.engine`) The web engine that shows the dashboard: open a page, load, reload, go back, restart after a crash, and talk to the page's scripts. `GeckoEngine` (`dev.glassworks.engine.gecko`) is the only code that uses GeckoView. One per process, on `GlassworksRuntime.engine`. |
@@ -174,7 +174,7 @@ How to apply it in code:
 
 HA uses `disabledByDefault` only when it first registers the entity. Changing it later doesn't
 change a panel HA already has; changing the category does
-([esphome.md](../../../../../../docs/esphome.md#a-panel-that-ha-already-has)). Decide it when you
+(esphome.md). Decide it when you
 add the entity.
 
 **A pane's own on/off switch (#67)** is a `SwitchEntity` with `EntityCategory.CONFIG` and
@@ -183,7 +183,7 @@ in the list while the pane is off, so turning the pane back on doesn't need HA t
 entities again.
 
 Every S1 entity, with its category, default and reason:
-[esphome.md](../../../../../../docs/esphome.md#categories-and-defaults).
+esphome.md.
 
 ### Example: the camera pane
 
@@ -260,7 +260,7 @@ A pane may also list **Home Assistant blueprints** in its `pane.json`: `"bluepri
 The core puts a *Blueprints for Home Assistant* card on the pane's page (`SettingsItem.Blueprints`, from
 `paneSections`' `blueprints`), above its *In Home Assistant* list, while the pane is on. Its
 buttons open Home Assistant's own import dialog; the panel never writes to Home Assistant
-([docs/blueprints.md](../../../../../../docs/blueprints.md)).
+(docs/blueprints.md).
 
 The core raises `HomeAssistantSubscribed(address, authenticated)` each time Home Assistant subscribes
 to the states. `authenticated` is true when the connection uses the key Home Assistant provisioned.
@@ -594,7 +594,7 @@ A frame (`dev.glassworks.frame.Frame`) is what the core asks the device:
 | `board` | The `board` TXT record in the mDNS advert. |
 | `presence`, `light` | The sensors `ScreenPolicy` reads. Null when the device has none. A `PresenceSource` reports near or not with the raw value, and may support `setRange(metres)`. |
 | `cpuThermalZone` | The `type` of the thermal zone that measures the CPU, for the diagnostics pane. Null (the default) means no temperature entity. The S1's is `cpu_thermal_zone`. |
-| `dock` | Whether the device docks, for the core's *Docked* sensor: `NO` (the default, the S1: no sensor, nothing listens), `IF_SEEN` (the sensor comes once the device reports a dock, and stays) or `YES` (there from the start). `GenericAndroid` says `YES` for a frame with `"dock": true` or a device with Google's dock manager ([docs/esphome.md](../../../../../../docs/esphome.md#docked)). |
+| `dock` | Whether the device docks, for the core's *Docked* sensor: `NO` (the default, the S1: no sensor, nothing listens), `IF_SEEN` (the sensor comes once the device reports a dock, and stays) or `YES` (there from the start). `GenericAndroid` says `YES` for a frame with `"dock": true` or a device with Google's dock manager (docs/esphome.md). |
 | `cameraMaxPixels` | The most pixels the camera and its stream may run at, from the frame's `frame.json` (`camera.maxPixels`). Null (the default) means the camera pane's own limit, 1080p. The Mirror's is 1280 × 720. |
 | `cameraSensorDegrees` | How the camera's sensor really sits, from the frame's `frame.json` (`camera.sensorDegrees`), for a device whose camera reports it wrong. Null (the default) goes by Android's sensor orientation. The Mirror's is 180. |
 | `systemSettingsIntents()` | The device's own settings screens, best first. `Frame.systemSettings(context)` picks the first that resolves. |

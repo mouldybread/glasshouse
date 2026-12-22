@@ -2484,7 +2484,7 @@ per frame and pane, with budgets. Its two halves come from different places:
   with each pane's budget and whether it is within it (`budget_kb`, `budget_ok`).
 - **APK size comes from CI** on every pull request, which needs no device: the size per ABI split
   into the engine, the core, each pane, assets and native libraries, the change from the base branch,
-  and the frame's size budget in the same `frames/<id>/budgets.json`. See [APK size](size.md).
+  and the frame's size budget in the same `frames/<id>/budgets.json`.
   `--apk` still adds sizes to a device report.
 - **Panes** use the ids from the code (`assist`, `sendspin`, `radio`, `wall-base`, `timers`,
   `time-zone`, `diagnostics`). Since [#67](https://github.com/GlassworksHQ/glassworks/issues/67),

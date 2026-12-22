@@ -87,7 +87,7 @@ Turn on **USB debugging** in the device's developer options, connect it to a com
 adb install -r glassworks-generic-android-arm64-v8a-<version>.apk
 ```
 
-`-r` installs over an existing copy and keeps its settings. Then open Glassworks and follow [Getting started](../../docs/getting-started.md#2-connect-it-to-home-assistant). To check a download, compare its SHA-256 with the one in the release's `.sha256` file.
+`-r` installs over an existing copy and keeps its settings. Then open Glassworks and sign in to its [Manage page](../../docs/manage.md) to connect it to Home Assistant. To check a download, compare its SHA-256 with the one in the release's `.sha256` file.
 
 ### Install with Obtainium (Android 10+, no computer)
 
@@ -109,7 +109,7 @@ Before mounting, try the tablet in its final orientation with the cable connecte
 
 ## Updates
 
-Glassworks has no in-app updater, and Home Assistant does not install updates for it. Install a newer release the same way you installed the first one, with `adb install -r` or Obtainium ([Updating and removing](../../docs/updates.md)). Settings, the Home Assistant sign-in and the dashboard carry over.
+Glassworks has no in-app updater, and Home Assistant does not install updates for it. Install a newer release the same way you installed the first one, with `adb install -r` or Obtainium. Settings, the Home Assistant sign-in and the dashboard carry over.
 
 Each build tracks only its own GitHub releases:
 

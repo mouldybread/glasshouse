@@ -9,7 +9,7 @@ release since 0.9.0 seals them.
 | Secret | File (`shared_prefs/`) | Key | If it is lost |
 |---|---|---|---|
 | Home Assistant refresh token (the panel's sign-in, which also signs in the dashboard) | `auth.xml` | `refresh_token` | Signed out: sign in again with the QR code |
-| ESPHome API encryption key (Noise PSK) | `kiosk.xml` | `api_key` | Home Assistant can't connect until you give the panel a key again (see [esphome.md](esphome.md)) |
+| ESPHome API encryption key (Noise PSK) | `kiosk.xml` | `api_key` | Home Assistant can't connect until you give the panel a key again |
 | Camera stream password | `kiosk.xml` | `camera_stream_password` | Set a new one on the Camera page |
 | Sendspin identity (private key) | `sendspin.xml` | `identity` | Pair with Music Assistant again |
 | Sendspin pairing key | `sendspin.xml` | `pairing_psk` | Pair again |
@@ -17,7 +17,7 @@ release since 0.9.0 seals them.
 
 The ESPHome API key and the Home Assistant refresh token leave the app in one place: adb can read them on the app's
 hand-over socket `@glassworks_api_key` (`SecretHandover`: adb only, uid 0 or 2000; never the LAN), and give them back
-to a new app. A Mirror reflash carries the key that way ([esphome.md](esphome.md#identity-across-reinstalls)),
+to a new app. A Mirror reflash carries the key that way,
 and the S1's signing-key switch carries both
 (install.md). The
 app takes a value back only where none is stored, or over one sealed with a key it no longer has; never over one it
