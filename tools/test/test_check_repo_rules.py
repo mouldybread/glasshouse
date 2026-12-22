@@ -14,11 +14,11 @@ class CheckRepoRulesTest(unittest.TestCase):
     def test_repo_passes_all_rules(self):
         self.assertEqual(MOD.run_all(ROOT), [])
 
-    def test_catches_unlisted_binary_and_allows_allowlisted(self):
+    def test_catches_tracked_binaries(self):
         hits = MOD.check_no_vendor_binaries([
-            'frames/lululemon-mirror/overlay/GlassworksFramework.apk',
             'frames/aqara-s1-plus/stock-boot.img',
             'vendor/foo.gbl',
+            'app/README.md',
         ])
         self.assertEqual(len(hits), 2)
         self.assertTrue(any('stock-boot.img' in h for h in hits))

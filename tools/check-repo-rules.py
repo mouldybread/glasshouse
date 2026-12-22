@@ -26,13 +26,8 @@ FORBIDDEN_BIN_EXTS = {
     '.img', '.elf', '.apk', '.so', '.odex', '.vdex', '.oat',
     '.mbn', '.fex', '.gbl', '.ota', '.fw',
 }
-# Self-built MIT/open-source binaries intentionally checked in for the Mirror overlay & probe.
-ALLOWED_BINARIES = {
-    'frames/lululemon-mirror/overlay/GlassworksFramework.apk',
-    'frames/lululemon-mirror/overlay/GlassworksSettings.apk',
-    'tools/mirror/stock-probe-app/prebuilt/libfiemap.so',
-    'tools/mirror/stock-probe-app/prebuilt/stock-probe.apk',
-}
+# Binaries allowed in git. None in this fork: the lululemon Mirror overlays and probe app that were listed here are gone.
+ALLOWED_BINARIES: set[str] = set()
 
 # User-facing guide pages (must stay free of internal PR refs and lab dates).
 USER_DOCS = (

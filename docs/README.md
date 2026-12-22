@@ -42,7 +42,7 @@ Architecture, design philosophy, pane and frame development, standalone librarie
 | [Legal notes](legal.md) | Scope, trademarks, licensing, and [third-party notices](../THIRD-PARTY-NOTICES.md) |
 | [Changelog](../CHANGELOG.md) | User-visible changes in each release |
 
-The Android app internals are documented in [frames/aqara-s1-plus/android/README.md](../frames/aqara-s1-plus/android/README.md), and the boot splash and animation generator live in [branding/glass-tile/README.md](../branding/glass-tile/README.md).
+The Android app internals are documented in [frames/generic-android/README.md](../frames/generic-android/README.md).
 
 ## Hardware research
 
