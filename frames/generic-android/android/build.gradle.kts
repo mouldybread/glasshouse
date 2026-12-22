@@ -1,5 +1,5 @@
 // GlassHouse for generic Android: the core, the Vitro renderer and the Gecko engine behind it, as an app any
-// Android 10+ device installs (frames/generic-android). Its own applicationId and signing key.
+// Android 9+ device installs (frames/generic-android). Its own applicationId and signing key.
 //
 // Build types: debug, and release. The upstream legacy build (Android 6-7, GeckoView 144) and the Google Play
 // build (dev.glassworks.play) were removed from this fork.
@@ -32,8 +32,8 @@ android {
     namespace = "dev.glassworks.generic_android"
     defaultConfig {
         applicationId = "com.tpn.glasshouse"
-        // Android 10. This wins over glassworks.android's default (26): its android {} block runs first.
-        minSdk = 29
+        // Android 9. This wins over glassworks.android's default (26): its android {} block runs first.
+        minSdk = 28
         // 35: Android 17 updates an app without a tap only if the new APK targets 35+ (#277).
         targetSdk = 35
         versionCode = genericVersionCode ?: 1

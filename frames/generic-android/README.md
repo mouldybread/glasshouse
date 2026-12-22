@@ -48,7 +48,7 @@ This folder defines the **Generic Android** frame (`design/frame.json`, format),
 
 ## Status
 
-**Status: stable.** Glasshouse installs on any Android 10+ tablet or phone as a standard APK, from a computer over adb or on the device with Obtainium.
+**Status: stable.** Glasshouse installs on any Android 9+ tablet or phone as a standard APK, from a computer over adb or on the device with Obtainium.
 
 ### What the Generic Android app includes
 
@@ -79,7 +79,7 @@ The app automatically adapts to the device without requiring custom per-device c
 
 ## Install
 
-Generic Android installs as a standard APK on Android 10 or newer. Download the newest `generic-android-v*` release from [GitHub Releases](https://github.com/GlassworksHQ/glassworks/releases). Each release has one APK per architecture, each with a `.sha256` file: `glassworks-generic-android-arm64-v8a-<version>.apk` for most devices from the last several years, and `armeabi-v7a` for older 32-bit ones.
+Generic Android installs as a standard APK on Android 9 or newer. Download the newest `generic-android-v*` release from [GitHub Releases](https://github.com/GlassworksHQ/glassworks/releases). Each release has one APK per architecture, each with a `.sha256` file: `glassworks-generic-android-arm64-v8a-<version>.apk` for most devices from the last several years, and `armeabi-v7a` for older 32-bit ones.
 
 Turn on **USB debugging** in the device's developer options, connect it to a computer with [adb](https://developer.android.com/tools/adb), and run:
 
@@ -89,7 +89,7 @@ adb install -r glassworks-generic-android-arm64-v8a-<version>.apk
 
 `-r` installs over an existing copy and keeps its settings. Then open Glasshouse and sign in to its [Manage page](../../docs/manage.md) to connect it to Home Assistant. To check a download, compare its SHA-256 with the one in the release's `.sha256` file.
 
-### Install with Obtainium (Android 10+, no computer)
+### Install with Obtainium (Android 9+, no computer)
 
 If you use [Obtainium](https://obtainium.imranr.dev/) on your tablet or phone, tap below to import Glasshouse with release and APK filters already configured:
 
@@ -115,7 +115,7 @@ Each build tracks only its own GitHub releases:
 
 | Build | GitHub release tag | APK assets (with `.sha256`) |
 |---|---|---|
-| Generic Android (Android 10+) | `generic-android-v1.2.3` | `glassworks-generic-android-arm64-v8a-1.2.3.apk`, `glassworks-generic-android-armeabi-v7a-1.2.3.apk` |
+| Generic Android (Android 9+) | `generic-android-v1.2.3` | `glassworks-generic-android-arm64-v8a-1.2.3.apk`, `glassworks-generic-android-armeabi-v7a-1.2.3.apk` |
 
 ### Device owner
 
