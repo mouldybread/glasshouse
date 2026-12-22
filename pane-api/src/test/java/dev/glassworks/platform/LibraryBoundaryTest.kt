@@ -26,7 +26,7 @@ class LibraryBoundaryTest {
 
     @Test fun `a library's build file names only library modules`() {
         val libraries = RepoFiles.libraries.map { it.canonicalFile }.toSet()
-        assertTrue("scan found no libraries", libraries.size >= 5)
+        assertTrue("scan found no libraries", libraries.size >= 3)
         val bad = libraries.flatMap { lib ->
             Regex("""project\("(:[\w-]+)"\)""").findAll(File(lib, "build.gradle.kts").readText()).map { it.groupValues[1] }
                 .filter { path -> modules[path].let { it == null || it !in libraries } }
@@ -38,7 +38,7 @@ class LibraryBoundaryTest {
 
     @Test fun `a library's sources never name the app's packages`() {
         val qualified = Regex("""\bsh\.edm\.[a-z0-9_.]*[a-z0-9_]|\bdev\.glassworks\.(pane|platform|frame|secrets|s1|generic)\b""")
-        val bad = RepoFiles.code(atLeast = 25, inModules = RepoFiles.libraries).flatMap { f ->
+        val bad = RepoFiles.code(atLeast = 15, inModules = RepoFiles.libraries).flatMap { f ->
             f.readLines().withIndex().filter { (_, line) ->
                 val code = line.substringBefore("//").trim()
                 !code.startsWith("*") && !code.startsWith("/*") && qualified.containsMatchIn(code)
@@ -50,6 +50,6 @@ class LibraryBoundaryTest {
     @Test fun `the scan knows every library module`() {
         val libraries = RepoFiles.libraries.map { it.canonicalFile }.toSet()
         assertTrue("settings.gradle.kts includes each library", libraries.all { it in modules.values })
-        assertTrue(modules[":sendspin"] in libraries)
+        assertTrue(modules[":esphome-api"] in libraries)
     }
 }

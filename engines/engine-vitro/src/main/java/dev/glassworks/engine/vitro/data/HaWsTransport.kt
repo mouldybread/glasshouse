@@ -12,7 +12,7 @@ import dev.glassworks.engine.vitro.data.HaDashboardClient.Companion.NO_ANSWER
 import dev.glassworks.engine.vitro.data.HaDashboardClient.Companion.SEND_FAILED
 import dev.glassworks.engine.vitro.data.HaDashboardClient.Companion.isTransportError
 import dev.glassworks.net.HappyEyeballs
-import dev.glassworks.sendspin.WsClient
+import dev.glassworks.auth.WsClient
 import org.json.JSONObject
 import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap

@@ -23,7 +23,7 @@ object HaWebSocket {
 }
 
 /** [HaSocket] over the kiosk's own RFC 6455 client (ws:// and wss://). */
-class WsHaSocket private constructor(private val ws: dev.glassworks.sendspin.WsClient) : HaSocket {
+class WsHaSocket private constructor(private val ws: dev.glassworks.auth.WsClient) : HaSocket {
     override fun send(text: String) = ws.sendText(text)
 
     override fun receive(): String? {
@@ -44,6 +44,6 @@ class WsHaSocket private constructor(private val ws: dev.glassworks.sendspin.WsC
             connectTimeoutMs: Int = 8_000,
             readTimeoutMs: Int = 15_000,
         ): WsHaSocket =
-            WsHaSocket(dev.glassworks.sendspin.WsClient.connect(url, connectTimeoutMs = connectTimeoutMs, readTimeoutMs = readTimeoutMs, openSocket = connector::connect))
+            WsHaSocket(dev.glassworks.auth.WsClient.connect(url, connectTimeoutMs = connectTimeoutMs, readTimeoutMs = readTimeoutMs, openSocket = connector::connect))
     }
 }

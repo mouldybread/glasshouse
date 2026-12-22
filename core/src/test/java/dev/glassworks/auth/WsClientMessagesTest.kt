@@ -1,4 +1,4 @@
-package dev.glassworks.sendspin
+package dev.glassworks.auth
 
 import org.junit.After
 import org.junit.Assert.assertArrayEquals

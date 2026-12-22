@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Builds fresh projects against the libraries in mavenLocal, as someone would use them from Maven
-# Central (dev.glassworks:esphome-api, esphome-api-android, sendspin and ha-webrtc, at the versions in
+# Central (dev.glassworks:esphome-api, esphome-api-android and ha-webrtc, at the versions in
 # libs/<name>/gradle.properties). Run it after `./gradlew publishToMavenLocal` (pr.yml, libs-publish).
 #   - two Android apps at minSdk 23 on the repo's AGP: one at compileSdk 37.2, one at compileSdk 23,
 #     the AARs' minCompileSdk (the root build.gradle.kts)
@@ -55,7 +55,6 @@ android {
 dependencies {
     implementation("dev.glassworks:esphome-api:$(version esphome-api)")
     implementation("dev.glassworks:esphome-api-android:$(version esphome-api-android)")
-    implementation("dev.glassworks:sendspin:$(version sendspin)")
     implementation("dev.glassworks:ha-webrtc:$(version ha-webrtc)")
 }
 EOF
@@ -75,8 +74,6 @@ import dev.glassworks.esphome.android.EspHomeMdns
 import dev.glassworks.hawebrtc.HaCommandChannel
 import dev.glassworks.hawebrtc.HaError
 import dev.glassworks.hawebrtc.HaWebRtcPlayer
-import dev.glassworks.sendspin.MemoryStore
-import dev.glassworks.sendspin.SendspinPlayer
 import org.json.JSONObject
 
 fun use(context: Context) {
@@ -90,12 +87,6 @@ fun use(context: Context) {
     EspHomeMdns(context).start(identity, ApiServer.DEFAULT_PORT, encrypted = false, provisionable = false)
     val main = Handler(Looper.getMainLooper())
     server.start()
-    val settings = object : SendspinPlayer.Settings {
-        override val server = SendspinPlayer.AUTO
-        override val flac = true
-        override val unpairedAccess = false
-    }
-    SendspinPlayer(context, MemoryStore(), SendspinPlayer.Identity("Consumer", "Consumer check", "Example", "Consumer 1.0"), settings).start()
     val channel = object : HaCommandChannel {
         override fun call(command: JSONObject, onResult: (Any?) -> Unit, onError: (HaError) -> Unit) = onError(HaError(HaError.NOT_CONNECTED, ""))
         override fun subscribe(command: JSONObject, onEvent: (JSONObject) -> Unit, onError: (HaError) -> Unit) =
@@ -139,5 +130,5 @@ EOF
 "$repo/gradlew" -p "$dir/android" --no-daemon --quiet --stacktrace :latest:assembleDebug :oldest:assembleDebug
 "$repo/gradlew" -p "$dir/jvm" --no-daemon --quiet --stacktrace compileKotlin
 echo "Built against esphome-api $(version esphome-api), esphome-api-android $(version esphome-api-android),"
-echo "sendspin $(version sendspin) and ha-webrtc $(version ha-webrtc):"
+echo "ha-webrtc $(version ha-webrtc):"
 echo "minSdk 23 apps at compileSdk 37.2 and 23, and a Kotlin $kotlin_min JVM app."

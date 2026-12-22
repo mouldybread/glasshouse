@@ -124,11 +124,11 @@ Home Assistant's ESPHome device page works best as a clean control surface rathe
 
 <a href="https://www.glassworks.dev/brand#parts"><picture><source media="(prefers-color-scheme: dark)" srcset="https://www.glassworks.dev/brand/badge-library-on-dark.svg"><img alt="Glassworks Library" src="https://www.glassworks.dev/brand/badge-library-on-light.svg" height="30"></picture></a>
 
-Protocol implementations are extracted into standalone MIT-licensed libraries (`esphome-api`, `esphome-api-android`, `improv`, `bluetooth-proxy`, `sendspin`, and `voice`) so other projects can reuse them directly:
+Protocol implementations are extracted into standalone MIT-licensed libraries (`esphome-api`, `esphome-api-android`, `improv`, `bluetooth-proxy`, and `voice`) so other projects can reuse them directly:
 
-- **One protocol per library:** Libraries may depend on other Glasshouse libraries (for example, `voice` and `sendspin` build on `esphome-api`), but never on the Pane API, Glasshouse Core, or any frame app (`LibraryBoundaryTest` enforces this boundary).
+- **One protocol per library:** Libraries may depend on other Glasshouse libraries (for example, `esphome-api-android` builds on `esphome-api`), but never on the Pane API, Glasshouse Core, or any frame app (`LibraryBoundaryTest` enforces this boundary).
 - **Pure Kotlin where possible:** Keeping JVM libraries free of Android imports makes them easy to embed and fast to unit test.
-- **Verified against reference implementations:** `esphome-api` is tested against `aioesphomeapi`, and `sendspin` against a real `aiosendspin` server. When behavior diverges, the reference implementation wins.
+- **Verified against reference implementations:** `esphome-api` is tested against `aioesphomeapi`. When behavior diverges, the reference implementation wins.
 - **Clean licensing:** Libraries are MIT licensed, with ported upstream files preserving their original licenses (such as Apache-2.0 and BSD-3-Clause in `voice`'s `MicroFrontend.kt`).
 
 ### Kiln (`kiln/`)
