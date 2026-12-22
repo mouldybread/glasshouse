@@ -179,7 +179,7 @@ open class AppManage(
                     "Android" to Build.VERSION.RELEASE,
                     manageText("manage.engine.label") to runtime.engine.name.ifEmpty { manageText("manage.unknown") },
                     manageText("manage.about.license") to (own.licence() ?: manageText("manage.about.licenses")),
-                    manageText("manage.about.source") to "github.com/GlassworksHQ/glassworks",
+                    manageText("manage.about.source") to "github.com/mouldybread/glasshouse",
                 ),
                 legacy = runtime.engine.lockedDown,
             )

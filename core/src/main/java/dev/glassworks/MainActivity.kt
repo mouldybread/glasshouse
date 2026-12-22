@@ -126,6 +126,16 @@ open class MainActivity : Activity() {
         }
     }
 
+    /** While the screen is up for a dashboard that isn't loading, say where to open Manage and the access code. */
+    private fun syncFooter() {
+        val ip = dev.glassworks.platform.PanelAddress.now(this)
+        val code = dev.glassworks.manage.AccessCode.forApp(this).current()
+        loadingOverlay.footer =
+            if (loadingOverlay.isShowing && prefs.url.isNotEmpty() && ip != null)
+                OfflineText.setUp(ip, dev.glassworks.auth.OAuth.MANAGE_PORT, code)?.title.orEmpty()
+            else ""
+    }
+
     private fun syncSetupScreenStay() {
         val notReady = !presenceSensor && loadingOverlay.isShowing
         glassworks.screen.stayOn(NOT_READY, notReady)
@@ -136,6 +146,7 @@ open class MainActivity : Activity() {
             syncCornerHint()
             if (resumed) requestRuntimePermissions() // a pane turned on since (from Home Assistant) asks once
             refreshOffline()
+            syncFooter()
             syncSetupScreenStay()
             handler.postDelayed(this, SETUP_TICK_MS)
         }
@@ -157,7 +168,7 @@ open class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        prefs = KioskPrefs(this)
+        prefs = KioskPrefs(this).also { it.applyTls() }
         glassworks.paneDefinitions(this) // first: a step's one-time check runs before discovery can save an HA URL
         HaAuth.init(this)
         startLanguage()

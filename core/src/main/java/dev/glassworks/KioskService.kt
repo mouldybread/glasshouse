@@ -61,6 +61,7 @@ open class KioskService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        KioskPrefs(this).applyTls()
         val notification = buildNotification()
         foreground = KioskForeground(
             Platform,

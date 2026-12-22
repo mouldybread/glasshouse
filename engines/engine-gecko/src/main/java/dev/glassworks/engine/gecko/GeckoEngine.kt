@@ -34,6 +34,7 @@ import org.mozilla.geckoview.GeckoSessionSettings
 import org.mozilla.geckoview.GeckoView
 import org.mozilla.geckoview.StorageController
 import org.mozilla.geckoview.WebExtension
+import org.mozilla.geckoview.WebRequestError
 import org.mozilla.geckoview.WebResponse
 import java.io.File
 import java.lang.ref.WeakReference
@@ -451,6 +452,16 @@ class GeckoEngine(
                 // Like the activity's handler before: a redirect still queued when the activity is destroyed is dropped.
                 main.post { if (!activity.isDestroyed) session.loadUri(target) }
                 return GeckoResult.fromValue(AllowOrDeny.DENY)
+            }
+
+            // "Accept invalid certificate", for Home Assistant's host only (HaTls). GeckoView has no embedder call for it:
+            // its error page may ask Gecko for an exception and reload. Temporary, so it ends with the process.
+            override fun onLoadError(session: GeckoSession, uri: String?, error: WebRequestError): GeckoResult<String>? {
+                if (error.code != WebRequestError.ERROR_SECURITY_BAD_CERT) return null
+                val host = uri?.let { runCatching { java.net.URI(it).host }.getOrNull() }
+                if (!dev.glassworks.platform.HaTls.applies(host)) return null
+                Log.w(logTag, "The certificate of ${forLog(uri)} isn't valid; accepting it, as the setting says")
+                return GeckoResult.fromValue("resource://android/assets/certerror.html")
             }
 
             override fun onSubframeLoadRequest(session: GeckoSession, request: GeckoSession.NavigationDelegate.LoadRequest): GeckoResult<AllowOrDeny>? =

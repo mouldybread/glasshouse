@@ -319,6 +319,17 @@ class KioskPrefs(
         get() = sp.getString(KEY_SECURE_HOSTS, "") ?: ""
         set(v) { sp.edit().putString(KEY_SECURE_HOSTS, v.trim()).commit() }
 
+    /** Accept Home Assistant's certificate whatever it is (self-signed, expired, another name): for its host only ([dev.glassworks.platform.HaTls]). */
+    var acceptInvalidCert: Boolean
+        get() = sp.getBoolean("accept_invalid_cert", false)
+        set(v) { sp.edit().putBoolean("accept_invalid_cert", v).commit(); applyTls() }
+
+    /** Puts [acceptInvalidCert] to work for the Home Assistant host now ([haBase]); called at start and when it changes. */
+    fun applyTls() {
+        dev.glassworks.platform.HaTls.install()
+        dev.glassworks.platform.HaTls.acceptInvalidHost = if (acceptInvalidCert) haBase?.let { Uri.parse(it).host } else null
+    }
+
     /** Gecko remote debugging. Unset, it follows the build type: [debugBuild] is the app's [dev.glassworks.platform.AppBuild.debug]. */
     fun remoteDebugging(debugBuild: Boolean): Boolean = sp.getBoolean(KEY_REMOTE_DEBUG, debugBuild)
 
