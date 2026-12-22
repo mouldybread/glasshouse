@@ -331,42 +331,10 @@ class KioskSettingsOverlay(context: Context) : FrameLayout(context) {
 
     /** Previews (the mock-ups): a section's page, an open editor or picker, a native view, the restart banner. */
     fun previewSection(id: String) { current = id; listUp = false; place(); build() }
-    fun previewEdit(title: String, typed: String? = null) {
-        when (val i = model?.sections?.flatMap { flat(it.items) }?.firstOrNull { titleOf(it) == title } ?: return) {
-            is SettingsItem.Text -> { sheet.text(i) {}; typed?.let { sheet.field.setText(it) } }
-            is SettingsItem.Duration -> sheet.duration(i) {}
-            is SettingsItem.TimeRange -> sheet.range(i) {}
-            is SettingsItem.Choice -> sheet.choice(i) {}
-            is SettingsItem.SignIn -> sheet.signIn(i) {}
-            else -> {}
-        }
-    }
-    fun previewConfirm(id: String) {
-        val s = model?.sections?.firstOrNull { it.id == id } ?: return
-        val m = s.master ?: return
-        m.confirm(!m.value())?.let { sheet.confirm(it) {} }
-    }
-    fun previewRestart() { restartPending = true; banner.bind() }
     /** The open sheet's card, or null: where it sits on the screen (#2825). */
     fun previewSheet(): View? = sheet.openCard
-    /** The QR sheet of the open page's first blueprint that leads to a phone. */
-    fun previewBlueprintQr() {
-        val s = model?.sections?.firstOrNull { it.id == current } ?: return
-        val card = flat(s.items).filterIsInstance<SettingsItem.Blueprints>().firstOrNull()?.card(BlueprintSurface.PANEL) ?: return
-        card.rows.firstNotNullOfOrNull { (bp, a) -> (a as? BlueprintAction.Phone)?.let { bp to it } }?.let { (bp, a) -> sheet.qr(bp.name, a.url) }
-    }
-    fun previewNative(key: String): SettingsItem.NativeView? = natives[key]
-
     /** The native views kept now, by key (tests). */
     val keptNatives: Set<String> get() = natives.keys.toSet()
-    fun previewScrollTo(v: View, alignBottom: Boolean = false) {
-        val r = Rect()
-        v.getDrawingRect(r)
-        scroll.offsetDescendantRectToMyCoords(v, r)
-        val y = if (alignBottom) r.bottom + px(16f) - scroll.height else r.top - px(16f)
-        scroll.scrollTo(0, y.coerceAtLeast(0))
-    }
-
     // ------------------------------------------------------------------ building
 
     private fun select(id: String) {
@@ -558,14 +526,6 @@ class KioskSettingsOverlay(context: Context) : FrameLayout(context) {
      * line, tiles and a pane's own view sit between the cards.
      */
     private fun layOut(items: List<SettingsItem>) {
-        if (items is ShardCatalogRows) {
-            addBlock(g.text(15f, MU).apply { text = items.intro.text() })
-            addBlock(shardGrid(g, items.cards, live) { action, prefix ->
-                actionButton(action) { now(prefix + action.title) as? SettingsItem.Action ?: action }
-            })
-            layOut(items.remaining)
-            return
-        }
         var open: LinearLayout? = null
         for (i in items) when (i) {
             is SettingsItem.Status, is SettingsItem.Tiles, is SettingsItem.Native -> { addBlock(between(i)); open = null }
@@ -628,7 +588,6 @@ class KioskSettingsOverlay(context: Context) : FrameLayout(context) {
         is SettingsItem.Text -> {
             val edit: () -> Unit = { if (i.enabled()) sheet.text(i) { build() } }
             val r = valueRow(i.title, shownOf(i), chevron = i.enabled(), dim = !i.enabled(), address = i.kind == SettingsItem.TextKind.ADDRESS, onClick = edit)
-            if (i.kind == SettingsItem.TextKind.COLOR) colourDot(r) { shownOf(i) }
             follow(r) { shownOf(i) }
         }
         is SettingsItem.Switch -> toggleRow(i)
@@ -641,7 +600,7 @@ class KioskSettingsOverlay(context: Context) : FrameLayout(context) {
         }
         is SettingsItem.Note -> g.text(14.5f, MU).apply { text = i.text(); setLineSpacing(0f, 1.25f); setPadding(0, px(14f), 0, px(14f)) }
         is SettingsItem.Info -> infoRow(i)
-        is SettingsItem.Choice -> if (i.swatch != null) themes(i) else follow(valueRow(i.title, choiceName(i), chevron = true, dim = false) { sheet.choice(i) { build() } }) { choiceName(i) }
+        is SettingsItem.Choice -> follow(valueRow(i.title, choiceName(i), chevron = true, dim = false) { sheet.choice(i) { build() } }) { choiceName(i) }
         is SettingsItem.SignIn -> follow(valueRow(i.title, i.shown(i.isSet()), chevron = true, dim = false) { sheet.signIn(i) { build() } }) { i.shown(i.isSet()) }
         is SettingsItem.Action -> actionRow(i, prefix)
         is SettingsItem.Group, is SettingsItem.States, is SettingsItem.Status, is SettingsItem.Tiles, is SettingsItem.Blueprints -> error("laid out by layOut")
@@ -649,21 +608,6 @@ class KioskSettingsOverlay(context: Context) : FrameLayout(context) {
     }
 
     /** The row's value follows a change made elsewhere: Home Assistant (the wake word select) or the Manage page (#242). */
-    /** A color row's value with the color itself before it, following it as [follow] follows the text. */
-    private fun colourDot(r: LinearLayout, now: () -> String) {
-        val value = r.findViewWithTag<TextView>(VALUE) ?: return
-        var shown: Int? = null
-        fun bind() {
-            val c = Themes.colour(now())
-            if (c == shown && value.compoundDrawablesRelative[0] != null) return
-            shown = c
-            val dot = c?.let { GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(it); setStroke(px(1f), BD); setBounds(0, 0, px(14f), px(14f)) } }
-            value.setCompoundDrawablesRelative(dot, null, null, null)
-            value.compoundDrawablePadding = px(8f)
-        }
-        bind()
-        live += { bind() }
-    }
 
     private fun follow(r: LinearLayout, now: () -> String): LinearLayout = r.also {
         (r.findViewWithTag<TextView>(VALUE))?.let { value ->
@@ -698,25 +642,6 @@ class KioskSettingsOverlay(context: Context) : FrameLayout(context) {
     }
 
     private fun choiceName(i: SettingsItem.Choice): String = SettingsChange.shown(i)
-
-    /**
-     * A choice with swatches as the theme picker (#691): a tap on an orb picks it at once. A pick made elsewhere (the
-     * Manage page) while the page is open draws the page again, and so does a change to the colors the orbs were drawn
-     * in (a Custom color changed there keeps the same pick).
-     */
-    private fun themes(i: SettingsItem.Choice): View {
-        fun look(): List<Any?> = runCatching {
-            listOf<Any?>(i.value()) + i.options().flatMap { (id, _) -> i.swatch?.invoke(id)?.let { listOf(it.a, it.b, it.ground) }.orEmpty() }
-        }.getOrDefault(emptyList())
-        val shown = look()
-        live += {
-            // Drawn again where the person had scrolled it, as refresh does for a page whose shape changed.
-            if (look() != shown) { val y = scroll.scrollY; build(); if (y > 0) scroll.post { scroll.scrollTo(0, y) } }
-        }
-        return ThemePicker(context, i) { id ->
-            save({ done -> i.save(id, done) }) { why -> if (why != null) showProblem(why) else { problem.visibility = View.GONE; build() } }
-        }.apply { setPadding(0, px(6f), 0, px(8f)) }
-    }
 
     /**
      * "In Home Assistant" (#212): its label, then a name on the left and its value on the right.
@@ -1238,9 +1163,6 @@ class KioskSettingsOverlay(context: Context) : FrameLayout(context) {
             view.bringToFront()
         }
 
-        /** The color sheet's content while it is open ([text] for a [SettingsItem.TextKind.COLOR]). */
-        private var colour: ColourField? = null
-
         private fun busy(on: Boolean) { saveButton.isEnabled = !on; saveButton.alpha = if (on) 0.5f else 1f }
 
         /** Runs [run]; closes the sheet and calls [after] once it applied, or says why not. */
@@ -1266,21 +1188,10 @@ class KioskSettingsOverlay(context: Context) : FrameLayout(context) {
                 SettingsItem.TextKind.ADDRESS -> InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
                 SettingsItem.TextKind.NUMBER -> InputType.TYPE_CLASS_NUMBER
                 SettingsItem.TextKind.DECIMAL -> InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
-                SettingsItem.TextKind.COLOR -> InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
             }
             // Checked as the Manage page checks it (#242): one path for a typed value.
             onSave = { commit(i.restartsApp, after) { done -> SettingsChange.change(i, field.text?.toString().orEmpty(), done) } }
-            colour?.release(); colour = null
             field.setText(i.value())
-            if (i.kind == SettingsItem.TextKind.COLOR) {
-                // Swatches to tap, and the field for an exact color; no keyboard until the field is tapped.
-                open(i.title, "", null, settingsText("settings.edit.save"), typing = true) // the field for an exact color takes the keyboard
-                val c = ColourField(context, runCatching { i.suggestions() }.getOrDefault(emptyList()), field).also { colour = it }
-                body.addView(c, LayoutParams(-1, -2)); body.visibility = View.VISIBLE
-                field.hint = i.hint
-                field.setSelection(field.text.length)
-                return
-            }
             open(i.title, i.hint, field, settingsText("settings.edit.save"), typing = true)
             field.hint = i.hint
             field.setSelection(field.text.length)
@@ -1423,7 +1334,6 @@ class KioskSettingsOverlay(context: Context) : FrameLayout(context) {
             if (view.visibility != View.VISIBLE) return
             onSave = null
             clearPassword()
-            colour?.release(); colour = null
             hideKeyboard()
             view.visibility = View.GONE
         }

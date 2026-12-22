@@ -35,12 +35,9 @@ for (agp in listOf("com.android.library", "com.android.application")) {
 // A library published to Maven builds in DISABLE mode instead (DefaultImpls, no bridges either), which its users
 // compiled against: set in the root build.gradle.kts, and here too. The mode is read when the task runs, after every
 // plugin is applied, so it doesn't depend on when the publishing plugin comes in.
-// shard-sdk, published, builds in NO_COMPATIBILITY mode all the same (its gradle.properties: glassworks.jvmDefault=
-// no-compatibility), as the root build.gradle.kts explains.
 tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinJvmCompile>().configureEach {
     compilerOptions.jvmDefault.set(provider {
-        if (findProperty("glassworks.jvmDefault") == "no-compatibility") org.jetbrains.kotlin.gradle.dsl.JvmDefaultMode.NO_COMPATIBILITY
-        else if (pluginManager.hasPlugin("com.vanniktech.maven.publish")) org.jetbrains.kotlin.gradle.dsl.JvmDefaultMode.DISABLE
+        if (pluginManager.hasPlugin("com.vanniktech.maven.publish")) org.jetbrains.kotlin.gradle.dsl.JvmDefaultMode.DISABLE
         else org.jetbrains.kotlin.gradle.dsl.JvmDefaultMode.NO_COMPATIBILITY
     })
 }
@@ -90,19 +87,11 @@ if (!library) {
  */
 fun Test.readsRepoFiles(repo: File) {
     val readsDocs = project.path in setOf(":glassworks-core", ":pane-camera")
-    // ApkAbiListsTest reads the workflows, every frame's frame.json and frame-abis.sh; WakeWordsTest the host
-    // fetch script.
-    inputs.dir(File(repo, ".github/workflows")).withPropertyName("workflows")
+    // ApkAbiListsTest reads the workflows, every frame's frame.json and frame-abis.sh.
+    inputs.files(File(repo, ".github/workflows")).withPropertyName("workflows")
         .withPathSensitivity(PathSensitivity.RELATIVE)
     inputs.files(fileTree(File(repo, "frames")) { include("*/design/frame.json") }, File(repo, "tools/release/frame-abis.sh"))
         .withPropertyName("frameAbis").withPathSensitivity(PathSensitivity.RELATIVE)
-    inputs.file(File(repo, "tools/voice/fetch-models.sh")).withPropertyName("fetchModels")
-        .withPathSensitivity(PathSensitivity.NONE)
-    // CaptivePortalTest: the app's portal ports are the S1 radio helper's (#197).
-    if (project.path == ":glassworks-core") {
-        inputs.file(File(repo, "frames/aqara-s1-plus/tools/radio/s1kiosk_radio.sh")).withPropertyName("radioHelper")
-            .withPathSensitivity(PathSensitivity.NONE)
-    }
     val roots = listOf("libs", "core", "pane-api", "engines", "panes", "frames") // RepoFiles.SEARCH, by top folder
     inputs.files(roots.map { dir ->
         fileTree(File(repo, dir)) {
@@ -123,12 +112,9 @@ fun Test.readsRepoFiles(repo: File) {
             .withPropertyName("frameAppTests").withPathSensitivity(PathSensitivity.RELATIVE)
     }
     val files = listOf(
-        "CHANGELOG.md", "README.md", "THIRD-PARTY-NOTICES.md", "kiln/packages/brand/src/tokens.css",
-        "kiln/packages/setup-channel/test/aqara-s1-plus-transcript.json", "branding/glass-tile/bootanimation.zip",
-        "frames/aqara-s1-plus/tools/bracket/base_emulator.py", "build.gradle.kts",
-        "build-logic/src/main/kotlin/glassworks.android.gradle.kts", // LegacyTestAppManifestTest: the default minSdk
-        "frames/generic-android/installer/src/devices.ts", // GenericAndroidKnownTest: Kiln's models with a frame
-        "tools/i18n/message-vectors.json", // MessageTest (pane-api): the cases the web's formatter passes too
+        "CHANGELOG.md", "README.md", "THIRD-PARTY-NOTICES.md", "branding/glass-tile/bootanimation.zip",
+        "build.gradle.kts", "build-logic/src/main/kotlin/glassworks.android.gradle.kts",
+        "tools/i18n/message-vectors.json", // MessageTest (pane-api): the formatter test cases
     )
     // Only :glassworks-core and :pane-camera read Markdown/docs/changelog; keeping them off :kiosk and other
     // modules lets docs-only PRs hit the Gradle build cache for every unaffected module.

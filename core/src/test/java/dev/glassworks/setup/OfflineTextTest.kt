@@ -7,16 +7,15 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import dev.glassworks.provisioning.ImprovController
 
 class OfflineTextTest {
-    private val grace = ImprovController.BOOT_GRACE_MS
+    private val grace = 30_000L
     private val boot = OfflineText.Facts(wifiEnabled = true, savedNetwork = null, joining = false, wasOnlineBefore = true, offlineForMs = 3_000)
 
     private fun text(f: OfflineText.Facts, input: Input = Input.TOUCH) = OfflineText.decide(f, grace, input)
 
     @Test
-    fun graceIsImprovsBootGrace() = assertEquals(30_000L, grace)
+    fun graceIsThirtySeconds() = assertEquals(30_000L, grace)
 
     @Test
     fun rebootWithASavedNetworkSaysConnecting() {
@@ -110,5 +109,18 @@ class OfflineTextTest {
         assertNull(text(stuck, Input.NONE).action)
         assertNull(text(stuck.copy(wifiEnabled = false), Input.NONE).action)
         assertNull("connecting has no button", text(boot).action)
+    }
+
+    @Test
+    fun aPanelWithNoDashboardYetShowsWhereToOpenManage() {
+        val t = OfflineText.setUp("192.168.1.5", 8099)!!
+        assertEquals(OfflineText.SETUP_TITLE, t.title)
+        assertTrue(t.detail.contains("http://192.168.1.5:8099"))
+        assertTrue(t.connecting)
+    }
+
+    @Test
+    fun withoutAnAddressThereIsNothingToShow() {
+        assertNull(OfflineText.setUp(null, 8099))
     }
 }

@@ -4,6 +4,8 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <!-- ScreenPolicy.keepAwake takes a wake lock. The frames' manifests declare it; this app has to as well. -->
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
     <!-- What MainActivity asks for at start. The test grants them, as a frame's setup does. -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.CAMERA" />

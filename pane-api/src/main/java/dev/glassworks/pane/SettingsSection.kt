@@ -192,12 +192,12 @@ val UNKNOWN: String get() = T("pane.ha.unknown")
 val UNAVAILABLE: String get() = T("pane.ha.unavailable")
 
 /** Where a settings section sits. The core's own come first and last; panes go in between. */
-enum class SettingsPlace { DASHBOARD, SCREEN, SOUND, APPEARANCE, DEVICE, NETWORK, PANES, LOG, SECURITY, SHARDS, LABS, ABOUT }
+enum class SettingsPlace { DASHBOARD, SCREEN, DEVICE, NETWORK, PANES, LABS, ABOUT }
 
 /**
- * The sections in the order every settings surface uses: the core's Dashboard, Screen, Sound and Appearance, the frame's
+ * The sections in the order every settings surface uses: the core's Dashboard and Screen, the frame's
  * Device page ([dev.glassworks.frame.Frame.deviceSection]) and Network,
- * then [panes] in definition order, then Log, Security, Shards, Labs and About. Sections without items are left out.
+ * then [panes] in definition order, then Labs and About. Sections without items are left out.
  */
 fun settingsOrder(core: Map<SettingsPlace, SettingsSection>, panes: List<SettingsSection>): List<SettingsSection> {
     val sections = SettingsPlace.entries.flatMap { p -> if (p == SettingsPlace.PANES) panes else listOfNotNull(core[p]) }
@@ -235,8 +235,8 @@ private fun pruned(s: SettingsSection, ids: Set<String>): SettingsSection {
  */
 sealed interface SettingsItem {
 
-    /** What a [Text] takes. [COLOR] is `#rrggbb`: the panel offers its [Text.suggestions] as swatches, Manage a color picker. */
-    enum class TextKind { PLAIN, ADDRESS, NUMBER, DECIMAL, COLOR }
+    /** What a [Text] takes. */
+    enum class TextKind { PLAIN, ADDRESS, NUMBER, DECIMAL }
 
     /**
      * A value typed in: an address, a number, a list. The menu shows [shown] of the value under the
@@ -256,8 +256,6 @@ sealed interface SettingsItem {
          * another, and a page on another panel can't change it (#466). The panel's own surfaces change it as before.
          */
         val perPanel: Boolean = false,
-        /** Values to offer as well as typing one: a [TextKind.COLOR]'s swatches, `#rrggbb` each. */
-        val suggestions: () -> List<String> = { emptyList() },
         val save: (String, done: (String?) -> Unit) -> Unit,
     ) : SettingsItem
 
@@ -385,28 +383,12 @@ sealed interface SettingsItem {
          */
         val cards: ((String) -> String)? = null,
         /**
-         * Each option id's [Swatch], or null. With swatches, a surface draws the options as one card per
-         * [Swatch.group] (a theme), each option an orb in it, the picked one ringed and badged with a sun or moon
-         * (#691's theme picker). A tap on an orb picks it at once.
-         */
-        val swatch: ((String) -> Swatch)? = null,
-        /**
          * This panel's own setting, not copied across panels by All panels (e.g. which dashboard this panel shows):
          * ManageApi refuses writes to it and marks it `copy: false`.
          */
         val perPanel: Boolean = false,
         val save: (String, done: (String?) -> Unit) -> Unit,
     ) : SettingsItem
-
-    /**
-     * How a [Choice] option looks as an orb (#691): the card it sits in ([group], with a [note] under the name, "Default"),
-     * whether it is the [dark] one, and its two lights and ground ([dev.glassworks.theme.Themes.Palette], 0xAARRGGBB).
-     */
-    class Swatch(
-        val group: String, val note: String, val dark: Boolean, val a: Int, val b: Int, val ground: Int,
-        /** Light or dark is decided elsewhere (Home Assistant's theme): picked, it shows a half sun, half moon. */
-        val auto: Boolean = false,
-    )
 
     /**
      * A button on a row (#269): its [title], a [detail] line read again while the page is open, and the

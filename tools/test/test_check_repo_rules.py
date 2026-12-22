@@ -14,11 +14,11 @@ class CheckRepoRulesTest(unittest.TestCase):
     def test_repo_passes_all_rules(self):
         self.assertEqual(MOD.run_all(ROOT), [])
 
-    def test_catches_unlisted_binary_and_allows_allowlisted(self):
+    def test_catches_tracked_binaries(self):
         hits = MOD.check_no_vendor_binaries([
-            'frames/lululemon-mirror/overlay/GlassworksFramework.apk',
             'frames/aqara-s1-plus/stock-boot.img',
             'vendor/foo.gbl',
+            'app/README.md',
         ])
         self.assertEqual(len(hits), 2)
         self.assertTrue(any('stock-boot.img' in h for h in hits))
@@ -27,7 +27,7 @@ class CheckRepoRulesTest(unittest.TestCase):
     def test_catches_mksh_bashisms_and_ignores_comments(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
-            p = root / 'frame-agent/bad.sh'
+            p = root / 'frames/x/tools/root/bad.sh'
             p.parent.mkdir(parents=True)
             p.write_text(
                 '#!/system/bin/sh\n'
@@ -37,7 +37,7 @@ class CheckRepoRulesTest(unittest.TestCase):
                 '  x=${x#[[:space:]]}\n'
                 'fi\n'
             )
-            hits = MOD.check_mksh_scripts(root, ['frame-agent/bad.sh'])
+            hits = MOD.check_mksh_scripts(root, ['frames/x/tools/root/bad.sh'])
             self.assertEqual(len(hits), 3)
             self.assertTrue(any('POSIX bracket class' in h for h in hits))
 

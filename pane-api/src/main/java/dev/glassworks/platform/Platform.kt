@@ -100,12 +100,6 @@ open class PlatformApi(
      */
     val hasForegroundServiceStart: Boolean get() = apiLevel >= 26
 
-    /**
-     * Android enforces per-app "Install unknown apps" (`PackageManager.canRequestPackageInstalls`,
-     * Android 8). Below it there is no per-app check, only the device-wide unknown-sources setting.
-     */
-    val hasPerAppUnknownSources: Boolean get() = apiLevel >= 26
-
     /** `layoutInDisplayCutoutMode` exists (Android 9). */
     val hasDisplayCutoutMode: Boolean get() = apiLevel >= 28
 
@@ -292,29 +286,6 @@ open class PlatformApi(
     val resolvesLocalNames: Boolean get() = apiLevel >= 31
 
     /**
-     * An app may update itself without a tap (Android 12): a PackageInstaller session can ask for
-     * `USER_ACTION_NOT_REQUIRED`. Android still asks when the app lacks
-     * `UPDATE_PACKAGES_WITHOUT_USER_ACTION` or "Install unknown apps", or when the new APK targets
-     * too old an API for the device. Below it the session cannot ask, and Android always asks.
-     */
-    val canInstallWithoutUserAction: Boolean get() = apiLevel >= 31
-
-    /**
-     * The lowest targetSdk the new APK needs for [canInstallWithoutUserAction] to install it with no tap, or null
-     * below Android 12. From `SessionParams.setRequireUserAction`'s docs (read 2026-11-16): 29 on Android 12, 30 on
-     * 13, 31 on 14, 33 on 15, 34 on 16, 35 on 17. AOSP's code agrees up to 15 (`SILENT_INSTALL_ALLOWED`); its public
-     * main branch still says 33 after that, so this follows the stricter docs. Past 17 the docs say only that it goes
-     * up: one level a year, as from 15 to 17, is a guess.
-     */
-    val silentInstallMinTarget: Int? get() = when {
-        apiLevel < 31 -> null
-        apiLevel < 33 -> 29
-        apiLevel == 33 -> 30
-        apiLevel == 34 -> 31
-        else -> apiLevel - 2
-    }
-
-    /**
      * The battery broadcast's `EXTRA_PLUGGED` can say `BatteryManager.BATTERY_PLUGGED_DOCK` (Android 13): the device
      * charges from a dock. Below it no value means a dock, and only `ACTION_DOCK_EVENT` can say so.
      */
@@ -325,24 +296,6 @@ open class PlatformApi(
 
     /** `Settings.Global.BOOT_COUNT` exists (Android 7): one boot told from the next. Below it, [bootCount] is null. */
     val hasBootCount: Boolean get() = apiLevel >= 24
-
-    /**
-     * How an ordinary app opens a Wi-Fi hotspot for setup (#197). From Android 8, the public
-     * `WifiManager.startLocalOnlyHotspot`. Below it there is none, and the hidden `setWifiApEnabled`
-     * (reflection, no hidden-API blocks before Android 9) is the way.
-     */
-    val hotspotKind: HotspotKind get() = if (apiLevel >= 26) HotspotKind.LOCAL_ONLY else HotspotKind.HIDDEN_AP
-
-    /**
-     * The runtime permission a setup hotspot needs, or null for none. From Android 13 (for apps targeting
-     * it), `NEARBY_WIFI_DEVICES`. Android 8 to 12 ask for fine location instead. The hidden API below
-     * Android 8 needs only install-time permissions.
-     */
-    val hotspotPermission: String? get() = when {
-        apiLevel >= 33 -> Manifest.permission.NEARBY_WIFI_DEVICES
-        apiLevel >= 26 -> Manifest.permission.ACCESS_FINE_LOCATION
-        else -> null
-    }
 
     /**
      * The runtime permission an app needs to post notifications, or null for none (#1930). From Android 13 (for apps
@@ -357,9 +310,6 @@ open class PlatformApi(
      */
     fun notificationsAllowed(context: Context): Boolean = apiLevel < 24 ||
         runCatching { context.getSystemService(NotificationManager::class.java)?.areNotificationsEnabled() != false }.getOrDefault(true)
-
-    /** A local-only hotspot refuses to start while location is off (Android 8 to 12). From 13 the nearby permission replaces it. */
-    val hotspotNeedsLocationOn: Boolean get() = apiLevel in 26..32
 
     /**
      * An app may turn the Wi-Fi radio on (`WifiManager.setWifiEnabled`). From Android 10, for apps targeting it,
@@ -454,19 +404,6 @@ open class PlatformApi(
     fun processExit(context: Context, pid: Int): ProcessExit? {
         if (!hasApplicationExitInfo) return null
         return runCatching { Api30.processExit(context, pid) }.getOrNull()
-    }
-
-    /** Android keeps a native crash's tombstone with its exit record (`ApplicationExitInfo.getTraceInputStream`): Android 12. */
-    val hasNativeCrashTombstones: Boolean get() = apiLevel >= 31
-
-    /**
-     * The tombstone of process [pid]'s native crash, at most [maxBytes] of it: null when the platform keeps none
-     * ([hasNativeCrashTombstones]), the process didn't end in a native crash, or it can't be read. Never throws. A
-     * shard crash is traced to the shard whose library it names (#940).
-     */
-    fun nativeCrashTrace(context: Context, pid: Int, maxBytes: Int): ByteArray? {
-        if (!hasNativeCrashTombstones) return null
-        return runCatching { Api30.nativeCrashTrace(context, pid, maxBytes) }.getOrNull()
     }
 
     /** How many times this device has booted ([hasBootCount]); null below Android 7, or where the device doesn't say. */
@@ -601,22 +538,6 @@ open class PlatformApi(
                 ?.getHistoricalProcessExitReasons(context.packageName, pid, 1)?.firstOrNull { it.pid == pid }
                 ?.let { ProcessExit(it.reason, it.description, it.timestamp) }
 
-        // getTraceInputStream is Android 11's; a native crash's trace (the tombstone) is there from Android 12.
-        fun nativeCrashTrace(context: Context, pid: Int, maxBytes: Int): ByteArray? {
-            val exit = context.getSystemService(ActivityManager::class.java)
-                ?.getHistoricalProcessExitReasons(context.packageName, pid, 1)?.firstOrNull { it.pid == pid }
-                ?.takeIf { it.reason == android.app.ApplicationExitInfo.REASON_CRASH_NATIVE } ?: return null
-            return exit.traceInputStream?.use { input ->
-                val out = java.io.ByteArrayOutputStream()
-                val buf = ByteArray(16 * 1024)
-                while (out.size() < maxBytes) {
-                    val n = input.read(buf, 0, minOf(buf.size, maxBytes - out.size()))
-                    if (n < 0) break
-                    out.write(buf, 0, n)
-                }
-                out.toByteArray()
-            }
-        }
     }
 
     private object Api33 {
@@ -630,15 +551,6 @@ open class PlatformApi(
             .setPendingIntentCreatorBackgroundActivityStartMode(ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED)
             .toBundle()
     }
-}
-
-/** The ways an ordinary app opens a Wi-Fi hotspot ([PlatformApi.hotspotKind]). */
-enum class HotspotKind {
-    /** `WifiManager.startLocalOnlyHotspot`: Android names the network and picks its key. */
-    LOCAL_ONLY,
-
-    /** The hidden `WifiManager.setWifiApEnabled`: the app names the network, and must put back what it changed. */
-    HIDDEN_AP,
 }
 
 /** The queries for the Android this app runs on. */
@@ -655,13 +567,6 @@ object Platform : PlatformApi(Build.VERSION.SDK_INT) {
      * gives `armeabi-v7a, armeabi`; an arm64 device gives `arm64-v8a` first.
      */
     val supportedAbis: List<String> = Build.SUPPORTED_ABIS.toList()
-
-    /**
-     * The ABI this app's process runs as: native code it loads, a shard's among them (#940), must be built for it. Not
-     * always [supportedAbis]'s first: a 64-bit device runs an APK with only 32-bit libraries as a 32-bit process.
-     */
-    val processAbi: String
-        get() = (if (Process.is64Bit()) Build.SUPPORTED_64_BIT_ABIS else Build.SUPPORTED_32_BIT_ABIS).firstOrNull() ?: supportedAbis.first()
 
     /** The device's model as its maker names it (`Build.MODEL`): "Pixel Tablet". The S1 says "QUAD-CORE R818 EVB2". */
     val model: String get() = Build.MODEL.orEmpty()

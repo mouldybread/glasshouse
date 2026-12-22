@@ -43,7 +43,7 @@ python3 "$p/sweep.py" --routes /tmp/routes.json
 
 Review core’s retained attributes, languages and strings, branch changes, `ha-reads.json`, the site manifest and sweep cases. Account for new fields in the native options and keep the site’s native declaration in sync. Add missing fixture coverage for changed branches.
 
-Check each [copied upstream quirk](research/vitro-upstream-bugs.md) against the candidate tag. A fix merged on HA's development branch may still be absent from that release. For each fix the candidate includes, write a failing regression test for the corrected behavior, remove Vitro's copy of the quirk and add the affected parity case to the recapture list in step 3. Update the table with the release and case ID.
+Check each copied upstream quirk (`docs/research/vitro-upstream-bugs.md` on master) against the candidate tag. A fix merged on HA's development branch may still be absent from that release. For each fix the candidate includes, write a failing regression test for the corrected behavior, remove Vitro's copy of the quirk and add the affected parity case to the recapture list in step 3. Update the table with the release and case ID.
 
 ## 3. Capture the affected cases
 

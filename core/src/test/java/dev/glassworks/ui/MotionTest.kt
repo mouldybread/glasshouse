@@ -9,9 +9,6 @@ import android.app.Application
 import android.os.Looper
 import android.provider.Settings
 import android.view.View
-import android.widget.FrameLayout
-import dev.glassworks.provisioning.ImprovOverlay
-import dev.glassworks.setup.SetupOverlay
 import org.junit.After
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -27,7 +24,7 @@ import org.robolectric.annotation.Config
  * With animations off, the core's looping views hold still. Android 6 and 7 run an INFINITE ValueAnimator a whole
  * cycle per frame at animator scale 0, forever, so the main thread never went idle and the conformance test couldn't
  * launch MainActivity on CI's API 23 emulator (core-emulators.yml). Each looping view is checked here: the rising light,
- * the "Waiting for Home Assistant" pulse and the busy Improv tile.
+ * the "Waiting for Home Assistant" pulse.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], application = Application::class)
@@ -46,16 +43,6 @@ class MotionTest {
 
     private fun risingStack(): StackView = shown { StackView(it) }.also { it.rising = true }
 
-    /**
-     * The pulse, added to a box that is already on screen: it attaches at once and looks at the scale then. Robolectric
-     * plays an INFINITE animator only twice, so running the looper after would play it to its end.
-     */
-    private fun livePulse(): SetupOverlay.Pulse {
-        val box = shown { FrameLayout(it) }
-        return SetupOverlay.Pulse(box.context).also { box.addView(it) }
-    }
-
-    private fun busyTile(): ImprovOverlay.MarkGlyph = shown { ImprovOverlay.MarkGlyph(it) }.also { it.busy = true }
 
     @Test fun animatorsFollowTheSystemsScale() {
         scale(0f)
@@ -79,29 +66,4 @@ class MotionTest {
         assertFalse(stack.looping)
     }
 
-    @Test fun theWaitingPulseHoldsStillWithAnimationsOff() {
-        scale(0f)
-        assertFalse("no loop at animator scale 0", livePulse().looping)
-    }
-
-    @Test fun theWaitingPulseBreathesWithAnimationsOn() {
-        scale(1f)
-        val pulse = livePulse()
-        assertTrue(pulse.looping)
-        (pulse.parent as FrameLayout).removeView(pulse)
-        assertFalse("stops when it leaves the screen", pulse.looping)
-    }
-
-    @Test fun theBusyImprovTileHoldsStillWithAnimationsOff() {
-        scale(0f)
-        assertFalse("no loop at animator scale 0", busyTile().looping)
-    }
-
-    @Test fun theBusyImprovTileGlowsWithAnimationsOn() {
-        scale(1f)
-        val tile = busyTile()
-        assertTrue(tile.looping)
-        tile.busy = false
-        assertFalse(tile.looping)
-    }
 }

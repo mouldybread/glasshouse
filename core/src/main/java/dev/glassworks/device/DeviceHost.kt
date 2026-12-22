@@ -1,7 +1,6 @@
 package dev.glassworks.device
 
 import dev.glassworks.pane.PaneContext
-import dev.glassworks.assist.ExoAudioPlayer
 import dev.glassworks.assist.TtsPlayer
 import java.util.concurrent.ScheduledExecutorService
 
@@ -20,15 +19,6 @@ interface DeviceHost {
     /** The ids of the panes the frame can't run ([dev.glassworks.pane.CantRun]): the device drops them after the app builds them. */
     val cantRun: Set<String>
 
-    /** The speaker's player for the assistant's replies and Home Assistant's announcements. */
-    val voicePlayer: ExoAudioPlayer
-
-    /** The speaker's player for music and other media. */
-    val mediaPlayer: ExoAudioPlayer
-
-    /** An announcement plays on [voicePlayer] now. */
-    val announcing: Boolean
-
     /** The chime player, made on first use (from the ESPHome, voice or main thread). */
     fun chimes(): TtsPlayer
 
@@ -44,12 +34,4 @@ interface DeviceHost {
     /** Runs [block] when the device stops, after its panes have stopped. */
     fun onStop(block: () -> Unit)
 
-    /** Cancels the current voice run ([PanelDevice.cancelVoice]); esphome-main. Null while no pane can. The device clears it at stop. */
-    var cancelVoice: (() -> Unit)?
-
-    /**
-     * Hears each change of whether [voicePlayer] plays. The app sets it when it builds its panes: the voice
-     * overlay's speaking pulse follows it, so without it the overlay loses the pulse. The device clears it at stop.
-     */
-    var onVoicePlaying: ((Boolean) -> Unit)?
 }
