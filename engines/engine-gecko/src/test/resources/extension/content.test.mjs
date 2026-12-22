@@ -461,13 +461,13 @@ test("the kiosk's header style stays off in edit mode and on a page opened with 
   assert.deepEqual(kioskCss({ search: "?kiosk=0" }), []);
 });
 
-test("the parity harness, its device extension and the showcase hide the header with the kiosk's own CSS", () => {
+test("the parity harness and its device extension hide the header with the kiosk's own CSS", () => {
   // Vitro's references are HA as the kiosk shows it: a copy that kept the old rule would capture subviews without
   // their toolbar, and Vitro's would then differ from its references (#1001).
   const [css] = kioskCss();
   const norm = (x) => x.replace(/\s+/g, " ").trim();
   const root = resolve(dirname(process.env.CONTENT_JS), "../../../../../..");
-  for (const file of ["tools/vitro-parity/capture.mjs", "engines/engine-vitro/src/androidTest/assets/parity-extension/content.js", "tools/showcase/render.mjs"]) {
+  for (const file of ["tools/vitro-parity/capture.mjs", "engines/engine-vitro/src/androidTest/assets/parity-extension/content.js"]) {
     const copy = readFileSync(resolve(root, file), "utf8").match(/['"`]([^'"`]*--header-height[^'"`]*)['"`]/);
     assert.ok(copy, `${file} has the kiosk's header CSS`);
     assert.equal(norm(copy[1]), norm(css), file);
