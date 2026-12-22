@@ -21,7 +21,10 @@ object PageShell {
      * The product's name, on the panel's own pages (the QR pages, Manage). Home Assistant gets the
      * device's own names instead ([dev.glassworks.frame.DeviceName], #260).
      */
-    const val PRODUCT_NAME = "Glassworks Panel"
+    const val PRODUCT_NAME = "Glasshouse"
+
+    /** The tab icon: the house on night, inline so it needs no route and fits the pages' `img-src data:`. */
+    const val FAVICON = "<link rel=\"icon\" type=\"image/svg+xml\" href=\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 120 120'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-color='%2338bdf8'/%3E%3Cstop offset='1' stop-color='%23a78bfa'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='120' height='120' rx='28' fill='%230a0b0f'/%3E%3Cpath d='M26 98V54L60 24l34 30v44z' fill='none' stroke='url(%23g)' stroke-width='9' stroke-linejoin='round'/%3E%3C/svg%3E\">"
 
     /** The stack tells the state, as on the panel: outlined to start, lit when done, rose and dashed for a problem. */
     enum class Look { START, DONE, PROBLEM }
@@ -57,22 +60,20 @@ object PageShell {
 body{min-height:100vh;color:var(--fg);font:16px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
 background:radial-gradient(900px 600px at -10% -20%,var(--g1),transparent 60%),radial-gradient(800px 600px at 110% 120%,var(--g2),transparent 60%),var(--bg);background-attachment:fixed}
 a{color:inherit}
-svg.mk rect{stroke:var(--pl);stroke-width:2.4}.p0{stroke-opacity:.7}.p1{stroke-opacity:.45}.p2{stroke-opacity:.2}
-.bad{stroke:var(--rose)!important;stroke-dasharray:5 4}svg.mk rect.lit{stroke:none}
-.hd{display:flex;align-items:center;gap:10px;font-size:13px;font-weight:600}.hd .m{width:20px;height:20px}.hd .m rect{stroke-width:1.4}
+svg.mk path{fill:none;stroke:var(--pl);stroke-width:2.4}.p0{stroke-opacity:.7}.p1{stroke-opacity:.45}.p2{stroke-opacity:.2}
+.bad{stroke:var(--rose)!important;stroke-dasharray:5 4}svg.mk path.lit{stroke:url(#lit)}
+.hd{display:flex;align-items:center;gap:10px;font-size:13px;font-weight:600}.hd .m{width:20px;height:20px}.hd .m path{stroke-width:1.4}
 .hd .sp{flex:1}.hd a.to{font-weight:500;color:var(--muted);text-decoration:none}.hd a.to:hover{color:var(--fg)}"""
 
-    /** The stack as inline SVG: plates are isometric rounded squares (branding/boot/stack.py), top plate last. */
+    /** The house as inline SVG: an outline, sky to violet when done, rose and dashed for a problem. */
     fun mark(look: Look, cls: String): String {
-        fun plate(i: Int, attrs: String) =
-            """<rect width="60" height="60" rx="9" transform="matrix(.866 .5 -.866 .5 60 ${11 + i * 19})" vector-effect="non-scaling-stroke" $attrs/>"""
-        val top = when (look) {
-            Look.START -> plate(0, """fill="none" class="p0"""")
-            Look.DONE -> plate(0, """fill="url(#lit)" class="lit"""")
-            Look.PROBLEM -> plate(0, """fill="none" class="bad"""")
+        val attrs = when (look) {
+            Look.START -> """fill="none" class="p0""""
+            Look.DONE -> """fill="none" class="lit""""
+            Look.PROBLEM -> """fill="none" class="bad""""
         }
-        return """<svg class="mk $cls" viewBox="2 6 116 108" aria-hidden="true"><defs><linearGradient id="lit" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#38bdf8"/><stop offset=".55" stop-color="#818cf8"/><stop offset="1" stop-color="#a78bfa"/></linearGradient></defs>""" +
-            plate(2, """fill="none" class="p2"""") + plate(1, """fill="none" class="p1"""") + top + "</svg>"
+        return """<svg class="mk $cls" viewBox="12 8 96 104" aria-hidden="true"><defs><linearGradient id="lit" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#38bdf8"/><stop offset=".55" stop-color="#818cf8"/><stop offset="1" stop-color="#a78bfa"/></linearGradient></defs>""" +
+            """<path d="M22 103V51L60 17L98 51V103Z" stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke" $attrs/></svg>"""
     }
 
     /** The small header every page starts with: the stack and the panel's name, and on the right [right] (HTML). */
@@ -94,7 +95,7 @@ svg.mk rect{stroke:var(--pl);stroke-width:2.4}.p0{stroke-opacity:.7}.p1{stroke-o
     /** A whole page: [css] after the tokens, [body] as given. */
     fun document(title: String, css: String, body: String, bodyClass: String = "", head: String = ""): String =
         """<!doctype html><html lang="${Language.current}"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="dark light">$head
+<meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="dark light">$FAVICON$head
 <title>${esc(title)}</title><style>$TOKENS
 $css</style></head><body${if (bodyClass.isNotEmpty()) " class=\"$bodyClass\"" else ""}>$body</body></html>"""
 

@@ -415,6 +415,10 @@ open class MainActivity : Activity() {
 
     /** Hides the connecting screen, and says why in the log (one line per reason, for panel runs). */
     private fun hideConnecting(reason: String) {
+        if (prefs.url.isEmpty() && glassworks.screen.testDashboard == null) {
+            Log.i(TAG, "Connecting screen kept: no dashboard yet ($reason)")
+            return
+        }
         glassworks.afterFirstFrame.reached("connecting screen hidden: $reason")
         hideLoadingBar(reason)
         dropHold(fade = true)
@@ -442,7 +446,7 @@ open class MainActivity : Activity() {
 
     /** A panel with no dashboard yet: say where on the network to open Manage. */
     private fun showSetUp() {
-        val t = OfflineText.setUp(dev.glassworks.platform.PanelAddress.now(this), dev.glassworks.auth.OAuth.MANAGE_PORT) ?: return
+        val t = OfflineText.setUp(dev.glassworks.platform.PanelAddress.now(this), dev.glassworks.auth.OAuth.MANAGE_PORT, dev.glassworks.manage.AccessCode.forApp(this).current()) ?: return
         showLoadingScreen(LoadingOverlay.State.Connecting(t.title, t.detail, host = false))
     }
 

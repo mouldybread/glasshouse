@@ -89,7 +89,7 @@ class PaneCopyKeysTest {
         // The Manage page renders the German page; the person posts after the panel went English.
         val pages = ManagePages()
         val viewer = ManagePages.Viewer("Alex", "")
-        val status = PanelStatus("Glassworks Panel", "Android", "1.2", 0L, null, emptyList(), emptyList(), emptyList(), emptyList())
+        val status = PanelStatus("Glasshouse", "Android", "1.2", 0L, null, emptyList(), emptyList(), emptyList(), emptyList())
         val html = pages.section(status, viewer, "/lamp", "Lampe", null, lamp("Verhalten", "Aufwachen"))
         val posted = Regex("""name="key" value="([^"]+)"""").findAll(html).map { it.groupValues[1] }.toList()
         assertTrue(html, "behaviour/wake" in posted)

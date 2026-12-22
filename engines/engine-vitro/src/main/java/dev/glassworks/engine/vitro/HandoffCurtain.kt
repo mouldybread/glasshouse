@@ -240,7 +240,7 @@ internal class HandoffVeil(context: Context, dark: Boolean, flowing: Boolean) : 
 
     init {
         // Night or Daylight (glassworks.dev/brand), most of the way over the native view so it reads through as glass.
-        setBackgroundColor(if (dark) 0xD90A0B0F.toInt() else 0xD9ECEEF2.toInt())
+        setBackgroundColor(if (dark) 0xFF0A0B0F.toInt() else 0xFFECEEF2.toInt())
         val dp = resources.displayMetrics.density
         val column = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
@@ -287,32 +287,38 @@ internal class GlassMarkView(context: Context, private val dark: Boolean, privat
     /** A still point of the flow, 0 to 1, in place of the clock's (mockups). */
     internal var phase: Float? = null
 
+    private val house = Path().apply {
+        moveTo(22f, 103f); lineTo(22f, 51f); lineTo(60f, 17f); lineTo(98f, 51f); lineTo(98f, 103f); close()
+    }
+    private val line = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeJoin = Paint.Join.ROUND
+        strokeCap = Paint.Cap.ROUND
+    }
+
     override fun onDraw(canvas: Canvas) {
         val scale = minOf(width, height) / 120f
         canvas.save()
         canvas.translate((width - 120f * scale) / 2f, (height - 120f * scale) / 2f)
         canvas.scale(scale, scale)
-        val ink = if (dark) 0xF4F4F5 else 0x0C0E13
-        // Bottom pane first, top pane last: the order of the SVG's paths.
-        val now = phase ?: if (flowing) ((SystemClock.uptimeMillis() - startedAt) % FLOW_MS) / FLOW_MS.toFloat() else 1f
-        panes.forEachIndexed { i, path ->
-            val light = if (flowing) glow(now, i) else if (i == 2) 1f else 0f
-            val outline = OUTLINE[i]
-            if (light < 1f && outline > 0f) {
-                stroke.color = Color.argb((255 * outline * (1f - light)).toInt(), ink shr 16 and 0xFF, ink shr 8 and 0xFF, ink and 0xFF)
-                canvas.drawPath(path, stroke)
-            }
-            if (light > 0f) {
-                lit.alpha = (255 * light).toInt()
-                canvas.drawPath(path, lit)
-            }
-        }
+        val t: Float? = phase ?: if (flowing) ((SystemClock.uptimeMillis() - startedAt) % RAINBOW_MS) / RAINBOW_MS.toFloat() else null
+        val from = if (t != null) Color.HSVToColor(floatArrayOf(t * 360f, 0.45f, 1f)) else SKY
+        val to = if (t != null) Color.HSVToColor(floatArrayOf((t * 360f + 70f) % 360f, 0.45f, 1f)) else VIOLET
+        line.shader = LinearGradient(22f, 17f, 98f, 103f, from, to, Shader.TileMode.CLAMP)
+        line.color = Color.WHITE
+        line.strokeWidth = 11f
+        line.alpha = 51
+        canvas.drawPath(house, line)
+        line.strokeWidth = 5f
+        line.alpha = 235
+        canvas.drawPath(house, line)
         canvas.restore()
         if (flowing && this.phase == null) postInvalidateOnAnimation()
     }
-
     companion object {
         const val FLOW_MS = 2400L
+        /** One slow turn of the loading rainbow. */
+        const val RAINBOW_MS = 8000L
         private val SKY = 0xFF38BDF8.toInt()
         private val VIOLET = 0xFFA78BFA.toInt()
 

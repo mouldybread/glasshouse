@@ -112,11 +112,16 @@ class OfflineTextTest {
     }
 
     @Test
-    fun aPanelWithNoDashboardYetShowsWhereToOpenManage() {
-        val t = OfflineText.setUp("192.168.1.5", 8099)!!
-        assertEquals(OfflineText.SETUP_TITLE, t.title)
-        assertTrue(t.detail.contains("http://192.168.1.5:8099"))
+    fun aPanelWithNoDashboardYetShowsTheAddressAndTheCode() {
+        val t = OfflineText.setUp("192.168.1.5", 8099, "123456")!!
+        assertEquals("http://192.168.1.5:8099 / 123 456", t.title)
+        assertEquals("", t.detail)
         assertTrue(t.connecting)
+    }
+
+    @Test
+    fun withoutACodeOnlyTheAddressShows() {
+        assertEquals("http://192.168.1.5:8099", OfflineText.setUp("192.168.1.5", 8099)!!.title)
     }
 
     @Test

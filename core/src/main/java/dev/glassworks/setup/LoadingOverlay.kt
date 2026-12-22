@@ -70,7 +70,7 @@ class LoadingOverlay(
 
     private val g = Glass(context)
     /** The boot's last frame, by resource id; null when it can't load (the live screen shows at once). Public for tests. */
-    var loadRest: (Int) -> android.graphics.drawable.Drawable? = { id -> runCatching { context.getDrawable(id) }.getOrNull() }
+    var loadRest: (Int) -> android.graphics.drawable.Drawable? = { _ -> null }
 
     private val rest = ImageView(context).apply { scaleType = ImageView.ScaleType.FIT_XY; visibility = View.GONE }
     private val stack = StackView(context).apply { viewBox = true }
@@ -362,7 +362,7 @@ class LoadingOverlay(
     companion object {
         val CONNECTING: String get() = T("onboarding.loading.connecting")
         val UNREACHABLE: String get() = T("onboarding.loading.unreachable")
-        const val WORDMARK = "Glassworks"
+        const val WORDMARK = "Glasshouse"
 
         /** A new state shows once it has held this long (the boot's Wi-Fi state flickers). */
         const val SETTLE_MS = 600L

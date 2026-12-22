@@ -46,8 +46,11 @@ object OfflineText {
     val SETUP_TITLE: String get() = T("onboarding.setup.title")
 
     /** A panel with no dashboard yet: where on the network to open Manage. Nothing to show without an address. */
-    fun setUp(ip: String?, port: Int): Text? =
-        ip?.let { Text(SETUP_TITLE, T("onboarding.setup.detail", "ip" to it, "port" to port.toString()), connecting = true) }
+    fun setUp(ip: String?, port: Int, code: String? = null): Text? =
+        ip?.let {
+            val spaced = code?.takeIf { c -> c.isNotEmpty() }?.chunked(3)?.joinToString(" ")
+            Text("http://$it:$port" + (spaced?.let { s -> " / $s" } ?: ""), "", connecting = true)
+        }
 
     /**
      * Wi-Fi is joining a network right now, from WifiManager's SupplicantState and ConnectivityManager's

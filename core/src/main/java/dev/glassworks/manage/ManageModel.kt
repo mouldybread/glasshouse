@@ -39,7 +39,7 @@ fun paneRow(id: String, section: SettingsSection?, links: List<Pair<String, Stri
 
 /** Everything the Manage page shows about the panel now. Read on each page load, off the main thread. */
 data class PanelStatus(
-    /** "Glassworks Panel". */
+    /** "Glasshouse". */
     val name: String,
     /** The frame's name in words ("S1 Plus"). */
     val frame: String,
@@ -70,7 +70,7 @@ interface PanelActions {
 
 /** What the Manage server asks the app. */
 interface ManageHost {
-    /** The panel's name ("Glassworks Panel"), for pages that need nothing else. Cheap. */
+    /** The panel's name ("Glasshouse"), for pages that need nothing else. Cheap. */
     val name: String
 
     /**

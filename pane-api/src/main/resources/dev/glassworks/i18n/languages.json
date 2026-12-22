@@ -1,5 +1,5 @@
 {
- "_comment": "The languages Glassworks speaks (docs/i18n.md): English. `plural` is CLDR's cardinal rules (plurals.xml), each category's condition in CLDR's syntax; `other` is what none match. `counts` is every category a whole count from 0 to 999 falls in, and `other`. `number` is how `#` and `{n, number}` print, as the browsers' Intl.NumberFormat does (CLDR 47): the group and decimal separators, the minus sign, and `min_group`, the fewest digits before the first separator. Read by pane-api (Languages) and tools/i18n/check.py.",
+ "_comment": "The languages Glasshouse speaks (docs/i18n.md): English. `plural` is CLDR's cardinal rules (plurals.xml), each category's condition in CLDR's syntax; `other` is what none match. `counts` is every category a whole count from 0 to 999 falls in, and `other`. `number` is how `#` and `{n, number}` print, as the browsers' Intl.NumberFormat does (CLDR 47): the group and decimal separators, the minus sign, and `min_group`, the fewest digits before the first separator. Read by pane-api (Languages) and tools/i18n/check.py.",
  "en": {
   "name": "English",
   "plural": {
