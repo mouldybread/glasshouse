@@ -90,7 +90,7 @@ adb install -r glassworks-generic-android-arm64-v8a-<version>.apk
 ```
 
 `-r` installs over an existing copy and keeps its settings. Then open Glassworks and follow [Getting started](../../docs/getting-started.md#2-connect-it-to-home-assistant). To check a download, compare its SHA-256 with the one in the release's `.sha256` file.
-To test an unreleased branch, grab the APK from the `glassworks-generic-test-<commit>` artifact produced by [generic-test-build.yml](../../.github/workflows/generic-test-build.yml) and run `adb install -r <apk>`.
+To test an unreleased branch, grab the APK from the `glassworks-generic-test-<commit>` artifact produced by generic-test-build.yml and run `adb install -r <apk>`.
 
 ### Install with Obtainium (Android 10+, no computer)
 
@@ -154,4 +154,4 @@ App-specific unit tests live in `GenericAppTest` (`:generic-android`). Across th
 
 - [`design/frame.json`](design/frame.json): Catalog data and 3D model definition
 - [`android/`](android): Gradle app module (`:generic-android`)
-- [`budgets.json`](budgets.json): Per-ABI and per-pane APK size budgets ([docs/size.md](../../docs/size.md#budgets))
+- [`budgets.json`](budgets.json): Per-ABI and per-pane APK size budgets (docs/size.md)

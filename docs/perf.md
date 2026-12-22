@@ -1071,7 +1071,7 @@ an IDR. The answer offers H.264 only.
 **How the panel reaches it: over the LAN when it can (protocol 7, the maintainer's option B, 2026-11-13).**
 Real setups carry WebRTC video over the LAN, UDP between the browser and go2rtc. Through `adb reverse`
 the S1's heavy view stalled: four relayed streams share one USB link with the frontend's websocket
-on a busy panel (#202's smokes 4 and 5; [the research note](../frames/aqara-s1-plus/research/webrtc-camera.md)).
+on a busy panel (#202's smokes 4 and 5; the research note).
 So before the graded part, run.sh asks the panel whether it can reach the computer
 (`tools/perf/lanprobe.py`, run under the fake's Python, before the fake starts):
 
@@ -1300,7 +1300,7 @@ about 0.45 and 0.35 Mbit/s of `testsrc` (camera.py): lighter than a typical real
 never heavier.
 
 **Where the video waits** (diagnostics, #202's sixth round). On the S1's heavy view the panel
-stopped receiving video for tens of seconds ([the research note](../frames/aqara-s1-plus/research/webrtc-camera.md)).
+stopped receiving video for tens of seconds (the research note).
 To find where it waits:
 - `fakeha.jsonl`: each relay connection's `seconds` (each second: seconds since it opened, kB down
   and up, datagrams down and up so far, and kB queued on this computer toward the panel), and
@@ -1356,7 +1356,7 @@ vendors libwebrtc).
   played 100%. The S1 has 4 hardware H.264 instances; on heavy, HA's HLS players (started with
   WebRTC, as HA's frontend does with go2rtc) took them first while the fake's HLS started instantly,
   and the rest fell to Android's software decoder (#202, smoke 7;
-  [frames/aqara-s1-plus/research/webrtc-camera.md](../frames/aqara-s1-plus/research/webrtc-camera.md)).
+  frames/aqara-s1-plus/research/webrtc-camera.md).
   The log doesn't say which player got which decoder.
 
 **The HLS fallback** (detail, never in the grade). After each run's graded views, the runner opens
@@ -1947,7 +1947,7 @@ run, and the grade is provisional.
   temperatures.
 - **Background load matters.** The radio, voice wake word and Sendspin run during every part, as
   they do in daily use. That is the one way the panel's own setup can reach the grade: a pane that
-  uses the CPU all the time (on the S1, the wake word: [idle-cpu.md](../frames/aqara-s1-plus/research/idle-cpu.md), #105)
+  uses the CPU all the time (on the S1, the wake word: idle-cpu.md, #105)
   slows the reference dashboards too. The device's idle busy share is in the report.
 - **Screen brightness** doesn't change the work the app does. Over a long run it can add heat.
 - The reference dashboards use HA's default card types. Custom cards, cameras and maps are heavier
@@ -2084,7 +2084,7 @@ Assistant:
   [#105](https://github.com/GlassworksHQ/glassworks/issues/105)'s 37%. So the runner also
   mutes the microphone (`mic_muted`) for "off" states, which the kiosk applies live, and stops after
   two tries at `voice_enabled`. When voice stayed on, Assist's share is its running cost only (the
-  wake word, recorder and inference; [idle-cpu.md](../frames/aqara-s1-plus/research/idle-cpu.md) step 7), not the code and
+  wake word, recorder and inference; idle-cpu.md step 7), not the code and
   model it loads. The report says so (`off_by: "mute"`). s1v7's pane numbers are not valid; the S1's
   are s1p1 and s1p3 ([Example](#example-aqara-s1-plus)).
 - **The budget check needs enough evidence.** A pane's budget is checked (`pane_budget`, and the
@@ -2143,7 +2143,7 @@ Assistant:
    isn't the panel's.
 2. Gecko's GPU process holds a large part of the app's PSS (about 210 MB of 700 MB on the S1, s1v6),
    and that depends on the graphics driver: the emulator's is not the S1's PowerVR Rogue GE8300
-   (read on the panel 2026-11-12, [boot-animation.md](../frames/aqara-s1-plus/research/boot-animation.md)).
+   (read on the panel 2026-11-12, boot-animation.md).
 3. The panes need what an emulator fakes or lacks: Assist a microphone and a voice pipeline,
    Sendspin a Music Assistant server and audio output, the radio its serial port and the root side.
    Their memory without those isn't their memory on a panel.
@@ -2431,7 +2431,7 @@ the device reported (report.md, report.json, the summary's `app_version` and the
 for an app before its first release; nothing in the grade reads it. Before committing, check the
 files for anything device-unique (serial, MACs, addresses other than RFC 5737, HA URLs, tokens):
 the report and summary are built to carry none, but a run directory's other files do. The S1's web result is
-[frames/aqara-s1-plus/clarity/web/](../frames/aqara-s1-plus/clarity/web/report.md).
+frames/aqara-s1-plus/clarity/web/.
 
 `test_summary.py` checks every `frames/*/clarity/clarity.json` and `frames/*/clarity/<engine>/clarity.json` against
 the command above: it runs `summary.py` on the `report.json` beside it, with the committed `report` URL, and fails if
@@ -2575,8 +2575,8 @@ thread is blocked for 2.7 s after the view is drawn." Under v1's live-update bar
 without its camera went from fluid to good on live updates; heavy stays slow (1.5 s to show a change).
 The letter didn't move: blocking holds it. The run came before Clarity compiled the app first (#1467), so the app
 may not have been compiled as an update leaves it, and its timings may be slower than an updated panel's. The
-published report is [frames/aqara-s1-plus/clarity/web/report.md](../frames/aqara-s1-plus/clarity/web/report.md), and
-its summary [clarity.json](../frames/aqara-s1-plus/clarity/web/clarity.json) (the top-level folder holds the same files).
+published report is frames/aqara-s1-plus/clarity/web/report.md, and
+its summary clarity.json (the top-level folder holds the same files).
 
 History, under the earlier versions:
 
@@ -2587,8 +2587,8 @@ thread is blocked for 2.9 s after the view is drawn." Typical without its camera
 (drawn, good) and is usable at 5.1 s; the 2.9 s of blocking between them (poor, over 600 ms) is what stops it at fluid.
 Light blocks for 233 ms (needs improvement, which fluid accepts). A restart takes 14.3 s, which
 would cap it at C. The published report is
-[frames/aqara-s1-plus/clarity/report.md](../frames/aqara-s1-plus/clarity/report.md), and its
-summary [clarity.json](../frames/aqara-s1-plus/clarity/clarity.json). The S1's Clarity v1 run
+frames/aqara-s1-plus/clarity/report.md, and its
+summary clarity.json. The S1's Clarity v1 run
 (s1rtc9, also a D) was held when rubric 2 was decided, and never published. The results below
 are earlier versions' (see [Versions](#versions)) and not comparable with it.
 

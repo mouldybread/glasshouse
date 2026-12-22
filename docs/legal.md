@@ -8,15 +8,15 @@ and the rules differ from country to country.
 Glassworks changes the software on an Aqara Panel Hub S1 Plus that you own. The installer
 works on the panel connected to your computer over USB. Before it writes anything, it saves a backup of
 the partitions it changes, and that backup stays with you. *Undo a previous install* writes it back
-([install.md](../frames/aqara-s1-plus/docs/install.md)). Changing the panel's software probably voids its warranty.
+(install.md). Changing the panel's software probably voids its warranty.
 
 ## No copy protection is bypassed
 
 The panel's own boot log shows that secure boot is not enabled and that no root-of-trust key (ROTPK)
-was ever fused into the chip ([frames/aqara-s1-plus/research/findings.md](../frames/aqara-s1-plus/research/findings.md#secure-boot--verified-boot)).
+was ever fused into the chip (frames/aqara-s1-plus/research/findings.md).
 So the chip's mask-ROM recovery mode, FEL, accepts unsigned code. It asks for no signature, key or
 password. The installer uses FEL as it is meant to be used: it loads U-Boot, built from source, into RAM
-([frames/aqara-s1-plus/research/fel.md](../frames/aqara-s1-plus/research/fel.md)).
+(frames/aqara-s1-plus/research/fel.md).
 
 The install doesn't break or extract any keys and doesn't decrypt anything. To boot the patched boot
 image, it sets the "verification disabled" flag in the panel's own `vbmeta` partition. That is a
@@ -36,7 +36,7 @@ are checked so that they never contain it.
 Some Silicon Labs code does ship, though: the client library `libcpc` (from Silicon Labs' public
 `cpc-daemon` source, under Silicon Labs' MSLA) and a Zlib-licensed interface file. They are built into
 `otbr-agent`, and the radio bundle has a copy of `libcpc` for `zigbeed`. They are there to talk to the
-panel's own Silicon Labs radio. [THIRD-PARTY-NOTICES.md](../THIRD-PARTY-NOTICES.md#2-radio-bundle-inside-release-apks)
+panel's own Silicon Labs radio. THIRD-PARTY-NOTICES.md
 lists them.
 
 ## The lululemon Studio Mirror
@@ -47,7 +47,7 @@ two ways. The Glassworks image is built in your browser from the community
 GitHub release through Refract, our pass-through proxy at `refract.glassworks.dev`. Refract streams the
 files and stores nothing, and Kiln checks each file's SHA-256 before it uses it. Lemon Glass Panes' own code is
 MIT; the Android and kernel sources in the image keep their own licences, and its vendor binaries belong
-to their owners ([why Kiln downloads it this way](../frames/lululemon-mirror/research/community-image-terms.md)).
+to their owners (why Kiln downloads it this way).
 The install on the stock software keeps lululemon's system on the Mirror and changes only
 the parts Glassworks needs, after saving a restore point of them that stays with you.
 
