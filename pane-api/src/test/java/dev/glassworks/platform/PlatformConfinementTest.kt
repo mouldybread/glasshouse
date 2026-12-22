@@ -34,8 +34,8 @@ class PlatformConfinementTest {
 
     @Test
     fun `each library reads SDK_INT only in its own Compat file`() {
-        assertTrue("scan found no libraries", RepoFiles.libraries.size >= 3)
-        val found = violations(RepoFiles.code(atLeast = 12, inModules = RepoFiles.libraries)) { it.name == "Compat.kt" }
+        assertTrue("scan found no libraries", RepoFiles.libraries.size >= 2)
+        val found = violations(RepoFiles.code(atLeast = 11, inModules = RepoFiles.libraries)) { it.name == "Compat.kt" }
         assertTrue("SDK_INT outside a library's Compat.kt:\n${found.joinToString("\n")}", found.isEmpty())
     }
 

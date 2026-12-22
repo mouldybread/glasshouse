@@ -39,8 +39,6 @@ include(":esphome-api")
 project(":esphome-api").projectDir = file("libs/esphome-api")
 include(":esphome-api-android")
 project(":esphome-api-android").projectDir = file("libs/esphome-api-android")
-include(":zip-listing")
-project(":zip-listing").projectDir = file("libs/zip-listing")
 
 // Glassworks modules (#21): the pane API, the core, engines and panes. The generic app above depends on them.
 include(":glassworks-pane-api")
