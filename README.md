@@ -12,7 +12,7 @@
 
 <div align="center">
   
-# Glasshouse: Glassworks, but slimmed
+# Glasshouse
 
 </div>
 
