@@ -48,9 +48,7 @@ This folder defines the **Generic Android** frame (`design/frame.json`, format),
 
 ## Status
 
-**Status: stable.** Glassworks installs on any Android 10+ tablet or phone as a standard APK, from a computer over adb or on the device with Obtainium. On a Google Pixel Tablet, dashboard loading, Home Assistant ESPHome adoption and automatic pane hiding have all been verified.
-
-**Tested devices:** the Google Pixel Tablet, tested by Glassworks on stock Android, and the Samsung Galaxy Tab A 10.1 (2016), tested by the community on LineageOS. Tried Glassworks on another device? Tell us how it went with a [device report](https://github.com/GlassworksHQ/glassworks/issues/new?template=device-report.yml), even if everything worked: it's how a device becomes a tested device. If you installed with Kiln, **Tell us how it goes** on its Done screen sends one for you, without a GitHub account.
+**Status: stable.** Glassworks installs on any Android 10+ tablet or phone as a standard APK, from a computer over adb or on the device with Obtainium.
 
 ### What the Generic Android app includes
 
@@ -67,7 +65,7 @@ Key behaviors to know on non-rooted Android tablets and phones:
 
 The app automatically adapts to the device without requiring custom per-device code:
 
-- **Orientation:** Follows Android's auto-rotate or user rotation lock, while recognized frames like the Pixel Tablet and the Galaxy Tab A 10.1 (2016) use the orientation defined in their `frame.json`. You can override orientation anytime under **Screen → Rotation** on the device, in Manage, or via the disabled-by-default **Screen rotation** entity in Home Assistant.
+- **Orientation:** Follows Android's auto-rotate or user rotation lock, while a few known models, like the Pixel Tablet and the Galaxy Tab A 10.1 (2016), have a fixed orientation built into the app. You can override orientation anytime under **Screen → Rotation** on the device, in Manage, or via the disabled-by-default **Screen rotation** entity in Home Assistant.
 - **Phone screens:** On a phone, settings rearrange to fit, whichever way it's held. Settings opens on its list of pages and goes back to it with **‹ Settings** or the Back button.
 
 ## Hardware
@@ -90,7 +88,6 @@ adb install -r glassworks-generic-android-arm64-v8a-<version>.apk
 ```
 
 `-r` installs over an existing copy and keeps its settings. Then open Glassworks and follow [Getting started](../../docs/getting-started.md#2-connect-it-to-home-assistant). To check a download, compare its SHA-256 with the one in the release's `.sha256` file.
-To test an unreleased branch, grab the APK from the `glassworks-generic-test-<commit>` artifact produced by generic-test-build.yml and run `adb install -r <apk>`.
 
 ### Install with Obtainium (Android 10+, no computer)
 
@@ -98,7 +95,7 @@ If you use [Obtainium](https://obtainium.imranr.dev/) on your tablet or phone, t
 
 **[Add Glassworks to Obtainium →](https://apps.obtainium.imranr.dev/redirect?r=obtainium%3A%2F%2Fapp%2F%257B%2522id%2522%253A%2522dev.glassworks.generic_android%2522%252C%2522url%2522%253A%2522https%253A%252F%252Fgithub.com%252FGlassworksHQ%252Fglassworks%2522%252C%2522author%2522%253A%2522GlassworksHQ%2522%252C%2522name%2522%253A%2522Glassworks%2522%252C%2522additionalSettings%2522%253A%2522%257B%255C%2522fallbackToOlderReleases%255C%2522%253Atrue%252C%255C%2522filterReleaseTitlesByRegEx%255C%2522%253A%255C%2522%255EGlassworks%2520for%2520generic%2520Android%2520%255C%255C%255C%255Cd%255C%2522%252C%255C%2522versionExtractionRegEx%255C%2522%253A%255C%2522%255Egeneric-android-v(%255C%255C%255C%255Cd%252B%255C%255C%255C%255C.%255C%255C%255C%255Cd%252B%255C%255C%255C%255C.%255C%255C%255C%255Cd%252B.*)%2524%255C%2522%252C%255C%2522matchGroupToUse%255C%2522%253A%255C%25221%255C%2522%252C%255C%2522apkFilterRegEx%255C%2522%253A%255C%2522%255Eglassworks-generic-android-(%253F!legacy-).*%255C%255C%255C%255C.apk%2524%255C%2522%252C%255C%2522autoApkFilterByArch%255C%2522%253Atrue%257D%2522%257D)**
 
-Because `GlassworksHQ/glassworks` publishes releases for several frames, the link pre-configures Obtainium to track only `generic-android-v*` releases (excluding legacy and dedicated-frame tags), extract the app version cleanly, and auto-select the `arm64-v8a` or `armeabi-v7a` APK for your device. Obtainium itself requires Android 8 or newer; Android 6–7 devices should use the legacy APK above.
+Because `GlassworksHQ/glassworks` publishes releases for several frames, the link pre-configures Obtainium to track only `generic-android-v*` releases (excluding legacy and dedicated-frame tags), extract the app version cleanly, and auto-select the `arm64-v8a` or `armeabi-v7a` APK for your device.
 
 ### Uninstalling
 
@@ -149,6 +146,10 @@ Local release signing reads environment variables (if none are set, Gradle build
 ## Tests
 
 App-specific unit tests live in `GenericAppTest` (`:generic-android`). Across the broader core, CI runs `CoreConformanceTest` on Android emulators at API 23 (legacy), 26, 29, and 34 ([core-emulators.yml](../../.github/workflows/core-emulators.yml)).
+
+## Research notes
+
+- [Screen lock](research/screen-lock.md)
 
 ## Files
 
