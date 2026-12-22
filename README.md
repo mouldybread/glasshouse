@@ -20,8 +20,8 @@
 
 
 
-This fork is a heavily reduced version that targets plain Android only. It leaves out almost all features, leaving just Dashboard rendering (Gecko or Vitro) and ESPHome. 
+This fork is a heavily reduced version that targets plain Android only. It removes almost all features, with just Dashboard rendering (Gecko or Vitro) and ESPHome remaining. 
 
-I just want an app that renders Home Assistant dashboards efficiently on my Android edge devices, so this is it. It's a minimum viable version at the moment and rough around the edges.
+I wanted an app that renders Home Assistant dashboards efficiently on my Android edge devices, so this is it. It's a minimum viable version at the moment and rough around the edges.
 
 Gecko rendering is working well. I haven't tested Vitro so much, but it should work within its own limitations.
