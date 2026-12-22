@@ -5,6 +5,9 @@ Usage: tools/check-doc-links.py [files...]
   default: README.md, docs/**/*.md, frames/**/*.md, and the Markdown in every Android module root
   (app/**, libs/**, core/**, pane-api/**, engines/**, panes/**), testing/** and site/**, so a module's README
   stays checked wherever the module moves (#21). Build output and node_modules are skipped.
+  Also skipped by default: the history files this fork keeps as they were (docs/research/, frames/<id>/research/,
+  every CHANGELOG.md), whose links go to folders the fork removed, and engines/engine-vitro/, upstream's copy,
+  unmodified. A file named on the command line is always checked.
 Exits 1 and lists each broken link. External (http/https/mailto) links are not fetched.
 Anchors follow GitHub's heading slugs, plus explicit <a name/id="..."> tags.
 """
@@ -21,6 +24,14 @@ LINK = re.compile(r'(?<!!)\[[^\]]*\]\(\s*<?([^)\s>]+)>?(?:\s+"[^"]*")?\s*\)|!\[[
 HEADING = re.compile(r'^(#{1,6})\s+(.*?)\s*#*\s*$')
 EXPLICIT = re.compile(r'<a\s+(?:name|id)="([^"]+)"')
 FENCE = re.compile(r'^\s*(```|~~~)')
+# Kept as history, or upstream's copy: not checked unless named on the command line.
+HISTORY_PREFIXES = ('docs/research/', 'engines/engine-vitro/')
+
+
+def is_history(path):
+    rel = path.relative_to(ROOT).as_posix()
+    return (rel.startswith(HISTORY_PREFIXES) or path.name == 'CHANGELOG.md'
+            or (rel.startswith('frames/') and '/research/' in rel))
 
 
 def slug(text):
@@ -79,7 +90,8 @@ def check(path):
 def main(argv):
     files = [Path(a).resolve() for a in argv] or [
         ROOT / 'README.md',
-        *(p for d in DOC_ROOTS for p in sorted((ROOT / d).rglob('*.md')) if not SKIP & set(p.relative_to(ROOT).parts)),
+        *(p for d in DOC_ROOTS for p in sorted((ROOT / d).rglob('*.md'))
+          if not SKIP & set(p.relative_to(ROOT).parts) and not is_history(p)),
     ]
     failures = 0
     for f in files:
