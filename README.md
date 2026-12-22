@@ -1,4 +1,4 @@
-# Glassworks, slimmed
+# Glasshouse: Glassworks, but slimmed
 
 A fork of the amazing [Glassworks](https://github.com/GlassworksHQ/glassworks).
 
