@@ -58,15 +58,15 @@ import kotlin.math.roundToInt
 /**
  * The kiosk settings menu, in the Manage page's layout (approved 2026-11-15). Left: the sidebar
  * ([SettingsSidebar], from the same [settingsNav] as the Manage page's): Overview, Panel, Panes and System,
- * and Done at the foot. Right: the page picked. The Overview ([OverviewPage]) is the Manage page's, from its
- * [PanelStatus] and [PanelActions]; it is where the menu opens. A section's page has its title with the
- * pane's on/off at top right ([SettingsSection.master]), then its rows. A switch applies when tapped, a
- * slider when let go, a duration or a time window when picked, a typed value on Save. A change that only
- * takes effect at start shows #33's banner with Restart now.
+ * and Done at the foot. Right: every section on one page, in the sidebar's order, each under its own heading with the
+ * pane's on/off at its top right ([SettingsSection.master]). A tap in the sidebar scrolls the page to that heading, and
+ * the sidebar marks the section the page is at as it scrolls. The Overview ([OverviewPage]) is the Manage page's, from
+ * its [PanelStatus] and [PanelActions], first on the page. A switch applies when tapped, a slider when let go, a
+ * duration or a time window when picked, a typed value on Save. A change that only takes effect at start shows #33's
+ * banner with Restart now, at the top of the page.
  *
- * A screen under [NARROW_DP] wide has no room for both: the sidebar fills it as a list,
- * a row opens its page across the whole width under a bar with "‹ Settings" and Done, and Back goes from the page to
- * the list. Which one it is follows the screen as it turns (a phone turns without a new activity).
+ * A screen under [NARROW_DP] wide has no room for the sidebar: the page fills it, under a bar with Done.
+ * Which one it is follows the screen as it turns (a phone turns without a new activity).
  *
  * A full-screen overlay in MainActivity's window, above the setup screen. Main thread only.
  */
@@ -119,36 +119,70 @@ class KioskSettingsOverlay(context: Context) : FrameLayout(context) {
     /** The Overview's tiles go two to a row until [onMeasure] knows the page's width. */
     private val overviewPage = OverviewPage(context, 2).apply { onPane = { id -> select(id) } }
 
-    private val title = g.heading(32f).apply { setSingleLine(); ellipsize = TextUtils.TruncateAt.END }
-    /** The pane's on/off, at top right ([SettingsSection.master]). */
-    private val masterSlot = FrameLayout(context)
-    private val unavailable = g.text(15f, MU).apply { setLineSpacing(0f, 1.2f) }
-    private val problem = g.text(15f, ROSE).apply { setLineSpacing(0f, 1.2f) }
     private val banner = Banner()
-    /** The section's items: cards of rows ([card]), and what sits between them (a status line, tiles, a pane's own view). */
-    private val rows = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+
+    /**
+     * One section on the page: its heading with the pane's on/off at the right, what stands in its way, a problem from
+     * its last change, then its rows.
+     */
+    private inner class Block(val id: String) {
+        val title = g.heading(28f).apply { setSingleLine(); ellipsize = TextUtils.TruncateAt.END }
+        val masterSlot = FrameLayout(context)
+        val unavailable = g.text(15f, MU).apply { setLineSpacing(0f, 1.2f); visibility = View.GONE }
+        val problem = g.text(15f, ROSE).apply { setLineSpacing(0f, 1.2f); visibility = View.GONE }
+        val rows = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+        var master: Glass.Toggle? = null
+        var masterBusy = false
+        val head = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(title, LinearLayout.LayoutParams(0, -2, 1f))
+            addView(masterSlot, LinearLayout.LayoutParams(-2, -2).apply { marginStart = px(16f) })
+        }
+        val view = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(head, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = px(6f) })
+            addView(unavailable, LinearLayout.LayoutParams(-1, -2).apply { topMargin = px(6f) })
+            addView(problem, LinearLayout.LayoutParams(-1, -2).apply { topMargin = px(6f) })
+            addView(rows, LinearLayout.LayoutParams(-1, -2).apply { topMargin = px(6f) })
+        }
+    }
 
     /** The widest a row's value gets on the right, so its name keeps room. */
     private val valueMax get() = px(resources.configuration.screenWidthDp * 0.3f)
-    private val head = LinearLayout(context).apply {
-        orientation = LinearLayout.HORIZONTAL
-        gravity = Gravity.CENTER_VERTICAL
-        addView(title, LinearLayout.LayoutParams(0, -2, 1f))
-        addView(masterSlot, LinearLayout.LayoutParams(-2, -2).apply { marginStart = px(16f) })
-    }
-    /** A section's page: its head, what stands in its way, then its rows. */
-    private val sectionPage = LinearLayout(context).apply {
+
+    /** The page's sections by id, in the page's order. */
+    private val blocks = LinkedHashMap<String, Block>()
+    /** The Overview's own heading and tiles, first on the page while there is an Overview. */
+    private val overviewTitle = g.heading(28f)
+    private val overviewBlock = LinearLayout(context).apply {
         orientation = LinearLayout.VERTICAL
-        addView(head, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = px(6f) })
-        addView(unavailable, LinearLayout.LayoutParams(-1, -2).apply { topMargin = px(6f) })
-        addView(problem, LinearLayout.LayoutParams(-1, -2).apply { topMargin = px(6f) })
-        addView(banner.view, LinearLayout.LayoutParams(-1, -2).apply { topMargin = px(10f) })
-        addView(rows, LinearLayout.LayoutParams(-1, -2).apply { topMargin = px(6f) })
+        addView(overviewTitle, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = px(12f) })
+        addView(overviewPage, LinearLayout.LayoutParams(-1, -2))
     }
+    /** The section [layOut] is drawing, for rows that look themselves up again ([now]). */
+    private var drawing: String? = null
+    /** Its block: a row marks it [active] when used, so the row's problem shows under its own heading. */
+    private var building: Block? = null
+    /** Where [layOut] adds the section being drawn. */
+    private var rows: LinearLayout = LinearLayout(context)
+    /** The section of the row the person last used: a sheet's or a row's problem shows under its heading. */
+    private var active: Block? = null
+    /** What went wrong with the last change, under the heading of the section it was made in. */
+    private val problem: TextView get() = (active ?: blocks.values.firstOrNull())?.problem ?: spareProblem
+    private val spareProblem = g.text(15f, ROSE)
+    /** The banner, the Overview and every section, one under the other. */
+    private val sectionsPage = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+
     /** Its padding follows the screen ([onMeasure]). */
-    private val page = FrameLayout(context)
+    private val page = FrameLayout(context).apply { tag = PAGE_TAG }
     /** A page taller than the card fades at the edge it continues past, and shows its scroll bar (#63 D5). */
-    private val scroll = ScrollView(context).apply {
+    private val scroll = object : ScrollView(context) {
+        override fun onScrollChanged(l: Int, t: Int, oldl: Int, oldt: Int) {
+            super.onScrollChanged(l, t, oldl, oldt)
+            markSection()
+        }
+    }.apply {
         isVerticalScrollBarEnabled = true
         isScrollbarFadingEnabled = false
         isVerticalFadingEdgeEnabled = true
@@ -163,17 +197,12 @@ class KioskSettingsOverlay(context: Context) : FrameLayout(context) {
         minimumWidth = px(NAV_TARGET_DP)
         setPadding(px(16f), px(14f), px(16f), px(14f))
     }
-    private val backButton = pageButton("").apply {
-        gravity = Gravity.CENTER_VERTICAL or Gravity.START
-        setOnClickListener { toList() }
-    }
     private val pageDone = pageButton("").apply { setTextColor(TX); setOnClickListener { hide() } }
 
-    /** On a narrow screen, over a page: back to the list, and Done. */
+    /** On a narrow screen, over the page: Done. */
     private val pageBar = LinearLayout(context).apply {
         orientation = LinearLayout.HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
-        addView(backButton)
         addView(View(context), LinearLayout.LayoutParams(0, 0, 1f))
         addView(pageDone)
         visibility = View.GONE
@@ -188,8 +217,6 @@ class KioskSettingsOverlay(context: Context) : FrameLayout(context) {
 
     /** The layout was last set for a narrow screen. */
     private var narrow: Boolean? = null
-    /** On a narrow screen, the list is up rather than a page. */
-    private var listUp = true
     /** The sidebar's width and the page's padding were last set for this screen width, in dp. */
     private var laidOutFor = -1
 
@@ -215,26 +242,23 @@ class KioskSettingsOverlay(context: Context) : FrameLayout(context) {
             addView(pageSide, LinearLayout.LayoutParams(0, -1, 1f))
         }, LayoutParams(-1, -1))
         addView(sheet.view, LayoutParams(-1, -1))
+        page.addView(sectionsPage, LayoutParams(-1, -2))
         visibility = View.GONE
     }
 
     /**
-     * Shows the menu for [m]. Opened, it starts on the Overview (the first section without one); shown
-     * again while open, it stays on its page. Values are read again.
+     * Shows the menu for [m]. Opened, the page starts at the top (the Overview, or the first section); shown again while
+     * open, it stays where it was scrolled. Values are read again.
      */
     fun show(m: Model) {
         listDone.text = settingsText("settings.nav.done")
         pageDone.text = listDone.text
-        backButton.text = settingsText("settings.nav.back")
-        backButton.contentDescription = settingsText("settings.nav.backLabel")
         model = m
-        if (!isShowing) { overviewPage.reset(); listUp = true; place(); if (overview != null) current = SettingsNav.OVERVIEW }
-        // The Manage page stopped since the last opening: no Overview to draw.
-        if (current == SettingsNav.OVERVIEW && overview == null) current = firstPage(m)
-        if (current != SettingsNav.OVERVIEW && m.sections.none { it.id == current }) current = firstPage(m)
+        val opening = !isShowing
+        if (opening) { overviewPage.reset(); place(); current = firstPage(m) }
         sheet.close()
-        build()
-        if (!isShowing) {
+        build(keepScroll = !opening)
+        if (opening) {
             isShowing = true
             animate().cancel()
             if (visibility != View.VISIBLE) alpha = 0f
@@ -263,7 +287,6 @@ class KioskSettingsOverlay(context: Context) : FrameLayout(context) {
         when {
             sheet.isOpen -> sheet.close()
             natives.values.any { it.back() } -> {}
-            narrow == true && !listUp -> toList()
             else -> hide()
         }
     }
@@ -286,31 +309,22 @@ class KioskSettingsOverlay(context: Context) : FrameLayout(context) {
     /** While the menu is open (MainActivity, every couple of seconds): native views, live rows and the rail read their state again. */
     fun refresh() {
         if (!isShowing) return
-        if (!sheet.isOpen && !masterBusy) reload?.invoke()?.let { next ->
+        if (!sheet.isOpen && blocks.values.none { it.masterBusy }) reload?.invoke()?.let { next ->
             model = next
-            val s = next.sections.firstOrNull { it.id == current }
-            // The page changed under the person (a base mounted, the pane turned off from Home Assistant,
-            // the device started): draw it again from the new model. Otherwise only its values move.
-            if (current != SettingsNav.OVERVIEW && (s == null || shape(s) != builtShape)) {
-                if (s == null) current = firstPage(next)
-                // The same page drawn again stays where the person had scrolled it.
-                val y = if (s != null) scroll.scrollY else 0
-                build()
-                if (y > 0) scroll.post { scroll.scrollTo(0, y) }
-                return
-            }
+            // A section changed under the person (a base mounted, a pane turned off from Home Assistant, the device
+            // started, Vitro turned on): the page is drawn again from the new model, where it was scrolled.
+            if (shapes(next) != builtShape) { build(keepScroll = true); return }
         }
-        // Only the page on screen: the others' views wait until they are shown again.
         natives.values.forEach { if (it.view.parent != null) it.refresh() }
         // A row can draw the page again (the theme picker, when its colors changed): the rest of the old page's rows stop.
         val page = pages
         for (l in live.toList()) { l(); if (pages != page) break }
         bindRail()
-        bindMaster()
-        if (current == SettingsNav.OVERVIEW) bindOverview()
+        model?.let { m -> for (s in m.sections) blocks[s.id]?.let { bindMaster(it, s) } }
+        bindOverview()
     }
 
-    /** The shape the open page was drawn from ([shape]). */
+    /** The shape the page was drawn from ([shapes]). */
     private var builtShape: List<Any?> = emptyList()
 
     /** What a page is made of: what it reads ([SettingsSection.source]), its master's value, whether it can run, and its items' kinds and names. */
@@ -327,37 +341,100 @@ class KioskSettingsOverlay(context: Context) : FrameLayout(context) {
         return listOf(s.source, s.master?.value(), s.unavailable() != null) + of(s.items)
     }
 
+    /** Every section's [shape], in the page's order, and whether there is an Overview. */
+    private fun shapes(m: Model): List<Any?> = listOf(overview != null) + ordered(m).map { listOf(it.id) + shape(it) }
+
     /** The page's read-only rows ([SettingsItem.States]) that read their values again on [refresh]. */
     private val live = ArrayList<() -> Unit>()
 
     /** How many times a page was drawn: [refresh] stops reading the old page's rows once one draws it again. */
     private var pages = 0
 
-    /** Previews (the mock-ups): a section's page, an open editor or picker, a native view, the restart banner. */
-    fun previewSection(id: String) { current = id; listUp = false; place(); build() }
+    /** Previews (the mock-ups): the page scrolled to a section's heading, an open editor or picker, a native view, the restart banner. */
+    fun previewSection(id: String) { build(keepScroll = false); scrollTo(id, smooth = false) }
     /** The open sheet's card, or null: where it sits on the screen (#2825). */
     fun previewSheet(): View? = sheet.openCard
     /** The native views kept now, by key (tests). */
     val keptNatives: Set<String> get() = natives.keys.toSet()
+    /** The section the sidebar marks now (tests). */
+    val marked: String? get() = current
+    /** Where [id]'s heading sits on the page, in px from its top, or null when the page has no such section (tests). */
+    fun headingTop(id: String): Int? = headingView(id)?.let(::topOf)
+    /** How far the page is scrolled, in px (tests). */
+    val scrolledTo: Int get() = scroll.scrollY
     // ------------------------------------------------------------------ building
 
+    /** The sidebar's tap, and a link to another section: the page scrolls to its heading. */
     private fun select(id: String) {
-        val opens = narrow == true && listUp
-        listUp = false
-        if (opens) place()
-        if (current == id) { if (opens) scroll.scrollTo(0, 0); return }
-        sheet.close(); hideKeyboard(); current = id; build()
-    }
-
-    /** A narrow screen's page goes back to the list. */
-    private fun toList() {
         sheet.close(); hideKeyboard()
-        listUp = true
-        place()
+        scrollTo(id, smooth = true)
     }
 
-    /** The page is on screen: always beside the sidebar, and on a narrow screen while the list isn't up. */
-    val pageShown: Boolean get() = narrow != true || !listUp
+    private fun headingView(id: String): View? = if (id == SettingsNav.OVERVIEW) overviewBlock.takeIf { overview != null } else blocks[id]?.view
+
+    /** [v]'s top on the page, below the page's own padding: the scroll position that brings it to the top. */
+    private fun topOf(v: View): Int {
+        var y = 0
+        var at: View = v
+        while (at !== page) { y += at.top; at = at.parent as? View ?: return y }
+        return y
+    }
+
+    private var scrolling: android.animation.ValueAnimator? = null
+
+    /** A tap's section is marked at once, even when its heading is too far down to reach the top. */
+    private var pinned: String? = null
+
+    private fun scrollTo(id: String, smooth: Boolean) {
+        val v = headingView(id) ?: return
+        pinned = id
+        current = id
+        bindRail()
+        val doIt = Runnable {
+            val y = topOf(v).coerceIn(0, ((scroll.getChildAt(0)?.height ?: 0) - scroll.height).coerceAtLeast(0))
+            scrolling?.cancel()
+            if (!smooth) { scroll.scrollTo(0, y); return@Runnable }
+            // An animator rather than smoothScrollTo, which moves only as the page is drawn.
+            scrolling = android.animation.ValueAnimator.ofInt(scroll.scrollY, y).apply {
+                duration = SCROLL_MS
+                interpolator = android.view.animation.DecelerateInterpolator()
+                addUpdateListener { scroll.scrollTo(0, it.animatedValue as Int) }
+                start()
+            }
+        }
+        // Not laid out yet (just built): wait for the layout.
+        if (v.height == 0 && v.top == 0) scroll.post(doIt) else doIt.run()
+    }
+
+    /**
+     * The page scrolled: the sidebar marks the last section whose heading is at or above the page's top third. A
+     * section picked in the sidebar stays marked until the person touches the page: the last sections' headings can't
+     * all reach the top.
+     */
+    private fun markSection() {
+        if (!isShowing || pinned != null) return
+        val m = model ?: return
+        val line = scroll.scrollY + scroll.height / 3
+        val ids = listOfNotNull(SettingsNav.OVERVIEW.takeIf { overview != null }) + ordered(m).map { it.id }
+        var at = ids.firstOrNull()
+        for (id in ids) { val v = headingView(id) ?: continue; if (topOf(v) <= line) at = id else break }
+        if (at != current) { current = at; bindRail() }
+    }
+
+
+    override fun dispatchTouchEvent(ev: android.view.MotionEvent): Boolean {
+        when (ev.actionMasked) {
+            android.view.MotionEvent.ACTION_DOWN -> {
+                val s = Rect(); scroll.getGlobalVisibleRect(s)
+                // A finger on the page: what it scrolls is the person's own, and ends a picked section's mark.
+                if (s.contains(ev.rawX.toInt(), ev.rawY.toInt())) { scrolling?.cancel(); pinned = null }
+            }
+        }
+        return super.dispatchTouchEvent(ev)
+    }
+
+    /** The page is on screen: always, beside the sidebar or alone on a narrow screen. */
+    val pageShown: Boolean get() = true
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         // The screen's own size, not the room left beside the keyboard: typing a value doesn't change the layout.
@@ -366,8 +443,6 @@ class KioskSettingsOverlay(context: Context) : FrameLayout(context) {
         if (n != narrow) {
             narrow = n
             listDone.minimumHeight = if (n) px(NAV_TARGET_DP) else 0
-            title.setSingleLine(!n)
-            if (n) title.maxLines = 2
             place()
         }
         if (c.screenWidthDp != laidOutFor) {
@@ -386,56 +461,67 @@ class KioskSettingsOverlay(context: Context) : FrameLayout(context) {
         super.onMeasure(widthMeasureSpec, heightMeasureSpec)
     }
 
-    /** Sidebar and page side by side, or on a narrow screen the list or the page across the whole width. */
+    /** Sidebar and page side by side, or on a narrow screen the page alone under its Done bar. */
     private fun place() {
         val n = narrow ?: return
-        val side = sidebar.layoutParams as LinearLayout.LayoutParams
-        if (n) { side.width = 0; side.weight = 1f } else { side.weight = 0f; laidOutFor = -1 }
-        sidebar.layoutParams = side
-        sidebar.visibility = if (n && !listUp) View.GONE else View.VISIBLE
+        if (!n) laidOutFor = -1
+        sidebar.visibility = if (n) View.GONE else View.VISIBLE
         divider.visibility = if (n) View.GONE else View.VISIBLE
-        pageSide.visibility = if (n && listUp) View.GONE else View.VISIBLE
+        pageSide.visibility = View.VISIBLE
         pageBar.visibility = if (n) View.VISIBLE else View.GONE
         requestLayout()
     }
 
-    private fun build() {
+    /** The sections in the sidebar's order: Panel, the panes that run, those turned off, then System. */
+    private fun ordered(m: Model): List<SettingsSection> {
+        val panes = m.sections.filter { it.id in m.panes }.map { paneRow(it.id, it) }
+        val nav = settingsNav(m.sections, panes)
+        val ids = (nav.panel + nav.panes + nav.off + nav.system).map { it.id }
+        val byId = m.sections.associateBy { it.id }
+        return ids.mapNotNull(byId::get) + m.sections.filter { it.id !in ids }
+    }
+
+    /** Draws the whole page from the model. [keepScroll]: where the person had scrolled stays; otherwise the top. */
+    private fun build(keepScroll: Boolean = true) {
         val m = model ?: return
-        bindRail()
-        if (current == SettingsNav.OVERVIEW) {
-            showPage(overviewPage)
-            builtShape = emptyList()
-            masterSlot.removeAllViews(); masterToggle = null
-            rows.removeAllViews(); live.clear()
-            natives.values.forEach { n -> (n.view.parent as? ViewGroup)?.removeView(n.view); n.reset() }
-            bindOverview()
-            scroll.scrollTo(0, 0)
-            return
-        }
-        val s = m.sections.firstOrNull { it.id == current } ?: return
-        showPage(sectionPage)
-        builtShape = shape(s)
-        title.text = s.heading
-        val why = s.unavailable()
-        unavailable.text = why?.let { settingsText("settings.menu.unavailable", "it" to it) }
-        unavailable.visibility = if (why != null) View.VISIBLE else View.GONE
-        problem.visibility = View.GONE
-        bindMaster()
-        banner.bind()
-        rows.removeAllViews()
+        val y = scroll.scrollY
+        builtShape = shapes(m)
         live.clear(); pages++
-        natives.values.forEach { n -> (n.view.parent as? android.view.ViewGroup)?.removeView(n.view); n.reset() }
+        natives.values.forEach { n -> (n.view.parent as? ViewGroup)?.removeView(n.view); n.reset() }
         // A key no section has now (a pane from before a device restart, another base) is let go of.
         val keys = m.sections.flatMap { nativeKeys(it.items) }.toSet()
         natives.keys.retainAll(keys)
-        layOut(s.items)
-        scroll.scrollTo(0, 0)
-    }
-
-    private fun showPage(v: View) {
-        if (page.getChildAt(0) === v) return
-        page.removeAllViews()
-        page.addView(v, LayoutParams(-1, -2))
+        val wasActive = active?.id
+        blocks.clear()
+        sectionsPage.removeAllViews()
+        sectionsPage.addView(banner.view, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = px(10f) })
+        banner.bind()
+        var first = true
+        fun gap() = LinearLayout.LayoutParams(-1, -2).apply { if (!first) topMargin = px(SECTION_GAP_DP); first = false }
+        (overviewBlock.parent as? ViewGroup)?.removeView(overviewBlock)
+        if (overview != null) {
+            overviewTitle.text = settingsText("settings.nav.overview")
+            sectionsPage.addView(overviewBlock, gap())
+        }
+        for (s in ordered(m)) {
+            val b = Block(s.id)
+            blocks[s.id] = b
+            sectionsPage.addView(b.view, gap())
+            b.title.text = s.heading
+            val why = s.unavailable()
+            b.unavailable.text = why?.let { settingsText("settings.menu.unavailable", "it" to it) }
+            b.unavailable.visibility = if (why != null) View.VISIBLE else View.GONE
+            bindMaster(b, s)
+            rows = b.rows
+            drawing = s.id
+            building = b
+            layOut(s.items)
+        }
+        active = wasActive?.let(blocks::get)
+        if (current != SettingsNav.OVERVIEW && current !in blocks) current = firstPage(m)
+        bindRail()
+        bindOverview()
+        if (keepScroll) scroll.post { scroll.scrollTo(0, y) } else scroll.scrollTo(0, 0)
     }
 
     /** The sidebar, from the same [settingsNav] as the Manage page's: each pane's state from its section ([paneRow]). */
@@ -450,40 +536,37 @@ class KioskSettingsOverlay(context: Context) : FrameLayout(context) {
         runCatching { o.status() }.onSuccess { overviewPage.bind(it, o.actions) }
     }
 
-    private var masterToggle: Glass.Toggle? = null
-    private var masterBusy = false
-
-    /** The pane's on/off at top right. Asks first when the pane says so; locked while it applies. */
-    private fun bindMaster() {
-        val s = model?.sections?.firstOrNull { it.id == current }
-        val m = s?.master
-        if (m == null || s.unavailable() != null) { masterSlot.removeAllViews(); masterToggle = null; return }
-        val t = masterToggle?.takeIf { it.tag === m } ?: g.toggle(m.value()) { on -> masterChanged(m, on) }.also {
+    /** The pane's on/off at the right of [b]'s heading. Asks first when the pane says so; locked while it applies. */
+    private fun bindMaster(b: Block, s: SettingsSection) {
+        val m = s.master
+        if (m == null || s.unavailable() != null) { b.masterSlot.removeAllViews(); b.master = null; return }
+        val t = b.master?.takeIf { it.tag === m } ?: g.toggle(m.value()) { on -> masterChanged(b, m, on) }.also {
             it.tag = m
-            masterSlot.removeAllViews()
-            masterSlot.addView(it)
-            masterToggle = it
+            b.masterSlot.removeAllViews()
+            b.masterSlot.addView(it)
+            b.master = it
         }
         t.contentDescription = settingsText("settings.menu.master", "title" to s.title)
-        if (!masterBusy) t.checked = m.value()
+        if (!b.masterBusy) t.checked = m.value()
     }
 
-    private fun masterChanged(m: SettingsItem.Switch, on: Boolean) {
-        val t = masterToggle ?: return
-        if (masterBusy) { t.checked = !on; return }
+    private fun masterChanged(b: Block, m: SettingsItem.Switch, on: Boolean) {
+        val t = b.master ?: return
+        active = b
+        if (b.masterBusy) { t.checked = !on; return }
         val ask = m.confirm(on)
-        if (ask == null) { applyMaster(m, on); return }
+        if (ask == null) { applyMaster(b, m, on); return }
         t.checked = !on // not until it's answered
-        sheet.confirm(ask) { t.checked = on; applyMaster(m, on) }
+        sheet.confirm(ask) { t.checked = on; applyMaster(b, m, on) }
     }
 
-    private fun applyMaster(m: SettingsItem.Switch, on: Boolean) {
-        masterBusy = true
+    private fun applyMaster(b: Block, m: SettingsItem.Switch, on: Boolean) {
+        b.masterBusy = true
         save({ done -> m.save(on, done) }) { why ->
-            masterBusy = false
-            if (why != null) { masterToggle?.checked = !on; showProblem(why) }
+            b.masterBusy = false
+            if (why != null) { b.master?.checked = !on; active = b; showProblem(why) }
             else {
-                problem.visibility = View.GONE
+                b.problem.visibility = View.GONE
                 if (m.restartsApp) restartPending = true
                 reload?.invoke()?.let { model = it }
                 build()
@@ -499,12 +582,12 @@ class KioskSettingsOverlay(context: Context) : FrameLayout(context) {
         }
     }
 
-    /** The open page's item called [title] in the model as it is now. */
-    private fun now(key: String): SettingsItem? {
+    /** The item called [key] in section [section] of the model as it is now. */
+    private fun now(section: String?, key: String): SettingsItem? {
         fun find(items: List<SettingsItem>, prefix: String): SettingsItem? = items.firstNotNullOfOrNull { i ->
             if (i is SettingsItem.Group) find(i.items, prefix + i.title + "/") else i.takeIf { prefix + SettingsChange.titleOf(it) == key }
         }
-        return model?.sections?.firstOrNull { it.id == current }?.let { find(it.items, "") }
+        return model?.sections?.firstOrNull { it.id == section }?.let { find(it.items, "") }
     }
 
     private fun flat(items: List<SettingsItem>): List<SettingsItem> =
@@ -588,28 +671,28 @@ class KioskSettingsOverlay(context: Context) : FrameLayout(context) {
         }, LinearLayout.LayoutParams(-1, -2))
     }
 
-    private fun item(i: SettingsItem, prefix: String = ""): View = when (i) {
+    private fun item(i: SettingsItem, prefix: String = ""): View { val b = building; fun use() { active = b }; return when (i) {
         is SettingsItem.Text -> {
-            val edit: () -> Unit = { if (i.enabled()) sheet.text(i) { build() } }
+            val edit: () -> Unit = { use(); if (i.enabled()) sheet.text(i) { build() } }
             val r = valueRow(i.title, shownOf(i), chevron = i.enabled(), dim = !i.enabled(), address = i.kind == SettingsItem.TextKind.ADDRESS, onClick = edit)
             follow(r) { shownOf(i) }
         }
-        is SettingsItem.Switch -> toggleRow(i)
-        is SettingsItem.Slider -> sliderRow(i)
-        is SettingsItem.Duration -> follow(valueRow(i.title, i.shown(i.value()), chevron = true, dim = false) { sheet.duration(i) { build() } }) { i.shown(i.value()) }
-        is SettingsItem.TimeRange -> follow(valueRow(i.title, i.shown(i.value()), chevron = true, dim = false) { sheet.range(i) { build() } }) { i.shown(i.value()) }
+        is SettingsItem.Switch -> toggleRow(i, ::use)
+        is SettingsItem.Slider -> sliderRow(i, ::use)
+        is SettingsItem.Duration -> follow(valueRow(i.title, i.shown(i.value()), chevron = true, dim = false) { use(); sheet.duration(i) { build() } }) { i.shown(i.value()) }
+        is SettingsItem.TimeRange -> follow(valueRow(i.title, i.shown(i.value()), chevron = true, dim = false) { use(); sheet.range(i) { build() } }) { i.shown(i.value()) }
         // A link's line comes with the model, made again on each refresh: follow it (the Device page's radio mode).
-        is SettingsItem.Link -> follow(row(i.title, i.detail, chevron = true, dim = i.detail.isEmpty() && i.section == null) { i.section?.let(::select) ?: i.open(context) }) {
-            (now(prefix + i.title) as? SettingsItem.Link)?.detail ?: i.detail
-        }
+        is SettingsItem.Link -> { val section = drawing; follow(row(i.title, i.detail, chevron = true, dim = i.detail.isEmpty() && i.section == null) { i.section?.let(::select) ?: i.open(context) }) {
+            (now(section, prefix + i.title) as? SettingsItem.Link)?.detail ?: i.detail
+        } }
         is SettingsItem.Note -> g.text(14.5f, MU).apply { text = i.text(); setLineSpacing(0f, 1.25f); setPadding(0, px(14f), 0, px(14f)) }
         is SettingsItem.Info -> infoRow(i)
-        is SettingsItem.Choice -> follow(valueRow(i.title, choiceName(i), chevron = true, dim = false) { sheet.choice(i) { build() } }) { choiceName(i) }
-        is SettingsItem.SignIn -> follow(valueRow(i.title, i.shown(i.isSet()), chevron = true, dim = false) { sheet.signIn(i) { build() } }) { i.shown(i.isSet()) }
-        is SettingsItem.Action -> actionRow(i, prefix)
+        is SettingsItem.Choice -> follow(valueRow(i.title, choiceName(i), chevron = true, dim = false) { use(); sheet.choice(i) { build() } }) { choiceName(i) }
+        is SettingsItem.SignIn -> follow(valueRow(i.title, i.shown(i.isSet()), chevron = true, dim = false) { use(); sheet.signIn(i) { build() } }) { i.shown(i.isSet()) }
+        is SettingsItem.Action -> actionRow(i, prefix, ::use)
         is SettingsItem.Group, is SettingsItem.States, is SettingsItem.Status, is SettingsItem.Tiles, is SettingsItem.Blueprints -> error("laid out by layOut")
         is SettingsItem.Native -> natives.getOrPut(i.key) { i.create(nativeHost) }.also { it.refresh() }.view
-    }
+    } }
 
     /** The row's value follows a change made elsewhere: Home Assistant (the wake word select) or the Manage page (#242). */
 
@@ -873,7 +956,7 @@ class KioskSettingsOverlay(context: Context) : FrameLayout(context) {
 
     private fun chevron() = g.text(24f, FA, Inter.LIGHT).apply { text = "›"; setPadding(px(12f), 0, 0, 0) }
 
-    private fun toggleRow(i: SettingsItem.Switch): View {
+    private fun toggleRow(i: SettingsItem.Switch, use: () -> Unit): View {
         lateinit var t: Glass.Toggle
         var saving = false
         fun apply(on: Boolean) {
@@ -889,6 +972,7 @@ class KioskSettingsOverlay(context: Context) : FrameLayout(context) {
             }
         }
         t = g.toggle(i.value()) { on ->
+            use()
             val ask = i.confirm(on)
             if (ask == null) apply(on)
             else { t.checked = !on; sheet.confirm(ask) { t.checked = on; apply(on) } }
@@ -913,7 +997,7 @@ class KioskSettingsOverlay(context: Context) : FrameLayout(context) {
      * run (Home Assistant's zone changed; CodeRabbit on #331). Done, the page is drawn again from the model:
      * what the action changed shows at once.
      */
-    private fun actionButton(i: SettingsItem.Action, current: () -> SettingsItem.Action): TextView {
+    private fun actionButton(i: SettingsItem.Action, current: () -> SettingsItem.Action, use: () -> Unit): TextView {
         val button = g.ghost(i.label).apply { setPadding(px(18f), px(8f), px(18f), px(8f)) }
         fun run(a: SettingsItem.Action) {
             button.isEnabled = false
@@ -927,13 +1011,14 @@ class KioskSettingsOverlay(context: Context) : FrameLayout(context) {
                 }
             }
         }
-        button.setOnClickListener { val a = current(); a.confirm?.let { sheet.confirm(it) { run(a) } } ?: run(a) }
+        button.setOnClickListener { use(); val a = current(); a.confirm?.let { sheet.confirm(it) { run(a) } } ?: run(a) }
         return button
     }
 
-    private fun actionRow(i: SettingsItem.Action, prefix: String): View {
-        fun current() = now(prefix + i.title) as? SettingsItem.Action ?: i
-        val button = actionButton(i, ::current)
+    private fun actionRow(i: SettingsItem.Action, prefix: String, use: () -> Unit): View {
+        val section = drawing
+        fun current() = now(section, prefix + i.title) as? SettingsItem.Action ?: i
+        val button = actionButton(i, ::current, use)
         return follow(LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -945,13 +1030,14 @@ class KioskSettingsOverlay(context: Context) : FrameLayout(context) {
     }
 
     /** The name with the value on its right (or under it, on a narrow row: #2144), the slider under them; saved when let go. */
-    private fun sliderRow(i: SettingsItem.Slider): View {
+    private fun sliderRow(i: SettingsItem.Slider, use: () -> Unit): View {
         val shown = g.text(15f, MU).apply { text = i.shown(i.value()) }
         val slider = GlassSlider(context, i.min, i.max, i.step).apply {
             value = i.value()
             contentDescription = i.title
             onMove = { v -> shown.text = i.shown(v) }
             onSet = { v ->
+                use()
                 if (v != i.value()) save({ done -> i.save(v, done) }) { why ->
                     if (why != null) { showProblem(why); value = i.value(); shown.text = i.shown(value) }
                     else problem.visibility = View.GONE
@@ -1348,7 +1434,11 @@ class KioskSettingsOverlay(context: Context) : FrameLayout(context) {
         private const val TOP_DP = 40f
         /** A sheet in the middle: at least this far from the top and bottom. */
         private const val EDGE_DP = 24f
-        /** Below 600 dp the sidebar leaves too little room for a page, so the list and page take turns. */
+        /** Room between one section's last card and the next one's heading. */
+        private const val SECTION_GAP_DP = 44f
+        /** How long a tap in the sidebar takes to bring its section's heading up. */
+        private const val SCROLL_MS = 280L
+        /** Below 600 dp the sidebar leaves too little room for the page, which then fills the screen. */
         const val NARROW_DP = 600
         /** Room for a label and a long value, after the sidebar and card padding. */
         private const val ROW_WRAP_DP = 520f
@@ -1360,6 +1450,8 @@ class KioskSettingsOverlay(context: Context) : FrameLayout(context) {
         val RESTART_TEXT: String get() = settingsText("settings.menu.restartHint")
         val OFF_BY_DEFAULT: String get() = settingsText("settings.menu.dimmed")
         /** Tags: a card's title row, a group's name inside a card, and a row's value (what [follow] updates). */
+        /** The page under the sidebar's scroll, for the mock-ups' whole-page picture. */
+        const val PAGE_TAG = "settings-page"
         private const val HEADER = "header"
         private const val LABEL = "label"
         private const val VALUE = "value"

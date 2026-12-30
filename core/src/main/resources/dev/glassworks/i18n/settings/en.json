@@ -72,8 +72,6 @@
   "settings.menu.restart": "Restart now",
   "settings.menu.restartHint": "This takes effect after the app restarts. It takes about 5 seconds.",
   "settings.menu.unavailable": "This pane can't run on this panel: {it}.",
-  "settings.nav.back": "‹  Settings",
-  "settings.nav.backLabel": "Back to Settings",
   "settings.nav.done": "Done",
   "settings.nav.off": "Off · {n}",
   "settings.nav.offLabel": "Off: {n} panes",
