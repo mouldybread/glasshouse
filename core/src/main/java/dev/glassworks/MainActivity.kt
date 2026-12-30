@@ -332,9 +332,9 @@ open class MainActivity : Activity() {
     private var awaitingDashboardView = false
     private var firstDashboardView: String? = null
 
-    /** What the web engine should start with now: the test's dashboard while it has one (KioskPrefs.engineStart). */
+    /** What the web engine should have now (KioskPrefs.engineStart): the legacy one a test's dashboard, while there is one. */
     private fun engineStartWanted(): List<String> =
-        KioskPrefs.engineStart(prefs.secureHosts(), glassworks.screen.testDashboard ?: prefs.url)
+        KioskPrefs.engineStart(prefs.secureHosts(), glassworks.screen.testDashboard.takeIf { runtime.engine.lockedDown } ?: prefs.url)
 
     /**
      * A test's dashboard began or ended (ScreenPolicy.testDashboard). The legacy engine holds pages to the origin it
@@ -342,8 +342,7 @@ open class MainActivity : Activity() {
      */
     private fun onTestDashboard() {
         if (page == null || isFinishing || isDestroyed) return
-        val started = glassworks.engine.started
-        if (runtime.engine.lockedDown && engineStartWanted() != KioskPrefs.engineStart(started?.secureHosts.orEmpty(), started?.dashboard)) {
+        if (runtime.engine.lockedDown && !engineHasAddress) {
             restartProcess()
             return
         }
@@ -633,15 +632,30 @@ open class MainActivity : Activity() {
     private fun onHaFound(url: String) {
         val setting = if (prefs.isAutoUrl) KioskPrefs.AUTO else LocalName.forLog(prefs.urlSetting)
         Log.i(TAG, "Home Assistant at ${LocalName.forLog(url)} (dashboard setting: $setting)")
-        if (!prefs.loadsFoundAddress || glassworks.screen.testDashboard != null) return
-        val started = glassworks.engine.started
-        if (engineStartWanted() != KioskPrefs.engineStart(started?.secureHosts.orEmpty(), started?.dashboard)) {
-            // The HA host must be in dom.securecontext.allowlist (mic), which Gecko reads at startup, and the legacy
-            // engine holds every page to the dashboard's origin, which it takes once (#198).
-            restartProcess()
-            return
+        if (prefs.loadsFoundAddress && glassworks.screen.testDashboard == null) loadAtItsAddress()
+    }
+
+    /** The engine has the dashboard's address: its host among the secure contexts, and its origin (#198). */
+    private val engineHasAddress: Boolean
+        get() = glassworks.engine.started.let { engineStartWanted() == KioskPrefs.engineStart(it?.secureHosts.orEmpty(), it?.dashboard) }
+
+    /**
+     * Loads the dashboard, where its address may be a new one. Its host must be a secure context (the microphone), which
+     * Gecko can learn while it runs ([dev.glassworks.engine.Engine.readdress]); the page waits for that. Vitro takes the
+     * address once: the app restarts.
+     */
+    private fun loadAtItsAddress() {
+        if (engineHasAddress) return loadDashboard()
+        if (runtime.engine.lockedDown) return restartProcess()
+        // Where the old address showed a page, a new session: Back doesn't lead to it.
+        val leaves = currentUrl?.startsWith("http") == true
+        runtime.engine.readdress(this) { taken ->
+            when {
+                isFinishing || isDestroyed -> if (!taken) glassworks.commandSink?.invoke(Intent().putExtra("restart", true))
+                taken -> { if (leaves) page?.restart(); loadDashboard() }
+                else -> restartProcess()
+            }
         }
-        loadDashboard()
     }
 
     // ---- intents (see app/README.md):
@@ -688,11 +702,10 @@ open class MainActivity : Activity() {
     private fun applyIntent(intent: Intent?, fromNewIntent: Boolean) {
         intent ?: return
         var needsRestart = false
+        var newUrl = false
         intent.getStringExtra("url")?.takeIf { it.isNotBlank() }?.let {
-            val oldStart = prefs.engineStart()
             prefs.urlSetting = it // a URL, or "auto"
-            needsRestart = needsRestart || prefs.engineStart() != oldStart // hosts, or the dashboard's origin (#198)
-            if (fromNewIntent) loadDashboard()
+            newUrl = fromNewIntent
         }
         intent.getStringExtra("ha_discovered")?.let { if (fromNewIntent) onHaFound(it) }
         if (intent.getBooleanExtra("open_settings", false)) glassworks.frame.openSystemSettings(this)
@@ -775,6 +788,7 @@ open class MainActivity : Activity() {
             restartProcess()
             return
         }
+        if (newUrl) loadAtItsAddress()
         if (fromNewIntent && intent.getBooleanExtra("reload", false)) {
             authRedirectGuard.onDashboardLoad()
             page?.reload()
