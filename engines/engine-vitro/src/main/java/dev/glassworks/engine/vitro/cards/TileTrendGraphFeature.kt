@@ -4,6 +4,8 @@
 
 package dev.glassworks.engine.vitro.cards
 
+import dev.glassworks.engine.vitro.ui.drawnBorderDp
+import dev.glassworks.engine.vitro.ui.drawnBorderPx
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Path
@@ -16,14 +18,14 @@ import dev.glassworks.engine.vitro.data.HaText
 import dev.glassworks.engine.vitro.model.text
 import dev.glassworks.engine.vitro.ui.CardSurface
 import dev.glassworks.engine.vitro.ui.ExactOrigin
-import dev.glassworks.engine.vitro.ui.HaGridLayout
 import dev.glassworks.engine.vitro.ui.PausableTimer
 import dev.glassworks.engine.vitro.ui.VitroCardContext
+import dev.glassworks.engine.vitro.ui.whileShown
 import org.json.JSONObject
 
-/** Has every trend graph in this view read the tile's exact top ([TrendGraphFeatureView.readOriginY]), as the tile lays out. */
+/** Has every feature in this view that draws from the tile's exact top read it ([ReadsTileOriginY]), as the tile lays out. */
 internal fun View.readTrendGraphOrigins(card: View = this) {
-    if (this is TrendGraphFeatureView) readOriginY(card) else if (this is android.view.ViewGroup) for (i in 0 until childCount) getChildAt(i).readTrendGraphOrigins(card)
+    if (this is ReadsTileOriginY) readOriginY(card) else if (this is android.view.ViewGroup) for (i in 0 until childCount) getChildAt(i).readTrendGraphOrigins(card)
 }
 
 /**
@@ -43,7 +45,7 @@ internal fun View.readTrendGraphOrigins(card: View = this) {
  * (`supportsTrendGraphCardFeature`): any other entity draws nothing, but the feature keeps its 42 px (the view is
  * [View.INVISIBLE]): its host is `height: var(--feature-height)` whatever it renders, so HA's tile keeps the room.
  */
-internal class TrendGraphFeatureView(private val ctx: VitroCardContext, config: JSONObject, private val entityId: String) : View(ctx.context) {
+internal class TrendGraphFeatureView(private val ctx: VitroCardContext, config: JSONObject, private val entityId: String) : View(ctx.context), ReadsTileOriginY {
     /**
      * `hours_to_show ?? 24`: only an absent or null value is the default. A quoted number (`"6"`, which the compat rule
      * lets through as a number) is that number, as HA's arithmetic (`hourToShow * HOUR`) coerces it.
@@ -97,8 +99,9 @@ internal class TrendGraphFeatureView(private val ctx: VitroCardContext, config: 
     private var history: List<HistoryState>? = null
 
     /**
-     * A refusal that came before HA's components were known (a kept dashboard drawn before `get_config`): HA's own
-     * graph never asks then, so it isn't final. Once the components are known, [recheck] asks again, or not at all.
+     * A refusal that came before HA's components were known (its `get_config` was refused or is late; a kept dashboard
+     * waits for answers that come after it): HA's own graph never asks then, so it isn't final. Once the components are
+     * known, [recheck] asks again, or not at all.
      */
     private var refusedBlind = false
     private var stream: HaGraph.Stream? = null
@@ -187,7 +190,7 @@ internal class TrendGraphFeatureView(private val ctx: VitroCardContext, config: 
         val s = HaGraph.Stream(hoursToShow)
         stream = s
         val blind = components == null
-        unsubscribe = ctx.subscribeWsFresh({
+        unsubscribe = ctx.whileShown.subscribeWsFresh({
             HaGraph.historyStreamMessage(listOf(entityId), hoursToShow, ctx.now()) { ctx.store[it] != null }
         }, { ev, first ->
             ctx.main.post {
@@ -284,8 +287,7 @@ internal class TrendGraphFeatureView(private val ctx: VitroCardContext, config: 
     /** Tests: whether the history has arrived (else the loading line, from the state). */
     internal val hasHistoryForTests: Boolean get() = history != null
 
-    private val clip = Path()
-    private val clipRect = RectF()
+    private val round = RoundClip(this)
 
     /**
      * How far GeckoView draws the path off where this view draws it at a whole card top, whole device px. GeckoView
@@ -298,7 +300,7 @@ internal class TrendGraphFeatureView(private val ctx: VitroCardContext, config: 
     private var originShiftY = 0
 
     /** Reads [originShiftY] in [card], where the tile now sits, and redraws for a new one. Layout only, no allocation. */
-    internal fun readOriginY(card: View) {
+    override fun readOriginY(card: View) {
         val exact = exactTopIn(card)
         val shift = if (exact.isNaN()) 0 else ExactOrigin.ofY(card).let { f -> ExactOrigin.snap(f, exact) - ExactOrigin.snap(0f, exact) }
         if (shift == originShiftY) return
@@ -328,38 +330,21 @@ internal class TrendGraphFeatureView(private val ctx: VitroCardContext, config: 
      * this doesn't know, so it's drawn where the view lays it out.
      */
     private fun exactTopIn(card: View): Double {
-        var row: View = this
-        var column: View = this
-        while (true) {
-            val up = column.parent as? View ?: return Double.NaN
-            if (up === card) break
-            row = column
-            column = up
-        }
-        val col = column as? android.view.ViewGroup ?: return Double.NaN
-        val at = col.indexOfChild(row)
-        // The column's first row is the info row: an inline graph.
-        if (at <= 0) return Double.NaN
-        var rows = 1
-        for (i in at + 1 until col.childCount) if (col.getChildAt(i).visibility != GONE) rows++
-        // NaN for a slot of the card's own height (`rows: auto`).
-        val height = (card.layoutParams as? HaGridLayout.LayoutParams)?.fixedExact ?: return Double.NaN
+        val below = featureHeightToBottomCss(card)
+        if (below == 0f) return Double.NaN
+        val height = if (card is TileCardView) card.tileExactCardHeightPx() else Double.NaN
         if (height.isNaN()) return Double.NaN
         val surface = card as? CardSurface
         val mod = surface?.activeCardMod
-        // A card card_mod pins or sizes itself: `height` (`auto` too, its content's height, not the slot's), `min-height`.
-        if (mod != null && (mod.positionFixed || mod.fixedHeight != null || mod.minHeight != null)) return Double.NaN
         val border = surface?.drawnBorderBottomPx ?: 0
+        val theme = surface?.cardTheme ?: ctx.theme
         val modBorder = mod?.borderWidthDp
         val borderCss = when {
             modBorder != null && CardSurface.borderPx(modBorder, dp) == border -> modBorder
-            CardSurface.borderPx(ctx.theme.cardBorderWidthDp, dp) == border -> ctx.theme.cardBorderWidthDp
+            theme.drawnBorderPx(dp) == border -> theme.drawnBorderDp
             else -> border / dp
         }
-        val pad = surface?.cssPaddingBottomPx ?: 0
-        val modPad = mod?.paddingInsets?.bottom ?: mod?.paddingDp
-        val padCss = if (modPad != null && ctx.px(modPad) == pad) modPad else pad / dp
-        return height - (borderCss + padCss + rows * (FEATURE_HEIGHT_CSS + FEATURE_GAP_CSS)) * dp.toDouble()
+        return height - exactPaddingBottomPx(card, ctx) - (borderCss + below) * dp.toDouble()
     }
 
     /** Tests: the whole px the path is drawn off this view's top. */
@@ -379,12 +364,8 @@ internal class TrendGraphFeatureView(private val ctx: VitroCardContext, config: 
         }
         val l = line ?: return
         // `border-bottom-left-radius: 8px; border-bottom-right-radius: 8px; overflow: hidden`.
-        val r = 8f * dp
-        clipRect.set(0f, 0f, width.toFloat(), height.toFloat())
-        clip.reset()
-        clip.addRoundRect(clipRect, floatArrayOf(0f, 0f, 0f, 0f, r, r, r, r), Path.Direction.CW)
         canvas.save()
-        canvas.clipPath(clip)
+        round.clipBottom(canvas, 8f * dp)
         canvas.translate(0f, originShiftY.toFloat())
         fill?.let { canvas.drawPath(it, fillPaint) }
         canvas.drawPath(l, linePaint)

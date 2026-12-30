@@ -70,8 +70,16 @@ internal object FallbackReturn {
      * A sign-in callback, HA's dashboard editor or its More Info dialog (a script's fields) on the page at [url]: the
      * user is in the middle of something there, which neither a hand-back nor a reconnect's retry may reload.
      */
-    fun inFrontendWorkflow(url: String): Boolean {
-        val query = runCatching { java.net.URI(url).rawQuery }.getOrNull().orEmpty()
-        return "auth_callback" in query || "edit=" in query || "more-info-entity-id=" in query
+    fun inFrontendWorkflow(url: String): Boolean = FrontendLinks.queryParams(url).any { (k, v) ->
+        k == "auth_callback" || (k == "edit" && v == "1") || (k == "more-info-entity-id" && v.isNotEmpty())
     }
+}
+
+/** Back steps a page keeps. */
+private const val MAX_HISTORY = 50
+
+/** Records [url] for back; a wall panel runs for months, so only the last [MAX_HISTORY] are kept. */
+internal fun ArrayDeque<String>.rememberPage(url: String) {
+    addLast(url)
+    while (size > MAX_HISTORY) removeFirst()
 }

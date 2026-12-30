@@ -12,12 +12,17 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import dev.glassworks.engine.vitro.model.CardConfig
 import dev.glassworks.engine.vitro.theme.ThemeResolver
+import dev.glassworks.engine.vitro.ui.A11yRole
 import dev.glassworks.engine.vitro.ui.CardSurface
 import dev.glassworks.engine.vitro.ui.ExactHeight
 import dev.glassworks.engine.vitro.ui.MeasuresFromOriginY
+import dev.glassworks.engine.vitro.ui.VitroAccess
 import dev.glassworks.engine.vitro.ui.VitroCardContext
+import dev.glassworks.engine.vitro.ui.bindHaActions
+import dev.glassworks.engine.vitro.ui.hasConfiguredAction
 import dev.glassworks.engine.vitro.ui.pageRtl
 import dev.glassworks.engine.vitro.ui.setCssLetterSpacing
+import dev.glassworks.engine.vitro.ui.whileShown
 import kotlin.math.roundToInt
 
 /**
@@ -26,31 +31,27 @@ import kotlin.math.roundToInt
  * are dropped), then the browser defaults, HA's markdown styles and the card's card-mod sheets. The card's `"."`
  * sheet styles `ha-card` and `ha-markdown` (and its custom properties, such as `--card-text-align`, flow into the
  * Markdown); the `"ha-markdown$"` sheet styles the rendered elements. Templates in the content and in either sheet
- * re-render the card when they change. `text_only: true` drops the card surface and pads `2px 4px`, like HA.
+ * re-render the card when they change. Vitro doesn't ask for `strict` templates as HA's card does: with it a misspelled
+ * variable empties the whole card, without it the rest of the text shows with a blank there. On purpose (#3738). `text_only: true` drops the card surface and pads `2px 4px`, like HA.
  */
 class MarkdownCardView(ctx: VitroCardContext, config: CardConfig) : CardSurface(ctx), ExactHeight, MeasuresFromOriginY {
     private val column: LinearLayout
+    private val header: TextView?
+    private val titleText = config.title
     private var hostInsetsPx = 0f
 
     /**
-     * The card's exact height, into the next card (#2912): one block's (a paragraph or a heading: a line, or a box of
-     * one line), as its root column stacks it ([MdColumn], #2647), and the card's paddings. None with a header, a
-     * failure, a slot that stretched the card past its content, or more than one block: a masonry column then lays its
-     * earlier cards out again for each chunk of a sliced build (MasonrySlicesTest), so a card of several blocks hands
-     * on whole px, as on main (#3244).
+     * The card's exact height, into the next card (#2912, #3244): its blocks' as its root column stacks them ([MdColumn],
+     * #2647), the header's (its 28.8 CSS px line and its paddings) and the card's paddings. None with a failure, or in a
+     * slot that stretched the card past its content.
      */
     override val exactHeightPx: Float
         get() {
-            if (hasHeader || body.childCount != 1 || failure != null || getChildAt(0) !== column) return Float.NaN
+            if (body.childCount != 1 || failure != null || getChildAt(0) !== column) return Float.NaN
             // A stretched slot owns its height. The content's fraction no longer applies.
             if (column.measuredHeight + paddingTop + paddingBottom != measuredHeight) return Float.NaN
-            val root = body.getChildAt(0) as? MdColumn ?: return Float.NaN
-            val block = root.getChildAt(0)?.takeIf { root.childCount == 1 } ?: return Float.NaN
-            // One block: its line, or a box of one line without a height of its own (a box can impose one, or nest blocks).
-            if (block !is TextView && (block !is MdBox || block.childCount != 1 || block.cssHeight != null || block.getChildAt(0) !is TextView)) return Float.NaN
-            val content = root.stack.exactHeight
-            if (content.isNaN()) return Float.NaN
-            return paddingTop + paddingBottom + hostInsetsPx + content
+            val content = (body.getChildAt(0) as? MdColumn)?.stack?.exactHeight ?: return Float.NaN
+            return paddingTop + paddingBottom + (header?.exactTextPx(1.2f * header.textSize) ?: 0f) + hostInsetsPx + content
         }
 
     /** The `ha-markdown-element` box the rendered content fills, rebuilt on each update. */
@@ -87,16 +88,34 @@ class MarkdownCardView(ctx: VitroCardContext, config: CardConfig) : CardSurface(
             // baseline 33 down, put the title a px high and everything under it 1.2 px high
             // (x-census-markdown-titled-sections-full-width, #1437). As the glance card's, a word wider than the card
             // stays whole ([CssBlockText], #1440).
-            column.addView(cssBlockText(ctx, 24f, ctx.theme.primaryTextColor).apply {
+            header = cssBlockText(ctx.headerText(), ctx.titleSize(), ctx.titleColor()).apply {
+                tag = CARD_TITLE
                 text = config.title
                 setCssLetterSpacing(-0.012f)
                 setPadding(ctx.px(16f), ctx.px(20f), ctx.px(16f), ctx.px(24f))
-                lineBox(ctx, this, 24f, 1.2f, gecko = true)
-            }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+                lineBox(ctx, this, ctx.titleSize(), 1.2f, gecko = true)
+            }
+            column.addView(header, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        } else {
+            header = null
         }
         host.addView(body, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         column.addView(host, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         addView(column, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+
+        // hui-markdown-card: interactive whenever any action is configured and not `none` (#3354). Links inside the
+        // rendered text take gestures that start on a link ([MdLinkSpan.Touch]), so tapping, double-tapping, or
+        // long-pressing a link never triggers the card's own actions.
+        val interactive = hasConfiguredAction(config.raw, "tap_action") ||
+            hasConfiguredAction(config.raw, "hold_action") ||
+            hasConfiguredAction(config.raw, "double_tap_action")
+        if (interactive) {
+            bindHaActions(ctx, config.raw, config.entity, defaultTap = "none", defaultHold = "none")
+            isClickable = true
+            isFocusable = true
+            applyCardRipple(this, if (textOnly) 0f else ctx.theme.cardBorderRadiusDp * ctx.dp, ctx.theme.dark) { cardRipple(ctx.secondaryInk) }
+            VitroAccess.role(this, A11yRole.BUTTON)
+        }
 
         val cardMod = config.raw.optJSONObject("card_mod")
         ThemeResolver.cardStyle(config.raw, ctx.theme.vars)?.takeIf { !isTemplate(it) }?.let { css ->
@@ -105,10 +124,20 @@ class MarkdownCardView(ctx: VitroCardContext, config: CardConfig) : CardSurface(
         }
         ThemeResolver.cardModSheet(cardMod, "ha-markdown$")?.let { css ->
             if (isTemplate(css)) {
-                renewing { ctx.subscribeTemplate(css) { rendered -> ctx.main.post { setMarkdownCss(rendered) } } }
+                renewing { ctx.subscribeCardModTemplate(css, config.source, ::setMarkdownCss) }
             } else {
                 markdownCss = css
                 markdownSheet = MdSheet.parse(css)
+            }
+        }
+        if (ctx.scope.colors != null) {
+            var inherited = ctx.markdownVars()
+            ctx.onColors(host) {
+                val now = ctx.markdownVars()
+                if (inherited != now) {
+                    inherited = now
+                    rerender()
+                }
             }
         }
         val rawContent = config.raw.optString("content", "")
@@ -129,7 +158,7 @@ class MarkdownCardView(ctx: VitroCardContext, config: CardConfig) : CardSurface(
                     user = name
                     unsubscribe?.invoke()
                     val template = withTemplateCardVariables(rawContent, null, null, name, config.raw)
-                    unsubscribe = ctx.subscribeTemplate(template) { rendered ->
+                    unsubscribe = ctx.whileShown.subscribeTemplate(template) { rendered ->
                         ctx.main.post {
                             // An old user or a detached card can still have a result in the main queue.
                             if (generation == current && unsubscribe != null && rendered != content) {
@@ -279,6 +308,12 @@ class MarkdownCardView(ctx: VitroCardContext, config: CardConfig) : CardSurface(
             """.trimIndent(),
         )
     }
+}
+
+/** A live answer replaces the build-time variables, including when it withdraws one. */
+internal fun VitroCardContext.markdownVars(): Map<String, String?> {
+    scope.colors?.let { return buildMap { it.current().copyLocalInto(this) } }
+    return if (cardVars.isEmpty()) emptyMap() else cardVars.mapValues { (_, v) -> v.takeUnless { it.equals("initial", true) } }
 }
 
 internal object MarkdownCardSpec : CardSpec(

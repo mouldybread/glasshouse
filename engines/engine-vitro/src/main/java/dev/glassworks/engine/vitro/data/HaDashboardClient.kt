@@ -6,6 +6,7 @@ package dev.glassworks.engine.vitro.data
 
 import dev.glassworks.auth.HaSocket
 import dev.glassworks.engine.vitro.VitroClock
+import dev.glassworks.engine.vitro.energy.EnergyPrefs
 import dev.glassworks.engine.vitro.model.DashboardConfig
 import dev.glassworks.engine.vitro.model.DashboardSummary
 import dev.glassworks.engine.vitro.model.LovelaceResource
@@ -23,75 +24,6 @@ enum class ServiceCallOutcome { ACCEPTED, REFUSED, UNKNOWN }
 
 /** History point `(timestampEpochSec, numericValue)` for native sparkline/history-graph cards. */
 data class HistoryPoint(val epochSec: Double, val value: Double)
-
-/**
- * One entry of a `weather/subscribe_forecast` list: `datetime`, `condition`, high/low temperature and precipitation,
- * and a twice-daily/hourly entry's `is_daytime` (null when the entry has none).
- */
-data class ForecastDay(
-    val datetime: String,
-    val condition: String?,
-    val temperature: Double?,
-    val templow: Double?,
-    val precipitation: Double?,
-    val precipitationProbability: Double?,
-    val isDaytime: Boolean? = null,
-    val isDaytimeNull: Boolean = false,
-) {
-    companion object {
-        fun parse(o: JSONObject): ForecastDay = ForecastDay(
-            datetime = if (o.isNull("datetime")) "" else o.optString("datetime", ""),
-            condition = if (o.isNull("condition")) null else o.optString("condition", "").ifEmpty { null },
-            temperature = o.optNumber("temperature"),
-            templow = o.optNumber("templow"),
-            precipitation = o.optNumber("precipitation"),
-            precipitationProbability = o.optNumber("precipitation_probability"),
-            isDaytime = if (o.has("is_daytime") && !o.isNull("is_daytime")) o.optBoolean("is_daytime") else null,
-            isDaytimeNull = o.has("is_daytime") && o.isNull("is_daytime"),
-        )
-
-        fun parse(m: Map<*, *>): ForecastDay = ForecastDay(
-            datetime = m["datetime"]?.toString().orEmpty(),
-            condition = m["condition"]?.toString()?.ifEmpty { null },
-            temperature = m.optNumber("temperature"),
-            templow = m.optNumber("templow"),
-            precipitation = m.optNumber("precipitation"),
-            precipitationProbability = m.optNumber("precipitation_probability"),
-            isDaytime = m["is_daytime"] as? Boolean,
-            isDaytimeNull = m.containsKey("is_daytime") && m["is_daytime"] == null,
-        )
-
-        fun parseList(arr: JSONArray?): List<ForecastDay> {
-            if (arr == null) return emptyList()
-            return (0 until arr.length()).mapNotNull { i -> arr.optJSONObject(i)?.let(::parse) }
-        }
-
-        /**
-         * Parses a weather entity's legacy `forecast` attribute: either the `List<Map<*, *>>` that [EntityStore]
-         * unwraps from incoming HA state JSON, or a raw `JSONArray`. Returns null when [value] is neither.
-         */
-        fun parseAttribute(value: Any?): List<ForecastDay>? = when (value) {
-            is JSONArray -> parseList(value)
-            is List<*> -> value.mapNotNull { item ->
-                when (item) {
-                    is JSONObject -> parse(item)
-                    is Map<*, *> -> parse(item)
-                    else -> null
-                }
-            }
-            else -> null
-        }
-
-        private fun JSONObject.optNumber(key: String): Double? =
-            if (has(key) && !isNull(key)) optDouble(key).takeIf { it.isFinite() } else null
-
-        private fun Map<*, *>.optNumber(key: String): Double? = when (val v = this[key]) {
-            is Number -> v.toDouble().takeIf { it.isFinite() }
-            is String -> v.trim().toDoubleOrNull()?.takeIf { it.isFinite() }
-            else -> null
-        }
-    }
-}
 
 /**
  * Native Home Assistant WebSocket data plane for Vitro.
@@ -136,6 +68,8 @@ class HaDashboardClient(
      * thread. A test passes a clock it moves itself.
      */
     scheduler: ((delayMs: Long, block: () -> Unit) -> Boolean)? = null,
+    /** Process-wide sign-in number (`HaAuth.signInGeneration`) this client was created for; null when untracked. */
+    val signIn: Long? = null,
 ) {
     interface Listener {
         fun onConnected(haVersion: String) {}
@@ -148,6 +82,8 @@ class HaDashboardClient(
         fun onResources(resources: List<LovelaceResource>) {}
         fun onThemes(catalog: ThemeCatalog) {}
         fun onDashboardConfig(urlPath: String?, config: DashboardConfig) {}
+        /** Fresh Energy preferences read while the Energy panel is active. */
+        fun onEnergyPrefs(prefs: EnergyPrefs) {}
 
         /**
          * Home Assistant answered `lovelace/config` for [urlPath] with an error ([code]): [CONFIG_NOT_FOUND] for a path
@@ -167,6 +103,9 @@ class HaDashboardClient(
          * [onDashboardConfigFailed], or after a config was handed on, when HA's panels change and it no longer is one.
          */
         fun onDashboardRefused(urlPath: String?) {}
+
+        /** Someone saved the dashboard at [urlPath] (null: the default one), on screen or not (`lovelace_updated`). */
+        fun onDashboardEdited(urlPath: String?) {}
 
         /**
          * Home Assistant has said, on this connection, who the user is and which panels they have ([mayOpen] answers
@@ -264,18 +203,20 @@ class HaDashboardClient(
         displayIds = { entities.displayIds() },
     )
 
-    /**
-     * The entity states ([HaEntitySync]): which entities the page follows, their `subscribe_entities`, and the
-     * snapshots and diffs written to [store]. A first snapshot loads its entities' display data
-     * ([HaBootstrapMetadata.loadDisplayFor]).
-     */
+    /** Invoked on the reader thread (under no lock) once every live `subscribe_entities` part has settled. */
+    @Volatile internal var onEntitySnapshotsSettled: (() -> Unit)? = null
+
+    /** The entity states ([HaEntitySync]): followed ids, `subscribe_entities`, and snapshots written to [store]. */
     private val entities: HaEntitySync = HaEntitySync(
         store = store,
         transport = transport,
         closed = closed,
         storeWriteLock = storeWriteLock,
+        separateFailures = { HaRelease.has(HaChange.ENTITY_LOADING, metadata.haVersion) },
         onSnapshot = { ids -> metadata.loadDisplayFor(ids) },
         onEveryEntityTooLarge = { listener.onEveryEntityTooLarge() },
+        onSnapshotsSettled = { onEntitySnapshotsSettled?.invoke() },
+        viewSnapshots = listener as? ViewSnapshotListener,
     )
 
     /**
@@ -293,12 +234,16 @@ class HaDashboardClient(
     /** The signed-in HA user from `auth/current_user` (`id`, `name`, `is_admin`, ...); empty until it arrives. */
     val currentUser: JSONObject get() = metadata.currentUser
 
+    /** [currentUser]'s `id` while a connection that has named the user lasts; [currentUser] keeps the last confirmed record. */
+    val knownUserId: String? get() = metadata.knownUserId
+
     /**
      * `lovelace/dashboards/list` as Home Assistant last answered it on this connection, for the panel's Dashboard select
      * ([Listener.onDashboards]); null until it has, or when it refused. Who may open which is [mayOpen]'s.
      */
     val dashboards: List<DashboardSummary>? get() = metadata.dashboards
     internal fun fetchResources() = metadata.fetchResources()
+    internal fun seedExtraModules(urls: List<String>) = metadata.seedExtraModules(urls)
     internal fun panels() = metadata.panels
 
     /**
@@ -312,6 +257,9 @@ class HaDashboardClient(
 
     /** Whether [mayOpen] answers from what Home Assistant said on this connection ([Listener.onAccessKnown]). */
     fun accessKnown(): Boolean = metadata.accessKnownNow()
+
+    /** The connection of now: each new one has another number. Null while there's none to send on. */
+    val connection: Int? get() = transport.generation.takeIf { transport.isAuthenticated }
 
     /** Sends an arbitrary HA WebSocket command (used by Tier 3 custom card `hass.callWS` bridge). */
     fun callWs(msg: JSONObject, done: (success: Boolean, result: Any?, error: JSONObject?) -> Unit) {
@@ -345,10 +293,11 @@ class HaDashboardClient(
     }
 
     /** Switches the entity subscription to [entityIds] alone, for one view ([followEntities], not additive). */
-    fun subscribeViewEntities(entityIds: Set<String>) = followEntities(entityIds)
+    fun subscribeViewEntities(entityIds: Set<String>?) = followEntities(entityIds)
 
     /**
-     * Follows [entityIds] (empty: every entity) from now on, on this connection and the next ones.
+     * Follows [entityIds] from now on, on this connection and the next ones: null for every entity, none for an empty set
+     * (a dashboard that names no entity must not bring a whole Home Assistant's states to a small panel).
      *
      * [first] are the ones the view on screen needs: a new subscription asks for them on their own first, so their
      * snapshot (and the view's first build, which waits for it) doesn't wait for the rest. The rest follow in a
@@ -360,8 +309,15 @@ class HaDashboardClient(
      * dashboard): then the subscription is replaced. Not additive, anything but exactly [entityIds] is replaced (one
      * view's scope). A wish to follow every entity, or to stop, always replaces.
      */
-    fun followEntities(entityIds: Set<String>, first: Set<String> = emptySet(), additive: Boolean = false) =
+    fun followEntities(entityIds: Set<String>?, first: Set<String> = emptySet(), additive: Boolean = false) =
         entities.followEntities(entityIds, first, additive)
+
+    /**
+     * Follows [entityIds] beside the page's until the returned handle is called (a More Info dialog's group members):
+     * those nothing else follows, in one `subscribe_entities` of their own, on this connection and the next ones. Then it
+     * ends, and the states only it brought leave the store. Any thread.
+     */
+    fun followWhile(entityIds: Set<String>): () -> Unit = entities.followWhile(entityIds)
 
     /**
      * Asks now for [entityIds]' missing display data (state words, icons), as their snapshot would, for More Info of an
@@ -380,8 +336,14 @@ class HaDashboardClient(
      * for them (VitroView.holdFirstBuildForStatesMs); the page's own call for that view, later, finds them followed and
      * sends nothing. Returns whether it followed them.
      */
-    fun followEntitiesIfUnscoped(entityIds: Set<String>, first: Set<String>): Boolean =
+    fun followEntitiesIfUnscoped(entityIds: Set<String>?, first: Set<String>): Boolean =
         entities.followEntitiesIfUnscoped(entityIds, first)
+
+    internal fun allowsRoomLights(generation: Int, ids: JSONArray?) = metadata.allowsRoomLights(generation, ids)
+    /** Current entity-scope checks and pending-snapshot status ([HaEntitySync]). */
+    internal fun coversEntity(id: String): Boolean = entities.coversEntity(id)
+    internal fun coversAny(ids: Set<String>): Boolean = entities.coversAny(ids)
+    internal fun hasPendingEntitySnapshots(): Boolean = entities.hasPendingSnapshots()
 
     /**
      * The page shows [urlPath] again without asking: an answer still on its way for another path is dropped, and
@@ -410,6 +372,12 @@ class HaDashboardClient(
 
     internal fun callServiceWithOutcome(
         domain: String, service: String, serviceData: JSONObject?, target: JSONObject?, done: (ServiceCallOutcome) -> Unit,
+    ) = callServiceWithError(domain, service, serviceData, target) { outcome, _ -> done(outcome) }
+
+    /** [callServiceWithOutcome] with HA's error object beside a refusal, for a dialog that shows it in place. */
+    internal fun callServiceWithError(
+        domain: String, service: String, serviceData: JSONObject?, target: JSONObject?, expectedGen: Int? = null,
+        done: (ServiceCallOutcome, JSONObject?) -> Unit,
     ) {
         val msg = JSONObject().put("type", "call_service").put("domain", domain).put("service", service)
         if (serviceData != null) msg.put("service_data", serviceData)
@@ -419,14 +387,14 @@ class HaDashboardClient(
             val lost = error == null || isTransportError(res)
             // HA counts a restart or core update that takes the connection with it as successful.
             if (res.optBoolean("success", false) || (lost && ServiceCallFailure.willDisconnect(domain, service, serviceData))) {
-                done(ServiceCallOutcome.ACCEPTED)
+                done(ServiceCallOutcome.ACCEPTED, null)
                 return
             }
-            done(if (lost) ServiceCallOutcome.UNKNOWN else ServiceCallOutcome.REFUSED)
+            done(if (lost) ServiceCallOutcome.UNKNOWN else ServiceCallOutcome.REFUSED, error.takeIf { !lost })
             if (!closed.get()) reportServiceFailure(domain, service, if (lost) null else error)
         }
         // Not queued (no connection): the caller hears it now, so an optimistic write rolls back.
-        if (transport.request(msg) { res -> answered(res) } <= 0) answered(JSONObject().put("success", false))
+        if (transport.request(msg, expectedGen = expectedGen) { res -> answered(res) } <= 0) answered(JSONObject().put("success", false))
     }
 
     /**
@@ -455,45 +423,25 @@ class HaDashboardClient(
         if (sent <= 0) tell(null)
     }
 
+    private val history = HistoryReads(transport)
+
     /**
-     * Fetches numeric history points for [entityIds] over the last [hoursToShow] hours, once, with
-     * `history/history_during_period`: the whole window in one answer. (`history/stream`'s first event can leave out
-     * a change the recorder hasn't committed yet, which only a later catch-up event carries.) A failed request calls
-     * nothing back.
+     * Fetches numeric history points for [entityIds] over the last [hoursToShow] hours, once ([HistoryReads]). It asks up to a
+     * minute from now: a panel whose clock is behind Home Assistant's still gets the newest change.
      */
     fun fetchHistory(entityIds: List<String>, hoursToShow: Int = 24, onPoints: (Map<String, List<HistoryPoint>>) -> Unit) {
-        if (entityIds.isEmpty()) return
         val nowMs = VitroClock.now()
-        val startMs = nowMs - hoursToShow.coerceAtLeast(1) * 3_600_000L
-        val msg = JSONObject()
-            .put("type", "history/history_during_period")
-            .put("entity_ids", JSONArray(entityIds))
-            .put("start_time", formatIsoUtc(startMs))
-            .put("end_time", formatIsoUtc(nowMs + 60_000L))
-            .put("minimal_response", true)
-            .put("no_attributes", true)
-            .put("significant_changes_only", false)
-        transport.request(msg) { res ->
-            if (!res.optBoolean("success", false)) return@request
-            val statesObj = res.optJSONObject("result") ?: return@request
-            val out = LinkedHashMap<String, List<HistoryPoint>>()
-            val keys = statesObj.keys()
-            while (keys.hasNext()) {
-                val eid = keys.next()
-                val arr = statesObj.optJSONArray(eid) ?: continue
-                val pts = ArrayList<HistoryPoint>(arr.length())
-                val numericOnly = eid.startsWith("sensor.") || eid.startsWith("number.") || eid.startsWith("input_number.")
-                for (i in 0 until arr.length()) {
-                    val p = arr.optJSONObject(i) ?: continue
-                    val raw = if (p.has("s")) p.opt("s") else p.opt("state")
-                    val text = raw?.toString()?.trim().orEmpty()
-                    val value = text.toDoubleOrNull() ?: if (!numericOnly) parseBinaryState(text) else null
-                    if (value != null) pts += HistoryPoint(pointTime(p), value)
-                }
-                if (pts.isNotEmpty()) out[eid] = pts
-            }
-            onPoints(out)
-        }
+        history.fetch(entityIds, nowMs - hoursToShow.coerceAtLeast(1) * 3_600_000L, nowMs + 60_000L, onPoints)
+    }
+
+    /** [fetchHistory] for the [hours] before [endMs]: a graph whose window ends with the day or the hour. */
+    fun fetchHistoryUntil(entityIds: List<String>, hours: Int, endMs: Long, onPoints: (Map<String, List<HistoryPoint>>) -> Unit) =
+        history.fetch(entityIds, endMs - hours.coerceAtLeast(1) * 3_600_000L, endMs, onPoints)
+
+    /** [fetchHistory], or [fetchHistoryUntil] with an [endMs], of one entity whose states [value] reads ([HistoryReads.fetchStates]). */
+    fun fetchStateHistory(entityId: String, hours: Int, endMs: Long?, value: (String) -> Double?, onPoints: (List<HistoryPoint>) -> Unit) {
+        val end = endMs ?: VitroClock.now()
+        history.fetchStates(entityId, end - hours.coerceAtLeast(1) * 3_600_000L, endMs ?: (end + 60_000L), value, onPoints)
     }
 
     /**
@@ -511,21 +459,6 @@ class HaDashboardClient(
                 onForecast(ev.optJSONArray("forecast")?.let(ForecastDay::parseList).orEmpty())
             }
         }, {})
-    }
-
-    private fun parseBinaryState(state: String): Double? = when (state.lowercase(java.util.Locale.ROOT)) {
-        "on", "open", "opening", "home", "unlocked", "playing", "heating", "cooling", "active", "detected", "true" -> 1.0
-        "off", "closed", "closing", "not_home", "away", "locked", "idle", "paused", "standby", "clear", "false" -> 0.0
-        else -> null
-    }
-
-    /** Time of a history point: `lu`/`lc` (compressed, epoch seconds) or `last_updated`/`last_changed` (ISO or epoch). */
-    private fun pointTime(p: JSONObject): Double {
-        for (key in arrayOf("lu", "lc", "last_updated", "last_changed")) {
-            val t = EntityStore.parseTimestamp(p.opt(key))
-            if (t > 0.0) return t
-        }
-        return 0.0
     }
 
     /**
@@ -660,7 +593,15 @@ class HaDashboardClient(
     fun watchRegistries(onChange: (JSONObject) -> Unit): () -> Unit = metadata.watchRegistries(onChange)
 
     /** Subscribes to HA's server-side Jinja2 `render_template` (for markdown & mushroom-template-card). */
-    fun subscribeTemplate(template: String, onRendered: (String) -> Unit): () -> Unit {
+    fun subscribeTemplate(template: String, onRendered: (String) -> Unit): () -> Unit =
+        subscribeTemplate(template, onRendered) {}
+
+    /** Like [subscribeTemplate], calling [onError] once if Home Assistant refuses the template. */
+    internal fun subscribeTemplate(
+        template: String,
+        onRendered: (String) -> Unit,
+        onError: (JSONObject?) -> Unit,
+    ): () -> Unit {
         val msg = JSONObject()
             .put("type", "render_template")
             .put("template", template)
@@ -668,7 +609,7 @@ class HaDashboardClient(
         return hold({ JSONObject(msg.toString()) }, { ev, _ ->
             val rendered = ev.opt("result")?.takeIf { it != JSONObject.NULL }?.toString().orEmpty()
             onRendered(rendered)
-        }, {})
+        }, onError)
     }
 
     /**
@@ -787,11 +728,5 @@ class HaDashboardClient(
          */
         fun connectLongLived(url: String, upgradeTimeoutMs: Int = UPGRADE_TIMEOUT_MS): HaSocket =
             HaWsTransport.connectLongLived(url, upgradeTimeoutMs)
-
-        private fun formatIsoUtc(epochMs: Long): String {
-            val fmt = java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", java.util.Locale.US)
-            fmt.timeZone = java.util.TimeZone.getTimeZone("UTC")
-            return fmt.format(java.util.Date(epochMs))
-        }
     }
 }

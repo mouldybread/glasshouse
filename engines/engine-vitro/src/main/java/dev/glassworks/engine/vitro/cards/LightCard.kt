@@ -27,11 +27,16 @@ import dev.glassworks.engine.vitro.data.HaLocale
 import dev.glassworks.engine.vitro.data.HaFormat
 import dev.glassworks.engine.vitro.data.EntityState
 import dev.glassworks.engine.vitro.data.LightColor
+import dev.glassworks.engine.vitro.icons.IconSets
 import dev.glassworks.engine.vitro.model.ActionConfig
 import dev.glassworks.engine.vitro.model.CardConfig
+import dev.glassworks.engine.vitro.model.actionOr
 import dev.glassworks.engine.vitro.ui.A11yRole
 import dev.glassworks.engine.vitro.ui.AdjustableAccess
 import dev.glassworks.engine.vitro.ui.CardSurface
+import dev.glassworks.engine.vitro.ui.DragControl
+import dev.glassworks.engine.vitro.ui.ExactHeight
+import dev.glassworks.engine.vitro.ui.ExactOrigin
 import dev.glassworks.engine.vitro.ui.GeckoTextCut
 import dev.glassworks.engine.vitro.ui.GeckoWrap
 import dev.glassworks.engine.vitro.ui.MdiIconView
@@ -57,25 +62,57 @@ import dev.glassworks.engine.vitro.ui.guardedRunnable
  * while unavailable or unknown, and the name, 16.8 px, pulled up 56 px over the controls. The light button runs
  * `tap_action` (toggle by default) and `hold_action` (more-info); the name has none.
  */
-class LightCardView(ctx: VitroCardContext, private val config: CardConfig) : CardSurface(ctx) {
-    // Both lines sit on HA's 1.6 line height (26.9 px). HA's name is a plain text node in a centered block: a long one
-    // wraps where CSS breaks a line, between words only ([fitName]).
-    private val nameView = extLabel(ctx, 16.8f, ctx.theme.primaryTextColor).apply {
+class LightCardView(ctx: VitroCardContext, private val config: CardConfig) : CardSurface(ctx), ExactHeight, CssMinContent {
+    /** `hui-light-card`: `#controls` (16 px padding) around `#slider` (`min-width: 100px`, `max-width: 200px`), or the name if wider. */
+    override fun minContentWidthPx(): Int {
+        if (col.visibility == GONE) return 0
+        val nameMin = if (nameView.visibility == GONE) 0 else kotlin.math.ceil(PlantReadingsRow.minContent(nameView)).toInt() + ctx.px(32f)
+        return maxOf(ctx.px(132f), nameMin) + paddingLeft + paddingRight
+    }
+
+    override fun minContentExactPx(): Float {
+        if (col.visibility == GONE) return 0f
+        val nameMin = if (nameView.visibility == GONE) 0f else kotlin.math.ceil(PlantReadingsRow.minContent(nameView)) + 32f * ctx.dp
+        return maxOf(132f * ctx.dp, nameMin) + paddingLeft + paddingRight
+    }
+
+    override fun maxContentWidthPx(): Int {
+        if (col.visibility == GONE) return 0
+        val nameMax = if (nameView.visibility == GONE) 0 else kotlin.math.ceil(nameView.paint.measureText(nameText.toString())).toInt() + ctx.px(32f)
+        return maxOf(ctx.px(232f), nameMax) + paddingLeft + paddingRight
+    }
+    // hui-light-card uses 1.2rem for both lines. HA's 14 px root stays fixed when --ha-font-size-m changes.
+    private val labelLinePx = 1.6f * 16.8f * ctx.dp
+    // The name starts where the brightness line ends. Carry its fraction through wrapped lines too.
+    private val nameOrigin = labelLinePx - labelLinePx.roundToInt()
+    private val nameView = extLabel(ctx, 16.8f, ctx.cardInk).apply {
         gravity = Gravity.CENTER
-        minHeight = ctx.px(26.9f)
-        breakStrategy = android.text.Layout.BREAK_STRATEGY_SIMPLE
-        hyphenationFrequency = android.text.Layout.HYPHENATION_FREQUENCY_NONE
+        minHeight = (nameOrigin + labelLinePx).roundToInt()
+        cssWrap()
     }
     private val labels: LinearLayout
+    private val col = LinearLayout(ctx.context).apply { orientation = LinearLayout.VERTICAL }
+
+    override val exactHeightPx: Float
+        get() {
+            val dialPx = (ExactOrigin.exactWidthOf(this) ?: measuredWidth.toFloat()) - paddingLeft - paddingRight - 2 * 16f * ctx.dp
+            return paddingTop + paddingBottom + col.exactColumnPx { c ->
+                // The dial is as wide as its cell leaves it, to a fraction of a px, between its two bounds.
+                if (c !== labels) return@exactColumnPx 2 * 16f * ctx.dp + dialPx.coerceIn(100f * ctx.dp, 200f * ctx.dp)
+                labels.exactColumnPx { if (it === brightnessView) labelLinePx else nameView.exactTextPx(labelLinePx) }
+            }
+        }
 
     /** The name as set (with its line boxes), and the lines [fitName] last made of it for a box of [nameBox] px. */
     private var nameText: CharSequence = ""
     private var nameBox = -1
-    private val brightnessView = extLabel(ctx, 16.8f, ctx.theme.primaryTextColor).apply {
+    private val brightnessView = extLabel(ctx, 16.8f, ctx.cardInk).apply {
         gravity = Gravity.CENTER
-        minHeight = ctx.px(26.9f)
+        minHeight = labelLinePx.roundToInt()
     }
-    private val dial = BrightnessDialView(ctx.context, ctx.theme.activeColor("light"), ctx.theme.disabledTextColor, ctx.theme.stateIconColor, ctx.theme.primaryColor).apply {
+    // `--control-circular-slider-background: var(--slider-track-color)` (hui-light-card.ts), which is `--scrollbar-thumb-color`
+    // where a theme doesn't say otherwise.
+    private val dial = BrightnessDialView(ctx.context, ctx.theme.activeColor("light"), ctx.theme.color("slider-track-color"), ctx.iconInk, ctx.theme.primaryColor).apply {
         minSide = ctx.px(100f)
         maxSide = ctx.px(200f)
     }
@@ -83,7 +120,6 @@ class LightCardView(ctx: VitroCardContext, private val config: CardConfig) : Car
     private var showsBrightness = false
 
     init {
-        val col = LinearLayout(ctx.context).apply { orientation = LinearLayout.VERTICAL }
         // #controls: 16 px around the slider, which sizes itself to the width left ([BrightnessDialView.onMeasure]).
         // `#controls` is a centered flex row and `#slider` keeps its `min-width: 100px`: in a card too narrow for it the
         // dial overflows both sides evenly, over the padding, and only `ha-card { overflow: hidden }` cuts it.
@@ -109,24 +145,31 @@ class LightCardView(ctx: VitroCardContext, private val config: CardConfig) : Car
         // name centered in it, half the difference lower, where Vitro had them at the top.
         addView(col, LayoutParams(MATCH_PARENT, WRAP_CONTENT, Gravity.CENTER_VERTICAL))
         val eid = config.entity
+        ctx.onColors(this) {
+            nameView.setTextColor(ctx.cardInk)
+            brightnessView.setTextColor(ctx.cardInk)
+            dial.recolor(lightButtonColor(eid?.let { ctx.store[it] }))
+        }
         // The more-info button: a 48 px ⋮ in the secondary text color, top right.
         addView(FrameLayout(ctx.context).apply {
             isClickable = true
             contentDescription = HaText.ui("ui.panel.lovelace.editor.action-editor.actions.more-info")
-            addView(MdiIconView(ctx.context).apply { setIcon("mdi:dots-vertical", ctx.theme.secondaryTextColor) },
-                FrameLayout.LayoutParams(ctx.px(24f), ctx.px(24f), Gravity.CENTER))
+            addView(MdiIconView(ctx.context).apply {
+                setIcon("mdi:dots-vertical", ctx.secondaryInk)
+                ctx.onColors(this) { tintColor = ctx.secondaryInk }
+            }, FrameLayout.LayoutParams(ctx.px(24f), ctx.px(24f), Gravity.CENTER))
             setGuardedClickListener { eid?.let(ctx.openMoreInfo) }
             applyHaRipple(this, ctx.px(24f).toFloat(), ctx.theme.dark)
         }, LayoutParams(ctx.px(48f), ctx.px(48f), Gravity.TOP or Gravity.END))
 
         // hui-light-card: the center button runs `tap_action` (toggle unless configured); the name and brightness
         // under it take no taps (the ⋮ button opens More Info).
-        val tap = ActionConfig.parse(config.raw.optJSONObject("tap_action"), "toggle")
+        val tap = config.raw.actionOr("tap_action", "toggle")
         if (eid != null) {
             dial.onToggle = { ctx.performAction(tap, eid) }
             // The same button's hold (`hold_action`, more-info unless configured) and double tap, timed by the dial as
             // HA's action handler times them: the dial reads its own touch, for the brightness ring around it.
-            val hold = ActionConfig.parse(config.raw.optJSONObject("hold_action"), "more-info")
+            val hold = config.raw.actionOr("hold_action", "more-info")
             dial.onHold = if (hold.action == "none") null else ({ ctx.performAction(hold, eid) })
             dial.onDoubleTap = ActionConfig.doubleTap(config.raw)?.let { d -> { ctx.performAction(d, eid) } }
             dial.onBrightness = { pct -> setBrightness(eid, pct) }
@@ -146,8 +189,8 @@ class LightCardView(ctx: VitroCardContext, private val config: CardConfig) : Car
         val value = pct.coerceIn(1, 100)
         val bri = (value * 255.0 / 100).roundToInt().coerceIn(1, 255)
         val current = ctx.store[eid]
-        // An unavailable light takes no write: a release can land before the render that disables the dial.
-        if (current?.isUnavailable == true) return
+        // An unavailable light takes no write (an unknown one does, #3666): a release can land before the render that disables the dial.
+        if (current?.state == "unavailable") return
         ctx.callOptimistic(
             current?.let { it.copy(state = "on", attributes = it.attributes + ("brightness" to bri)) },
             "light", "turn_on", JSONObject().put("entity_id", eid).put("brightness_pct", value),
@@ -167,15 +210,15 @@ class LightCardView(ctx: VitroCardContext, private val config: CardConfig) : Car
     }
 
     private fun render(s: EntityState?) {
-        val name = config.name(s) ?: s?.displayName ?: config.entity.orEmpty()
+        val name = (config.name(s) ?: s?.displayName ?: config.entity.orEmpty()).orNoLine()
         if (nameText.toString() != name) {
             nameView.text = name
             // Every line of a wrapped name on HA's 1.6 line height.
-            lineBox(ctx, nameView, 16.8f, 1.6f)
+            lineBox(ctx, nameView, 16.8f / ctx.theme.fontScale, 1.6f, cumulative = true, origin = nameOrigin)
             nameText = nameView.text
             nameBox = -1
         }
-        // `name: ""`: #info holds the brightness alone, no line for the name.
+        // `name: ""` (or `" "`): #info holds the brightness alone, no line for the name.
         val nameShown = if (name.isEmpty()) GONE else VISIBLE
         if (nameView.visibility != nameShown) nameView.visibility = nameShown
         val on = s?.state == "on"
@@ -197,12 +240,18 @@ class LightCardView(ctx: VitroCardContext, private val config: CardConfig) : Car
         describeDial(s)
     }
 
+    // A column rounds the dial's width independently of the labels' height. Their errors can add up
+    // to more than one pixel, even at this card's natural height (three columns in 1069 px).
+    override var exactAtPx: Int = -1
+        private set
+
     override fun measureCard(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         if (MeasureSpec.getMode(widthMeasureSpec) != MeasureSpec.UNSPECIFIED) {
             val w = MeasureSpec.getSize(widthMeasureSpec)
             fitName(w - paddingLeft - paddingRight - labels.paddingLeft - labels.paddingRight)
         }
         super.measureCard(widthMeasureSpec, heightMeasureSpec)
+        exactAtPx = if (MeasureSpec.getMode(heightMeasureSpec) == MeasureSpec.UNSPECIFIED) measuredHeight else -1
     }
 
     /**
@@ -265,12 +314,14 @@ class LightCardView(ctx: VitroCardContext, private val config: CardConfig) : Car
         val on = s?.state == "on"
         val pct = dial.editPercent ?: s?.brightnessPct
         val dims = s != null && lightSupportsBrightness(s)
-        dial.contentDescription = when {
+        val value = when {
             s == null || s.isUnavailable -> s?.formattedState() ?: "–"
             !on && dial.editPercent == null -> s.formattedState()
             dims && pct != null -> "${HaText.ui("ui.card.light.brightness")} ${HaFormat.formatNumber(pct)}${HaFormat.blankBeforePercent(HaLocale.current)}%"
             else -> s.formattedState()
         }
+        // One target for both the named center button and the slider. Keep the full name even when it wraps or clips.
+        dial.contentDescription = if (nameText.isBlank()) value else "$nameText, $value"
     }
 
     /**
@@ -278,9 +329,12 @@ class LightCardView(ctx: VitroCardContext, private val config: CardConfig) : Car
      * (dimmer with the brightness); the state icon color while off; HA's disabled button color while unavailable.
      */
     private fun lightButtonColor(s: EntityState?): Int = when {
-        s?.state == "unavailable" -> disabledButtonColor(ctx.theme)
-        s?.state == "on" -> stateColorBrightness(s, rgbColor(s) ?: ctx.theme.activeColor("light"))
-        else -> ctx.theme.stateIconColor
+        // ha-button's disabled plain button sets its own color inside .state-unavailable.
+        s?.state == "unavailable" -> inkOpacity(
+            ctx.colorOverride("ha-color-on-disabled-quiet") ?: ctx.theme.color("ha-color-on-disabled-quiet"), 0.5f,
+        )
+        s?.state == "on" -> stateColorBrightness(s, rgbColor(s) ?: ctx.colorOverride("state-light-active-color") ?: ctx.theme.activeColor("light"))
+        else -> ctx.iconInk
     }
 
     companion object {
@@ -302,7 +356,7 @@ class LightCardView(ctx: VitroCardContext, private val config: CardConfig) : Car
          */
         fun disabledButtonColor(theme: dev.glassworks.engine.vitro.theme.ResolvedTheme): Int {
             val c = theme.color("ha-color-on-disabled-quiet")
-            return CardSurface.withAlpha(c, 0.5f)
+            return inkOpacity(c, 0.5f)
         }
     }
 }
@@ -318,10 +372,17 @@ class LightCardView(ctx: VitroCardContext, private val config: CardConfig) : Car
 internal class BrightnessDialView(
     context: Context,
     private val activeColor: Int,
-    private val trackColor: Int,
+    internal val trackColor: Int,
     private val offIconColor: Int,
     private val handleRingColor: Int,
-) : View(context) {
+) : View(context), DragControl {
+    /** The button in the middle turns the light on and off ([onTouchEvent]). */
+    override fun fingerAt(x: Float, y: Float) = when {
+        !enabled -> null
+        hypot(x - width / 2f, y - height / 2f) <= 0.3f * size -> DragControl.Finger.TAPS
+        else -> DragControl.Finger.SLIDES
+    }
+
     private val dp = resources.displayMetrics.density
     private val arcPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
@@ -335,6 +396,14 @@ internal class BrightnessDialView(
     private var on = false
     private var fraction = 0f
     private var tint: Int? = null
+
+    /** A style answer can arrive while the user is dragging the ring. Leave the preview alone. */
+    fun recolor(color: Int) {
+        if (tint == color) return
+        tint = color
+        invalidate()
+    }
+
     private var dims = true
     private var enabled = true
     private var dragFraction: Float? = null
@@ -393,14 +462,16 @@ internal class BrightnessDialView(
         on = isOn
         fraction = frac.coerceIn(0f, 1f)
         basePath = MdiIcons.pathFor(iconName)
+        if (basePath.isEmpty) IconSets.await(this, iconName)
         tint = iconColor
         dims = dimmable
-        val dragEnded = !enabled && touchMode == TOUCH_DRAG
         if (!enabled && touchMode != TOUCH_NONE) {
             // The light went unavailable mid-gesture: the whole gesture ends (no MOVE or UP of it acts later, no hold
             // fires), and the dial waits for a fresh press.
             touchMode = TOUCH_NONE
             removeCallbacks(holdCheck)
+            // It tells the card once the preview is gone, so the card describes what HA reports, not the dropped drag.
+            ring.stop()
             parent?.requestDisallowInterceptTouchEvent(false)
         }
         if (!enabled) {
@@ -408,8 +479,6 @@ internal class BrightnessDialView(
             // A key edit under way ends too: its release must not send (an off light's fallback would turn it on at 1 %).
             access.cancel()
         }
-        // Told once the preview is gone, so the card describes what HA reports, not the dropped drag.
-        if (dragEnded) onDragging?.invoke(null)
         this.enabled = enabled
         isEnabled = enabled
         sentFraction = null
@@ -483,39 +552,70 @@ internal class BrightnessDialView(
         return clamped / SWEEP
     }
 
+    private val ring by lazy(LazyThreadSafetyMode.NONE) { RingTouch(this, dp, rests = true, ::turn, ::drop, ::letGo) }
+
+    /** How far ([x], [y]) is from the middle of the thumb as it's drawn, px. */
+    private fun fromThumb(x: Float, y: Float): Float {
+        val a = Math.toRadians((START_ANGLE + SWEEP * (dragFraction ?: sentFraction ?: if (on) fraction else 0f)).toDouble())
+        return hypot(x - width / 2f - radius * cos(a).toFloat(), y - height / 2f - radius * sin(a).toFloat())
+    }
+
+    private fun turn(x: Float, y: Float) {
+        dragFraction = fractionAt(x, y)
+        onDragging?.invoke(dragPercent())
+        invalidate()
+    }
+
+    private fun drop(x: Float, y: Float) {
+        val pct = percentAt(fractionAt(x, y))
+        onDragging?.invoke(null)
+        // Before the call: a render it triggers at once clears it.
+        sentFraction = fractionOf(pct)
+        dragFraction = null
+        onBrightness?.invoke(pct)
+        invalidate()
+        // TalkBack reads the brightness the drag left, as it does a SeekBar's.
+        VitroAccess.valueChanged(this)
+    }
+
+    /** Nothing was sent: the preview goes first, so the card describes HA's brightness again. */
+    private fun letGo() {
+        dragFraction = null
+        onDragging?.invoke(null)
+        invalidate()
+    }
+
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(event: MotionEvent): Boolean {
         val d = hypot(event.x - width / 2f, event.y - height / 2f)
-        val r = radius
+        // `.light-button { width: 60% }`, round and over the slider.
+        val button = 0.3f * size
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 touchMode = when {
                     !enabled -> TOUCH_NONE
-                    d <= r * 0.55f -> TOUCH_TOGGLE
-                    dims && d <= r * 1.35f && d >= r * 0.6f -> TOUCH_DRAG
+                    d <= button -> TOUCH_TOGGLE
+                    dims && RingTouch.holds(fromThumb(event.x, event.y), size, dp) -> TOUCH_DRAG
                     else -> TOUCH_NONE
                 }
                 if (touchMode == TOUCH_NONE) return false
+                if (touchMode == TOUCH_DRAG) {
+                    ring.start(event, sets = RingTouch.sets(fromThumb(event.x, event.y), size))
+                    return true
+                }
                 parent?.requestDisallowInterceptTouchEvent(true)
                 held = false
                 toggleCancelled = false
                 toggleDownX = event.x
                 toggleDownY = event.y
                 // The light button's hold, timed as HA times it (its release runs it).
-                if (touchMode == TOUCH_TOGGLE) postDelayed(holdCheck, ActionGestures.HOLD_MS)
-                if (touchMode == TOUCH_DRAG) {
-                    dragFraction = fractionAt(event.x, event.y)
-                    onDragging?.invoke(dragPercent())
-                    invalidate()
-                }
+                postDelayed(holdCheck, ActionGestures.HOLD_MS)
                 return true
             }
             MotionEvent.ACTION_MOVE -> if (touchMode == TOUCH_DRAG) {
-                dragFraction = fractionAt(event.x, event.y)
-                onDragging?.invoke(dragPercent())
-                invalidate()
+                ring.on(event)
             } else if (touchMode == TOUCH_TOGGLE &&
-                (d > r * 0.6f || hypot(event.x - toggleDownX, event.y - toggleDownY) > ActionGestures.TOUCH_SLOP_PX * resources.displayMetrics.density)
+                (d > button || hypot(event.x - toggleDownX, event.y - toggleDownY) > ActionGestures.TOUCH_SLOP_PX * resources.displayMetrics.density)
             ) {
                 // HA's action handler on the button: a finger that moves past its slop (or off the button) is a drag,
                 // held or not, and its release runs nothing.
@@ -525,37 +625,22 @@ internal class BrightnessDialView(
             }
             MotionEvent.ACTION_UP -> {
                 removeCallbacks(holdCheck)
-                if (touchMode == TOUCH_DRAG) onDragging?.invoke(null)
-                when (touchMode) {
-                    TOUCH_DRAG -> dragFraction?.let {
-                        val pct = percentAt(it)
-                        // Before the call: a render it triggers at once clears it.
-                        sentFraction = fractionOf(pct)
-                        onBrightness?.invoke(pct)
-                        // TalkBack reads the brightness the drag left, as it does a SeekBar's.
-                        VitroAccess.valueChanged(this)
-                    }
-                    // A hold runs on release. One path for a tap, a keyboard and TalkBack: performClick toggles; with a
-                    // double tap, a touch's tap waits for a second one first.
-                    TOUCH_TOGGLE -> when {
-                        toggleCancelled -> Unit
-                        held -> if (enabled) onHold?.invoke()
-                        d <= r * 0.6f -> ActionGestures.tapped(this, onDoubleTap?.let { dt -> { if (enabled) dt() } }) { performClick() }
-                    }
+                // A hold runs on release. One path for a tap, a keyboard and TalkBack: performClick toggles; with a
+                // double tap, a touch's tap waits for a second one first.
+                if (touchMode == TOUCH_DRAG) ring.on(event)
+                else if (touchMode == TOUCH_TOGGLE && !toggleCancelled) {
+                    if (held) { if (enabled) onHold?.invoke() }
+                    else if (d <= button) ActionGestures.tapped(this, onDoubleTap?.let { dt -> { if (enabled) dt() } }) { performClick() }
                 }
-                dragFraction = null
                 touchMode = TOUCH_NONE
                 parent?.requestDisallowInterceptTouchEvent(false)
-                invalidate()
             }
             MotionEvent.ACTION_CANCEL -> {
                 removeCallbacks(holdCheck)
-                // Nothing was sent: the preview goes first, so the card describes HA's brightness again.
-                dragFraction = null
-                if (touchMode == TOUCH_DRAG) onDragging?.invoke(null)
+                ring.on(event)
                 touchMode = TOUCH_NONE
-                invalidate()
             }
+            else -> if (touchMode == TOUCH_DRAG) ring.on(event)
         }
         return true
     }

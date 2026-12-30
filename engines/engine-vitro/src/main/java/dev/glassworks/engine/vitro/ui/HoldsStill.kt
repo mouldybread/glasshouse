@@ -1,3 +1,7 @@
+/* This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+
 package dev.glassworks.engine.vitro.ui
 
 /**
@@ -12,4 +16,7 @@ package dev.glassworks.engine.vitro.ui
  */
 internal interface HoldsStill {
     fun holdStill()
+
+    /** Holds an endless marquee at [ms] into its scroll loop when supported (0 = start, #4025). */
+    fun holdStillAt(ms: Long) = holdStill()
 }

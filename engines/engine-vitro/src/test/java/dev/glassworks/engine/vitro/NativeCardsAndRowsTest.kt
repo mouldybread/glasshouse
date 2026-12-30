@@ -29,6 +29,7 @@ import dev.glassworks.engine.vitro.cards.SmallCardConfigs
 import dev.glassworks.engine.vitro.cards.StatisticCardView
 import dev.glassworks.engine.vitro.cards.StatisticsGraphCardView
 import dev.glassworks.engine.vitro.cards.TileCardView
+import dev.glassworks.engine.vitro.cards.ToggleCommands
 import dev.glassworks.engine.vitro.cards.ToggleGroupCardView
 import dev.glassworks.engine.vitro.cards.featureCssColor
 import dev.glassworks.engine.vitro.compat.WebFallback
@@ -40,6 +41,7 @@ import dev.glassworks.engine.vitro.model.CardRouter
 import dev.glassworks.engine.vitro.model.LovelaceParser
 import dev.glassworks.engine.vitro.theme.ThemeCatalog
 import dev.glassworks.engine.vitro.theme.ThemeResolver
+import dev.glassworks.engine.vitro.ui.CardColumn
 import dev.glassworks.engine.vitro.ui.HaGridSize
 import dev.glassworks.engine.vitro.ui.HaMasonry
 import dev.glassworks.engine.vitro.ui.HaToast
@@ -134,6 +136,18 @@ class NativeCardsAndRowsTest {
 
     private fun entities(vararg rows: String) = EntitiesCardView(ctx(), card("""{"type": "entities", "entities": [${rows.joinToString(",")}]}"""))
 
+    /** `text-align: end` moves only a text that fits: a cut one begins at its box's own start (`entities-special-rows`, #4482). */
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun aCutTextOfATextRowBeginsWhereItsBoxDoes() {
+        val row = entities("""{"type": "text", "name": "Guest Wi-Fi", "text": "Garden", "icon": "mdi:wifi"}""")
+        val value = all(row).filterIsInstance<TextView>().single { it.text.toString() == "Garden" }
+        fun left(wDp: Int): Float { layout(row, wDp); return value.layout.getLineLeft(0) }
+        assertTrue("it fits: at the end", left(400) > 10f)
+        assertEquals("cut", 0f, left(130), 1f)
+        assertTrue("and back", left(400) > 10f)
+    }
+
     @Test fun aButtonRowRunsItsActionFromItsButtonOnly() {
         put("light.desk", "off", "friendly_name" to "Desk")
         val c = entities("""{"type": "button", "entity": "light.desk"}""", """{"type": "button", "name": "Bed time", "action_name": "Go", "icon": "mdi:bed", "tap_action": {"action": "navigate", "navigation_path": "/lovelace/night"}}""")
@@ -141,7 +155,7 @@ class NativeCardsAndRowsTest {
         // The light toggles (HA's toggle domain default); the row itself doesn't act.
         all(c).filterIsInstance<TextView>().first { it.text == "Run" }.performClick()
         idle()
-        assertEquals(listOf("light" to "toggle"), calls.map { it.first to it.second })
+        assertEquals(listOf("light" to "turn_on"), calls.map { it.first to it.second })
         all(c).filterIsInstance<TextView>().first { it.text == "Go" }.performClick()
         assertEquals(listOf("/lovelace/night"), navigations)
         assertTrue(icons(c).contains("mdi:bed"))
@@ -232,7 +246,7 @@ class NativeCardsAndRowsTest {
         assertEquals(2, icons(c).size)
         val chips = all(c).filter { it.isClickable && it !is EntitiesCardView }
         chips.first().performClick()
-        assertEquals(listOf("light" to "toggle"), calls.map { it.first to it.second })
+        assertEquals(listOf("light" to "turn_off"), calls.map { it.first to it.second })
     }
 
     @Test fun anEntitiesCardsButtonsHeaderAndFooterSitAroundItsRows() {
@@ -266,8 +280,8 @@ class NativeCardsAndRowsTest {
         chip.performClick()
         // A scene's tap is `scene.turn_on` over the one it was given; a sensor's toggles too (the buttons row opens it),
         // as HA's toggleEntity does it: `turnOnOffEntity`, its own domain's `turn_off` for a state not in STATES_OFF.
-        assertEquals("a light toggles, a scene turns on, a sensor turns off",
-            listOf("light" to "toggle", "scene" to "turn_on", "sensor" to "turn_off"), calls.map { it.first to it.second })
+        assertEquals("a light that is on turns off, a scene turns on, a sensor turns off",
+            listOf("light" to "turn_off", "scene" to "turn_on", "sensor" to "turn_off"), calls.map { it.first to it.second })
     }
 
     @Test fun aButtonsHeaderAndFootersEntitiesAreSubscribed() {
@@ -445,7 +459,6 @@ class NativeCardsAndRowsTest {
     // ---- aliases ----
 
     @Test fun entityButtonIsTheButtonCardAndSectionIsHasErrorCard() {
-        val vv = VitroView(activity, store, Color.BLACK)
         assertEquals(HaCardSize.of(card("""{"type": "button", "entity": "light.a"}""")), HaCardSize.of(card("""{"type": "entity-button", "entity": "light.a"}""")), 0.0)
         assertEquals(HaGridSize(6, 2), HaGridSize.of(card("""{"type": "entity-button", "entity": "light.a"}""")))
         assertEquals("Configuration error", dev.glassworks.engine.vitro.cards.SmallCardConfigs.SECTION_CARD_ERROR)
@@ -454,7 +467,6 @@ class NativeCardsAndRowsTest {
         assertEquals(listOf("mdi:alert-circle-outline"), icons(err))
         user = JSONObject().put("id", "u2").put("is_admin", false)
         assertTrue("other users see the icon alone", texts(HaErrorCardView(ctx(), "x")).isEmpty())
-        assertNotNull(vv)
     }
 
     @Test fun aShoppingListCardShowsTheShoppingListOrTheFirstListByName() {
@@ -470,6 +482,14 @@ class NativeCardsAndRowsTest {
     }
 
     // ---- small cards ----
+
+    @Test fun aBlankLayoutTypeIsNone() {
+        // `layout_type:` with nothing after it is a null: layout-card then uses HA's own masonry view, as without the key.
+        val view = VitroView(activity, store, Color.BLACK).apply { useTestSession() }
+        fun drawn(type: String) = view.buildCard(card("""{"type": "custom:layout-card", $type "cards": [{"type": "tile", "entity": "light.a"}]}"""), ctx(), false)
+        for (none in listOf("", """"layout_type": null,""")) assertTrue(none, all(drawn(none)).any { it is dev.glassworks.engine.vitro.cards.MasonryLayoutCard })
+        assertTrue(all(drawn(""""layout_type": "masonry",""")).any { it is LayoutCardView })
+    }
 
     // hui-statistic-card.ts:155–157,268–273. A type is required, but the unit defaults to the entity's.
     @Test fun blankStatisticTypeIsRejected() {
@@ -519,52 +539,65 @@ class NativeCardsAndRowsTest {
             "card":{"type":"entities"},"filter":{"include":[{"entity_id":"light.desk"}]}}""")
         val matches = AutoEntitiesFilter.evaluate(c.raw, store.ordered(), store::get)
         val matched = AutoEntitiesFilter.innerCard(c.raw, matches)
-        assertEquals("light.desk", matched.raw.optJSONArray("entities")?.optString(0))
+        assertEquals("light.desk", matched.raw.optJSONArray("entities")?.optJSONObject(0)?.optString("entity"))
         assertNull(WebFallback.cardReason(c))
         c.raw.put("entities", JSONArray().put("cover.new"))
         assertNull(WebFallback.cardReason(c))
-        c.raw.put("entities", JSONArray().put("valve.new"))
-        assertTrue(WebFallback.cardReason(c).orEmpty().contains("valve"))
+        c.raw.put("entities", JSONArray().put(JSONObject().put("type", "custom:banner-row")))
+        assertTrue(WebFallback.cardReason(c).orEmpty().contains("custom:banner-row"))
         // Unlike built-ins, custom cards keep arbitrary keys. Only the generated field may be dropped.
         val custom = card("""{"type":"custom:auto-entities","card_param":null,"entities":["light.desk"],
             "card":{"type":"custom:row-list","null":"kept"}}""")
         assertEquals("kept", CardRouter.producedCards(custom).single().value.raw.opt("null"))
     }
 
+    /** A theme with a color under the word a blank option could be read as, and its own `red`, which is a name of HA's. */
     private fun nullColorContext(): VitroCardContext {
         val base = ctx()
-        val theme = base.theme.copy(vars = base.theme.vars + ("null-color" to "#ff0000"))
+        val theme = base.theme.copy(vars = base.theme.vars + ("null-color" to "#ff0000") + ("red-color" to "#00ff00"))
         return VitroCardContext(base.session, base.scope.withTheme(theme))
+    }
+
+    /** `color: "null"` as a word isn't blank: HA's computeCssColor hands it to the browser as it is, so HA's page draws the card. */
+    private fun assertTheWordNullIsTheBrowsers(json: (String) -> String) {
+        assertNull("blank", WebFallback.cardReason(card(json("null"))))
+        assertTrue(WebFallback.cardReason(card(json("\"null\""))).orEmpty().contains("color"))
     }
 
     // hui-area-card.ts:662–664, hui-gauge-card.ts:295–297,343–345 and hui-cover-position-card-feature.ts:121–123.
     @Test fun blankAreaColorDoesNotResolveTheThemeColorNamedNull() {
         val context = nullColorContext()
         HaDisplay.applyAreas(JSONArray().put(JSONObject().put("area_id", "kitchen").put("name", "Kitchen").put("icon", "mdi:stove")))
+        fun json(color: String) = """{"type":"area","area":"kitchen","color":$color}"""
         fun tint(color: String): Int {
-            val v = AreaCardView(context, card("""{"type":"area","area":"kitchen","color":$color}"""))
+            val v = AreaCardView(context, card(json(color)))
             return all(v).filterIsInstance<MdiIconView>().first { it.icon == "mdi:stove" }.tintColor
         }
         assertEquals(context.theme.stateIconColor, tint("null"))
-        assertEquals(Color.RED, tint("\"null\""))
+        assertEquals("a name of HA's is the theme's", Color.GREEN, tint("\"red\""))
+        assertTheWordNullIsTheBrowsers(::json)
     }
 
     @Test fun blankGaugeColorUsesInfoForTheArcAndNeedle() {
         val context = nullColorContext()
-        fun gauge(color: String) = GaugeCardView(context, card("""{"type":"gauge","entity":"sensor.power","color":$color}"""))
+        fun json(color: String) = """{"type":"gauge","entity":"sensor.power","color":$color}"""
+        fun gauge(color: String) = GaugeCardView(context, card(json(color)))
         val blank = gauge("null")
         val info = gauge("\"\"").severityOf(10.0)
         assertEquals(info, blank.severityOf(10.0))
         assertEquals(info, blank.levels().single().color)
-        assertEquals(Color.RED, gauge("\"null\"").severityOf(10.0))
+        assertEquals("a name of HA's is the theme's", Color.GREEN, gauge("\"red\"").severityOf(10.0))
+        assertTheWordNullIsTheBrowsers(::json)
     }
 
     @Test fun blankTileColorLeavesTheCoverPositionColorToTheState() {
         val context = nullColorContext()
-        fun color(value: String) = TileCardView(context, card("""{"type":"tile","entity":"cover.office",
-            "features":[{"type":"cover-position"}],"color":$value}""")).featureCssColor()
+        fun json(value: String) = """{"type":"tile","entity":"cover.office",
+            "features":[{"type":"cover-position"}],"color":$value}"""
+        fun color(value: String) = TileCardView(context, card(json(value))).featureCssColor()
         assertNull(color("null"))
-        assertEquals(Color.RED, color("\"null\""))
+        assertEquals("a name of HA's is the theme's", Color.GREEN, color("\"red\""))
+        assertTheWordNullIsTheBrowsers(::json)
     }
 
     @Test fun aStatisticCardAsksTheRecorderForItsPeriodAndShowsTheValue() {
@@ -595,7 +628,8 @@ class NativeCardsAndRowsTest {
         assertEquals(View.GONE, icon.visibility)
         // An external statistic opens nothing.
         assertFalse(StatisticCardView(ctx(), card("""{"type": "statistic", "entity": "sensor:energy", "stat_type": "max", "period": {}}""")).isClickable)
-        assertEquals(HaGridSize(6, 2), HaGridSize.of(card("""{"type": "statistic", "entity": "sensor.energy"}""")))
+        assertEquals(HaGridSize(6, 2), HaGridSize.of(card("""{"type": "statistic", "entity": "sensor.energy", "stat_type": "mean", "period": {"calendar": {"period": "day"}}}""")))
+        assertEquals(HaGridSize(6, 1), HaGridSize.of(card("""{"type": "statistic", "entity": "sensor.energy"}""")))
     }
 
     @Test fun aDateCardWritesTodayInTheServersZone() {
@@ -703,13 +737,13 @@ class NativeCardsAndRowsTest {
         return ws.single { it.getString("type") == "recorder/statistics_during_period" }
     }
 
-    // HA sends null and "" unchanged. Core rejects both (#2440). The hourly fallback needs a patched reference (#2441).
-    @Test fun aNullStatisticsGraphPeriodIsSentAsHaSendsIt() {
-        assertTrue(graphRequest(period = JSONObject.NULL).get("period") === JSONObject.NULL)
+    // Core rejects null and "", which HA's card sent until home-assistant/frontend#57214 (#2440, #2441).
+    @Test fun aBlankStatisticsGraphPeriodIsAskedByTheHour() {
+        assertEquals("hour", graphRequest(period = JSONObject.NULL).get("period"))
         assertEquals("hour", graphRequest().get("period"))
         assertEquals("hour", graphRequest(period = "auto").get("period"))
         assertEquals("day", graphRequest(period = "day").get("period"))
-        assertEquals("", graphRequest(period = "").get("period"))
+        assertEquals("hour", graphRequest(period = "").get("period"))
     }
 
     @Test fun aNullStatisticsGraphUnitDoesNotSelectTheLiteralStringNull() {
@@ -734,8 +768,8 @@ class NativeCardsAndRowsTest {
         idle()
         assertEquals(listOf("Lights", "1 of 2 on"), texts(v))
         assertNotNull(all(v).firstOrNull { it.contentDescription == "Turn Lights off" })
-        assertEquals("press", ToggleGroupCardView.toggleAction("button", false))
-        assertEquals("close_cover", ToggleGroupCardView.toggleAction("cover", false))
+        assertEquals("press", ToggleCommands.toggleAction("button", false))
+        assertEquals("close_cover", ToggleCommands.toggleAction("cover", false))
     }
 
     @Test fun aShortcutShowsItsLabelOrItsActionsDefault() {
@@ -841,7 +875,7 @@ class NativeCardsAndRowsTest {
         assertTrue(IframeCardView.sandboxOf(JSONObject().put("allow_open_top_navigation", true))!!.startsWith("allow-top-navigation-by-user-activation "))
         assertEquals(0.5f, IframeCardView.aspect(null)!!, 0f)
         assertEquals(0.75f, IframeCardView.aspect("75%")!!, 0f)
-        assertEquals(HaGridSize(12, 4), HaGridSize.of(card("""{"type": "iframe", "url": "x"}""")))
+        assertEquals(HaGridSize(null, 4), HaGridSize.of(card("""{"type": "iframe", "url": "x"}""")))
         assertEquals(4.0, HaCardSize.of(card("""{"type": "iframe", "url": "x", "aspect_ratio": "75%"}""")), 0.0)
     }
 
@@ -870,10 +904,13 @@ class NativeCardsAndRowsTest {
     @Test fun sidebarWidthsAreCssFlexbox() {
         val dp = 1
         // Content wider than the room: the sidebar keeps 380, the main column takes the rest.
-        assertEquals(572 to 380, SidebarColumnsLayout.widths(952, 2000, 2000, 1620 * dp, 380 * dp))
+        assertEquals(572.0 to 380.0, SidebarColumnsLayout.widths(952.0, 2000.0, 2000.0, 1620.0 * dp, 380.0 * dp))
         // Room to spare: shared 2 : 1, the sidebar capped at 380 and the main column taking what's over.
-        assertEquals(572 to 380, SidebarColumnsLayout.widths(952, 300, 300, 1620, 380))
-        assertEquals(601 to 351, SidebarColumnsLayout.widths(952, 300, 200, 1620, 380))
+        assertEquals(572.0 to 380.0, SidebarColumnsLayout.widths(952.0, 300.0, 300.0, 1620.0, 380.0))
+        SidebarColumnsLayout.widths(952.0, 300.0, 200.0, 1620.0, 380.0).let { (main, side) ->
+            assertEquals(601.333, main, 0.001)
+            assertEquals(350.667, side, 0.001)
+        }
     }
 
     @Test @Config(qualifiers = "w960dp-h480dp")
@@ -896,6 +933,158 @@ class NativeCardsAndRowsTest {
         assertTrue(main.width > side.width)
         assertTrue((main.width + side.width) / dp <= 952.5f)
         assertEquals(main.right, side.left)
+    }
+
+    @Test @GraphicsMode(GraphicsMode.Mode.NATIVE) @Config(qualifiers = "w1080dp-h800dp-hdpi")
+    fun aSidebarViewWithEmptySideSharesWidthWithTileAndButtonStack() {
+        // #4360: at 1080 CSS px (1.5x), a vertical-stack with a tile and a button in a sidebar view with an empty side
+        // column measures 810 CSS px in HA (#main = 818, #sidebar = 254), not 1,064 CSS px.
+        put("light.hall_lamp", "on", "friendly_name" to "Hall lamp", "brightness" to 180)
+        val vv = VitroView(activity, store, Color.BLACK)
+        vv.useTestSession()
+        vv.setDashboard(LovelaceParser.parseDashboard(JSONObject("""{"views": [{"type": "sidebar", "cards": [
+            {"type": "vertical-stack", "cards": [
+                {"type": "tile", "entity": "light.hall_lamp"},
+                {"type": "button", "entity": "light.hall_lamp", "icon": "mdi:circle-outline", "show_state": true}
+            ]}]}]}""")), null)
+        activity.setContentView(vv)
+        idle()
+        val dp = activity.resources.displayMetrics.density
+        val layout = all(vv).filterIsInstance<SidebarColumnsLayout>().single()
+        val main = layout.getChildAt(0) as ViewGroup
+        val side = layout.getChildAt(1) as ViewGroup
+        val stack = main.getChildAt(0)
+        assertEquals("stack width in CSS px", 810f, stack.width / dp, 1f)
+        assertEquals("empty sidebar share in CSS px", 254f, side.width / dp, 1f)
+    }
+
+    @Test @GraphicsMode(GraphicsMode.Mode.NATIVE) @Config(qualifiers = "w1080dp-h800dp-hdpi")
+    fun tileAndButtonReportPreferredWidthUnderAtMost() {
+        put("light.hall_lamp", "on", "friendly_name" to "Hall lamp", "brightness" to 180)
+        val dp = activity.resources.displayMetrics.density
+        fun sidebarCardWidthDp(cardJson: String): Float {
+            val vv = VitroView(activity, store, Color.BLACK)
+            vv.useTestSession()
+            vv.setDashboard(LovelaceParser.parseDashboard(JSONObject("""{"views": [{"type": "sidebar", "cards": [$cardJson]}]}""")), null)
+            activity.setContentView(vv)
+            idle()
+            val layout = all(vv).filterIsInstance<SidebarColumnsLayout>().single()
+            return (layout.getChildAt(0) as ViewGroup).getChildAt(0).width / dp
+        }
+        // Every expected width below was measured on HA's real page (frontend 20261125.6 + lovelace-mushroom 5.3.0)
+        // at 1080 CSS px (1.5x) in an empty-sidebar view, asserted within 1 CSS px:
+        // Tile alone (HA: 751.97 px), not stretched to 1064 or shrunk to 733.
+        val tileW = sidebarCardWidthDp("""{"type": "tile", "entity": "light.hall_lamp"}""")
+        assertEquals("tile alone", 751.97f, tileW, 1f)
+        // Tile with long name widens its max-content share (HA Roboto-Medium: 832.23 px; Robolectric SDK 34 lacks
+        // Roboto-Medium so weight 500 falls back to Roboto-Regular, ~6.7 px narrower over 47 chars -> 830.00 px).
+        val longTileW = sidebarCardWidthDp("""{"type": "tile", "entity": "light.hall_lamp", "name": "Hall lamp with a rather long friendly name here"}""")
+        assertEquals("long-named tile", 832.23f, longTileW, 2.5f)
+        // Vertical tile (HA: 735.30 px) and inline-feature tile (HA: 755.97 px, +4.00 px over tile alone).
+        val vertTileW = sidebarCardWidthDp("""{"type": "tile", "entity": "light.hall_lamp", "vertical": true}""")
+        assertEquals("vertical tile", 735.30f, vertTileW, 1f)
+        val inlineTileW = sidebarCardWidthDp("""{"type": "tile", "entity": "light.hall_lamp", "features_position": "inline", "features": [{"type": "light-brightness"}]}""")
+        assertEquals("inline-feature tile", 755.97f, inlineTileW, 1f)
+        // Tile with below feature keeps the same width as tile alone (HA: 751.97 px).
+        val featW = sidebarCardWidthDp("""{"type": "tile", "entity": "light.hall_lamp", "features": [{"type": "light-brightness"}]}""")
+        assertEquals("tile with below feature", 751.97f, featW, 1f)
+        // Real Mushroom 5.3.0 entity & template cards rendered by TileCardView (HA: 751.97 px each).
+        val mushW = sidebarCardWidthDp("""{"type": "custom:mushroom-entity-card", "entity": "light.hall_lamp"}""")
+        assertEquals("mushroom entity", 751.97f, mushW, 1f)
+        val mushTplW = sidebarCardWidthDp("""{"type": "custom:mushroom-template-card", "primary": "Hall lamp", "secondary": "On", "icon": "mdi:lightbulb"}""")
+        assertEquals("mushroom template", 751.97f, mushTplW, 1f)
+        // Button with default icon: 300 px SVG default object width + 2 px border -> card 810.00 CSS px (HA: 810.00).
+        assertEquals(810.00f, sidebarCardWidthDp("""{"type": "button", "entity": "light.hall_lamp", "icon": "mdi:circle-outline", "show_state": true}"""), 1f)
+        // Button with icon_height: 150px -> 150 px icon -> mainBasis 160 -> card 760.00 CSS px (HA: 760.00).
+        assertEquals(760.00f, sidebarCardWidthDp("""{"type": "button", "entity": "light.hall_lamp", "icon": "mdi:circle-outline", "icon_height": "150px", "show_state": true}"""), 1f)
+        // Button with icon_height: 50% (indefinite) -> falls back to 300 px -> card 810.00 CSS px (HA: 810.00).
+        assertEquals(810.00f, sidebarCardWidthDp("""{"type": "button", "entity": "light.hall_lamp", "icon": "mdi:circle-outline", "icon_height": "50%", "show_state": true}"""), 1f)
+        // Button without icon (HA: 732.67 px) and with empty icon (no entity, no icon; HA: 727.67 px).
+        assertEquals("button without icon", 732.67f, sidebarCardWidthDp("""{"type": "button", "entity": "light.hall_lamp", "show_icon": false, "show_state": true}"""), 1f)
+        assertEquals("button with empty icon", 727.67f, sidebarCardWidthDp("""{"type": "button", "name": "Tap me"}"""), 1f)
+    }
+
+    @Test @GraphicsMode(GraphicsMode.Mode.NATIVE) @Config(qualifiers = "w1080dp-h800dp-hdpi")
+    fun aCutOffTileNameInASidebarViewKeepsItsExactCutAcrossUpdates() {
+        // #4360: tilePreferredWidthPx must not disturb GeckoCutText's cut state in either sidebar column, including
+        // when the entity's name or state updates while the view stays open.
+        val longMain1 = "Upstairs Guest Bedroom Ceiling Light Fixture Switch Near The South Window Overlooking The Garden Patio And Conservatory Terrace"
+        val longSide1 = "Upstairs Guest Bedroom Ceiling Light Fixture Switch Near The South Window"
+        val longMain2 = "Downstairs Dining Room Chandelier Dimmer Controller Mounted Beside The Main Staircase Entrance Leading To The Hallway Corridor"
+        val longSide2 = "Downstairs Dining Room Chandelier Dimmer Controller Beside The Hallway"
+        put("light.main_long", "on", "friendly_name" to longMain1, "brightness" to 180)
+        put("light.side_long", "on", "friendly_name" to longSide1, "brightness" to 180)
+
+        val vv = VitroView(activity, store, Color.BLACK)
+        vv.useTestSession()
+        vv.setDashboard(LovelaceParser.parseDashboard(JSONObject("""{"views": [{"type": "sidebar", "cards": [
+            {"type": "tile", "entity": "light.main_long"},
+            {"type": "tile", "entity": "light.side_long", "view_layout": {"position": "sidebar"}}
+        ]}]}""")), null)
+        activity.setContentView(vv)
+        idle()
+
+        val dp = activity.resources.displayMetrics.density
+        val layout = all(vv).filterIsInstance<SidebarColumnsLayout>().single()
+        val mainCol = layout.getChildAt(0) as ViewGroup
+        val sideCol = layout.getChildAt(1) as ViewGroup
+        val mainTile = all(mainCol).filterIsInstance<TileCardView>().single()
+        val sideTile = all(sideCol).filterIsInstance<TileCardView>().single()
+        // HA 20261125.6 at 1080 CSS px: main card 684 px (col 692), side card 372 px (col 380).
+        assertEquals(684f, mainTile.width / dp, 1f)
+        assertEquals(372f, sideTile.width / dp, 1f)
+
+        fun shownCut(t: TextView): String {
+            val l = t.layout
+            val text = l.text.toString()
+            return if (l.getEllipsisCount(0) > 0) text.take(l.getEllipsisStart(0)) + "…" else text.trimEnd()
+        }
+
+        fun standaloneCut(entity: String, widthPx: Int): String {
+            val stand = TileCardView(ctx(), card("""{"type": "tile", "entity": "$entity"}"""))
+            stand.measure(View.MeasureSpec.makeMeasureSpec(widthPx, View.MeasureSpec.EXACTLY), View.MeasureSpec.UNSPECIFIED)
+            stand.layout(0, 0, stand.measuredWidth, stand.measuredHeight)
+            return shownCut(stand.titleView)
+        }
+
+        val mainCut1 = shownCut(mainTile.titleView)
+        val sideCut1 = shownCut(sideTile.titleView)
+        assertTrue("main tile title should be cut ($mainCut1)", mainCut1.endsWith("…"))
+        assertTrue("side tile title should be cut ($sideCut1)", sideCut1.endsWith("…"))
+        assertEquals("main column cut matches standalone EXACTLY measure", standaloneCut("light.main_long", mainTile.width), mainCut1)
+        assertEquals("side column cut matches standalone EXACTLY measure", standaloneCut("light.side_long", sideTile.width), sideCut1)
+
+        // Live name + state updates while the sidebar view stays open must keep the exact cut and widths.
+        put("light.main_long", "off", "friendly_name" to longMain2)
+        put("light.side_long", "on", "friendly_name" to longSide2, "brightness" to 90)
+        idle()
+        vv.measure(View.MeasureSpec.makeMeasureSpec(vv.width, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(vv.height, View.MeasureSpec.EXACTLY))
+        vv.layout(0, 0, vv.width, vv.height)
+
+        val mainCut2 = shownCut(mainTile.titleView)
+        val sideCut2 = shownCut(sideTile.titleView)
+        assertTrue("updated main title should be cut ($mainCut2)", mainCut2.endsWith("…"))
+        assertTrue("updated side title should be cut ($sideCut2)", sideCut2.endsWith("…"))
+        assertEquals("updated main cut matches standalone EXACTLY measure", standaloneCut("light.main_long", mainTile.width), mainCut2)
+        assertEquals("updated side cut matches standalone EXACTLY measure", standaloneCut("light.side_long", sideTile.width), sideCut2)
+    }
+
+    /**
+     * HA's own 480 px wide views, captured from 2026.12.2: every card at x 8, 464 wide. The rule that would take the
+     * side margins off at 500 px loses to the margin's own selector, in both views (#3567).
+     */
+    @Test @Config(qualifiers = "w480dp-h900dp-mdpi")
+    fun aNarrowViewKeepsItsCardsSideMargins() {
+        for (type in listOf("masonry", "sidebar")) {
+            val vv = VitroView(activity, store, Color.BLACK)
+            vv.useTestSession()
+            vv.setDashboard(LovelaceParser.parseDashboard(JSONObject("""{"views": [{"type": "$type", "cards": [
+                {"type": "markdown", "content": "One"}, {"type": "markdown", "content": "Two"}]}]}""")), null)
+            activity.setContentView(vv)
+            idle()
+            val cards = all(vv).filterIsInstance<CardColumn>().flatMap { c -> (0 until c.childCount).map(c::getChildAt) }
+            assertEquals(type, listOf(8 to 464, 8 to 464), cards.map { v -> IntArray(2).also(v::getLocationInWindow)[0] to v.width })
+        }
     }
 
     @Test @Config(qualifiers = "w960dp-h480dp")
@@ -972,7 +1161,7 @@ class NativeCardsAndRowsTest {
     }
 
     @Test fun aMasonryColumnWithNoShownCardTakesNoRoom() {
-        val row = dev.glassworks.engine.vitro.ui.MasonryColumnsLayout(activity, 10_000)
+        val row = dev.glassworks.engine.vitro.ui.MasonryColumnsLayout(activity) { 10_000 }
         val cols = List(2) { android.widget.LinearLayout(activity).apply { orientation = android.widget.LinearLayout.VERTICAL } }
         cols.forEach { row.addView(it, android.widget.LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT)) }
         val a = View(activity).also { cols[0].addView(it, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 10)) }
@@ -989,7 +1178,7 @@ class NativeCardsAndRowsTest {
         // The view's ScrollView fills the screen, so a short view hands the row an exact height. HA's column never
         // limits a card's height: a card whose background matches its parent (media control's) stays its own height
         // instead of taking the room left, and the card under it shows right below it.
-        val row = dev.glassworks.engine.vitro.ui.MasonryColumnsLayout(activity, 10_000)
+        val row = dev.glassworks.engine.vitro.ui.MasonryColumnsLayout(activity) { 10_000 }
         val col = dev.glassworks.engine.vitro.ui.CardColumn(activity, 0, 0)
         row.addView(col, android.widget.LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT))
         val card = android.widget.FrameLayout(activity).apply {

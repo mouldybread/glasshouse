@@ -15,10 +15,13 @@ import dev.glassworks.engine.vitro.cards.MoreInfoSheet
 import dev.glassworks.engine.vitro.cards.MoreInfoVacuumView
 import dev.glassworks.engine.vitro.data.EntityState
 import dev.glassworks.engine.vitro.data.EntityStore
+import dev.glassworks.engine.vitro.data.HaDisplay
+import dev.glassworks.engine.vitro.data.HaLocale
 import dev.glassworks.engine.vitro.theme.ThemeCatalog
 import dev.glassworks.engine.vitro.theme.ThemeResolver
 import dev.glassworks.engine.vitro.ui.VitroCardContext
 import org.json.JSONObject
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -68,6 +71,26 @@ class MoreInfoVacuumTest {
         assertTrue(calls.all { it.second?.getString("entity_id") == ID })
     }
 
+    /** The first command is at the right in a right-to-left page (#3027). */
+    @Test
+    fun theButtonsRunFromTheRightInARightToLeftPage() {
+        val before = HaLocale.current
+        fun lefts(language: String): List<Int> {
+            HaLocale.set(before.copy(language = language), notify = false)
+            val s = sheet("docked", 14204)
+            s.measure(View.MeasureSpec.makeMeasureSpec(1000, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(1500, View.MeasureSpec.EXACTLY))
+            s.layout(0, 0, 1000, 1500)
+            return s.buttons().filter { (it.parent as ViewGroup).childCount > 2 }.map { it.left }
+        }
+        try {
+            val en = lefts("en")
+            assertTrue(en.toString(), en.size > 2 && en == en.sorted())
+            assertEquals(en.reversed(), lefts("he"))
+        } finally {
+            HaLocale.set(before, notify = false)
+        }
+    }
+
     @Test
     fun cleaningItPausesAndShowsItsStatus() {
         val s = sheet("cleaning", PAUSE or STOP or STATE or START or STATUS, "status" to "Cleaning the kitchen")
@@ -103,6 +126,21 @@ class MoreInfoVacuumTest {
         menu.onPick!!("quiet") // the speed it already has: nothing sent
         assertEquals(listOf("vacuum.set_fan_speed"), calls.map { it.first })
         assertEquals("max", calls.single().second?.getString("fan_speed"))
+    }
+
+    /** `_renderBattery`: `Number(state).toFixed()`, the language's space, then the percent sign (#3696). */
+    @Test
+    fun theBatteryHasTheLanguagesSpaceBeforeThePercentSign() {
+        HaDisplay.applyRegistry(JSONObject("""{"entities":[{"ei":"$ID","pl":"demo","di":"robot"},{"ei":"sensor.robot_battery","pl":"demo","di":"robot"}]}"""))
+        store.putLocal(EntityState("sensor.robot_battery", "80.4", mapOf("device_class" to "battery")))
+        assertTrue("80%" in sheet("docked", START or STATE).texts())
+        HaLocale.set(HaLocale.current.copy(language = "de"), notify = false)
+        assertTrue("80\u00A0%" in sheet("docked", START or STATE).texts())
+    }
+
+    @After fun tearDown() {
+        HaDisplay.reset()
+        HaLocale.reset()
     }
 
     @Test

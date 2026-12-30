@@ -7,6 +7,7 @@ package dev.glassworks.engine.vitro.cards
 import android.annotation.SuppressLint
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
+import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
@@ -21,8 +22,6 @@ import dev.glassworks.engine.vitro.data.HaText
 import dev.glassworks.engine.vitro.ui.CardSurface
 import dev.glassworks.engine.vitro.ui.MdiIconView
 import dev.glassworks.engine.vitro.ui.VitroCardContext
-import dev.glassworks.engine.vitro.ui.VitroFonts
-import dev.glassworks.engine.vitro.ui.cssTypeface
 import dev.glassworks.ui.Inter
 import org.json.JSONObject
 import kotlin.math.roundToInt
@@ -35,9 +34,7 @@ internal object MoreInfoFanPresenter : MoreInfoPresenter {
     override fun mount(host: MoreInfoHost, entityId: String, initial: EntityState?): MoreInfoBinding {
         val view = MoreInfoFanView(host, entityId)
         MoreInfoFlex.mount(host, view)
-        return object : MoreInfoBinding {
-            override fun bind(state: EntityState?) = view.bind(state)
-        }
+        return LateStateBinding(view::bind)
     }
 }
 
@@ -61,15 +58,23 @@ internal class MoreInfoFanView(private val host: MoreInfoHost, private val entit
         HaStateControlToggle(host, entityId, "mdi:fan", "mdi:fan-off")
     }
     private val slider = VerticalSliderPillView(ctx.context, ctx.theme.activeColor("fan")).apply {
+        bubble = SliderBubble(ctx, this)
+        // `round-value`: the step the finger is nearest, as a whole number.
+        says = { pct -> HaFormat.formatNumberWithUnit(Math.round(stepped(pct)), "%") }
         // `_valueChanged`: `set_percentage` with the slider's value, `steppedValue` (snapped to `percentage_step`, then
         // within 0–100) and not rounded: `round-value` rounds only what the slider shows, so a step of 100 / 7 sends
         // 42.85714285714286.
         onRelease = {
-            val step = step(ctx.store[entityId])
-            val value = (Math.round(releasedValue / step) * step).coerceIn(0.0, 100.0)
+            val value = stepped(releasedValue)
             val sent: Number = if (value == Math.floor(value)) value.toInt() else value
             ctx.callService("fan", "set_percentage", JSONObject().put("entity_id", entityId).put("percentage", sent), null)
         }
+    }
+
+    /** `steppedValue`: [pct] at the nearest `percentage_step`, within 0–100. */
+    private fun stepped(pct: Float): Double {
+        val step = step(ctx.store[entityId])
+        return (Math.round(pct / step) * step).coerceIn(0.0, 100.0)
     }
     private val speeds = FanSpeedSelect(ctx) { speed ->
         val s = ctx.store[entityId] ?: return@FanSpeedSelect
@@ -189,7 +194,6 @@ internal class MoreInfoFanView(private val host: MoreInfoHost, private val entit
         val name = HaDisplay.attributeName(s, "percentage")
         slider.contentDescription = name
         slider.setActiveColor(color)
-        slider.active = on
         slider.isEnabled = !unavailable
         // `sliderValue`: the percentage while active, else 0.
         if (!slider.adjusting) slider.setPercent(if (on) Math.round((s.attributes["percentage"] as? Number)?.toDouble() ?: 0.0).toInt().coerceAtLeast(0) else 0)
@@ -337,8 +341,8 @@ internal class FanSpeedSelect(private val ctx: VitroCardContext, private val onP
             val icon = FanSpeeds.icon(speed, list)?.let { MdiIconView(ctx.context) }
             val label = TextView(ctx.context).apply {
                 text = if (numbered) HaFormat.formatNumber(speed) else FanSpeeds.label(s, speed)
-                textSize = ctx.scaledSp(14f)
-                cssTypeface = VitroFonts.typeface(ctx.context, Inter.MEDIUM, ctx.scaledSp(14f))
+                setTextSize(TypedValue.COMPLEX_UNIT_DIP, ctx.scaledSp(14f))
+                pageFont(ctx, Inter.MEDIUM)
                 includeFontPadding = false
                 gravity = Gravity.CENTER
             }

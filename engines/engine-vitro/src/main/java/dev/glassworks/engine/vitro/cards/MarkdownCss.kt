@@ -4,6 +4,9 @@
 
 package dev.glassworks.engine.vitro.cards
 
+import dev.glassworks.engine.vitro.theme.CssLength
+import dev.glassworks.engine.vitro.theme.CssVarCalls
+import dev.glassworks.engine.vitro.theme.splitCss
 import dev.glassworks.engine.vitro.theme.ThemeResolver
 import java.util.Locale
 
@@ -28,6 +31,7 @@ class MdStyle {
     var letterSpacing = 0f
     var textTransform: String? = null
     var textAlign = "start"
+    internal var forceLtr = false
     var color = 0xFFFFFFFF.toInt()
     var opacity = 1f
     var underline = false
@@ -404,24 +408,7 @@ class CssSelector private constructor(
             return Triple(Compound(tag, attrs, pseudos, never), i, spec)
         }
 
-        fun splitTopLevel(s: String, sep: Char): List<String> {
-            val out = ArrayList<String>()
-            var depth = 0
-            var quote: Char? = null
-            var b = 0
-            for (k in s.indices) {
-                val c = s[k]
-                when {
-                    quote != null -> if (c == quote) quote = null
-                    c == '"' || c == '\'' -> quote = c
-                    c == '(' || c == '[' -> depth++
-                    c == ')' || c == ']' -> depth--
-                    c == sep && depth == 0 -> { out += s.substring(b, k); b = k + 1 }
-                }
-            }
-            out += s.substring(b)
-            return out
-        }
+        fun splitTopLevel(s: String, sep: Char): List<String> = splitCss(s, sep)
     }
 }
 
@@ -465,6 +452,8 @@ object MdCascade {
         """
         ha-markdown-element, div, p, h1, h2, h3, h4, h5, h6, ul, ol, blockquote, pre, center, hr, address, article,
         aside, footer, header, nav, section, figure, figcaption, details, summary, dl, dt, dd, ha-alert, picture { display: block }
+        ul { list-style-type: disc }
+        ol { list-style-type: decimal }
         li { display: list-item }
         table { display: table; border-spacing: 2px; border-collapse: separate }
         thead, tbody, tfoot { display: table-row-group; vertical-align: middle }
@@ -482,6 +471,7 @@ object MdCascade {
         ul, ol { margin: 1em 0; padding-inline-start: 40px }
         ul ul, ol ul, ul ol, ol ol { margin: 0 }
         dd { margin-inline-start: 40px }
+        input[type="checkbox"] { margin: 3px; margin-inline-start: 4px }
         blockquote { margin: 1em 40px }
         pre { white-space: pre; font-family: monospace; margin: 1em 0 }
         code, kbd, tt, samp { font-family: monospace }
@@ -504,10 +494,14 @@ object MdCascade {
         """
         ha-markdown-element > *:first-child { margin-top: 0 }
         ha-markdown-element > *:last-child { margin-bottom: 0 }
+        ha-alert { display: block; margin: var(--ha-space-1) 0 }
+        ha-alert > ul { margin: 0; padding-inline-start: 20px }
         a { color: var(--markdown-link-color, var(--primary-color)) }
         img { background-color: var(--markdown-image-background-color); border-radius: var(--markdown-image-border-radius); max-width: 100% }
         p:first-child > img:first-child { vertical-align: top }
         p:first-child > img:last-child { vertical-align: top }
+        li:has(input[type="checkbox"]) { list-style: none }
+        li:has(input[type="checkbox"]) > input[type="checkbox"] { margin-left: 0 }
         ha-markdown-element > :is(ol, ul) { padding-inline-start: var(--markdown-list-indent, revert) }
         code, pre { background-color: var(--markdown-code-background-color, none); border-radius: var(--ha-border-radius-sm); color: var(--markdown-code-text-color, inherit) }
         code { font-size: var(--ha-font-size-s); padding: 0.2em 0.4em }
@@ -571,6 +565,13 @@ object MdCascade {
 
     private fun walk(node: MdNode, ctx: Ctx) {
         val ps = node.style!!
+        // ha-alert's shadow .main-content and .issue-type.ltr set what the slotted nodes inherit.
+        if (node.tag == "ha-alert") {
+            ps.lineHeight = -1f
+            ps.lineHeightFactor = -1f
+            ps.textAlign = if (ctx.rtl) "right" else "left"
+            ps.forceLtr = ps.forceLtr || !MarkdownAlerts.inheritsDirection(node.attrs["title"].orEmpty())
+        }
         // A clamp counts the lines of the block's in-flow content. When that is one block (the paragraph in a clamped
         // `ha-markdown-element`), its lines are the clamped ones: the clamp passes to it. Across several blocks it isn't
         // drawn yet.
@@ -627,7 +628,7 @@ object MdCascade {
             val winners = LinkedHashMap(parent.custom)
             for (d in decls) if (d.name.startsWith("--")) winners[d.name.substring(2)] = d.value
             s.custom = winners.mapValues { (name, value) ->
-                if (value == null || "var(" !in value) value
+                if (value == null || !CssVarCalls.contains(value)) value
                 else resolveVars(value, winners, ctx.themeVars, visiting = listOf(name))
             }
         }
@@ -639,14 +640,27 @@ object MdCascade {
         for (d in decls) {
             if (d.name.startsWith("--")) continue
             // A failed substitution makes the declaration `unset`, for each longhand of a shorthand too.
-            val v = resolveVars(d.value, s.custom, ctx.themeVars) ?: "unset"
-            expand(d.name, v, ctx.rtl).forEach { (n, value) ->
+            var v = resolveVars(d.value, s.custom, ctx.themeVars) ?: "unset"
+            // Invalid literals never enter the cascade. A var() that turns invalid has already won.
+            if (invalidBoxLength(d.name, v)) {
+                if (!CssVarCalls.contains(d.value)) continue
+                v = "unset"
+            }
+            expand(d.name, v, ctx.rtl && !parent.forceLtr).forEach { (n, value) ->
                 if (d.origin == 0) browser[n] = value
                 specified[n] = if (d.origin > 0 && value.trim().equals("revert", ignoreCase = true)) browser[n] ?: "unset" else value
             }
         }
         applySpecified(s, parent, specified)
         return s
+    }
+
+    /** A title is plain text in the alert's shadow tree. Never parse it as HTML or match card selectors on it. */
+    internal fun alertTitle(parent: MdStyle, text: String) = MdNode(MdNode.TEXT, text = text).apply {
+        style = MdStyle().also {
+            inherit(it, parent)
+            it.fontWeight = 700
+        }
     }
 
     private fun inherit(s: MdStyle, p: MdStyle) {
@@ -659,6 +673,7 @@ object MdCascade {
         s.letterSpacing = p.letterSpacing
         s.textTransform = p.textTransform
         s.textAlign = p.textAlign
+        s.forceLtr = p.forceLtr
         s.color = p.color
         s.whiteSpacePre = p.whiteSpacePre
         s.noWrap = p.noWrap
@@ -814,7 +829,11 @@ object MdCascade {
                 "max-width" -> s.maxWidth = if (lower == "none" || initialKw) null else cssLen(lower, s.fontSize)
                 "background-color" -> s.background = if (initialKw || lower == "none" || lower == "transparent") null
                 else MarkdownInline.parseCssColor(v) ?: COLOR_TOKEN.find(v)?.value?.let { MarkdownInline.parseCssColor(it) }
-                "border-radius" -> s.borderRadius = if (initialKw) 0f else length(v.trim().substringBefore(' ').substringBefore('/'), s.fontSize, 0f)?.coerceAtLeast(0f) ?: 0f
+                "border-radius" -> {
+                    val horizontal = CssSelector.splitTopLevel(lower, '/').first()
+                    val first = CssSelector.splitTopLevel(horizontal, ' ').first()
+                    s.borderRadius = if (initialKw) 0f else length(first, s.fontSize, 0f)?.coerceAtLeast(0f) ?: 0f
+                }
                 "border-spacing" -> {
                     if (inheritKw) { s.borderSpacingH = p.borderSpacingH; s.borderSpacingV = p.borderSpacingV }
                     else {
@@ -968,8 +987,6 @@ object MdCascade {
 
     private val BORDER_STYLES = setOf("none", "hidden", "solid", "dashed", "dotted", "double", "groove", "ridge", "inset", "outset")
 
-    private val VAR = Regex("""var\(\s*--([\w-]+)\s*(?:,\s*)?""")
-
     /**
      * Substitutes `var(--name, fallback)` from [custom], then [themeVars], then HA's defaults. Null when a
      * variable is missing and has no fallback: the declaration is then invalid, as in the browser.
@@ -984,30 +1001,30 @@ object MdCascade {
         /** Every property found in a cycle so far: all of them are invalid (CSS Variables 1, §2.3). */
         cycle: MutableSet<String> = HashSet(),
     ): String? {
-        if ("var(" !in value) return value
+        if (!CssVarCalls.contains(value)) return value
         if (depth > 8) return null
-        val sb = StringBuilder()
+        val sb = StringBuilder(value.length)
         var i = 0
         while (i < value.length) {
-            val m = VAR.find(value, i)
-            if (m == null) { sb.append(value, i, value.length); break }
-            sb.append(value, i, m.range.first)
-            // Find the closing parenthesis of this var( … ).
-            var depthP = 1
-            var j = m.range.last + 1
-            val fbStart = j
-            while (j < value.length && depthP > 0) {
-                if (value[j] == '(') depthP++ else if (value[j] == ')') depthP--
-                if (depthP > 0) j++
+            val at = CssVarCalls.indexOf(value, i)
+            if (at < 0) { sb.append(value, i, value.length); break }
+            sb.append(value, i, at)
+            val close = CssVarCalls.findClose(value, at + 4)
+            val end = if (close >= 0) close else value.length
+            val comma = CssVarCalls.findComma(value, at + 4, end)
+            val name = CssVarCalls.customPropertyName(value, at + 4, if (comma < 0) end else comma)
+            if (name == null) {
+                val next = if (close >= 0) close + 1 else value.length
+                sb.append(value, at, next)
+                i = next
+                continue
             }
-            val hasComma = value.substring(m.range.first, m.range.last + 1).contains(',')
-            val fallback = if (hasComma) value.substring(fbStart, j.coerceAtMost(value.length)).trim() else null
-            val name = m.groupValues[1]
+            val fallback = if (comma >= 0) value.substring(comma + 1, end).trim() else null
             // In a cycle, the property is invalid: so is this value, whatever fallback it has here; the reference
             // outside the cycle takes its own fallback.
-            val at = visiting.indexOf(name)
-            if (at >= 0) {
-                cycle += visiting.subList(at, visiting.size)
+            val atVisit = visiting.indexOf(name)
+            if (atVisit >= 0) {
+                cycle += visiting.subList(atVisit, visiting.size)
                 return null
             }
             // Root variables compute before a card can override their dependencies. An explicit
@@ -1023,12 +1040,12 @@ object MdCascade {
                 ?: fallback?.let { resolveVars(it, custom, themeVars, depth + 1, visiting, cycle) }
                 ?: return null
             sb.append(sub)
-            i = j + 1
+            i = if (close >= 0) close + 1 else value.length
         }
         return sb.toString().trim()
     }
 
-    /** A CSS length in px: px, em (of [em]), rem (16 px), %, pt, a bare 0, and simple `calc()`. */
+    /** A CSS length in px: px, em (of [em]), rem (HA's root, 14 px), %, pt, a bare 0, and simple `calc()`. */
     fun length(v: String, em: Float, percentBase: Float): Float? {
         val t = v.trim().lowercase(Locale.ROOT)
         if (t.startsWith("calc(") && t.endsWith(")")) return calc(t, em)?.pixelsAt(percentBase)
@@ -1038,7 +1055,7 @@ object MdCascade {
             "px" -> n
             "" -> if (n == 0f) 0f else null
             "em" -> n * em
-            "rem" -> n * 16f
+            "rem" -> n * CssLength.HA_ROOT_FONT_PX
             "%" -> n * percentBase / 100f
             "pt" -> n * 4f / 3f
             "vw", "vh" -> null
@@ -1046,7 +1063,7 @@ object MdCascade {
         }
     }
 
-    private val LEN = Regex("""^([+-]?(?:\d+\.?\d*|\.\d+))(px|em|rem|%|pt|vw|vh)?$""")
+    private val LEN = Regex("""^(""" + MD_CSS_NUMBER + """)(px|em|rem|%|pt|vw|vh)?$""")
 
     private fun cssLen(v: String, em: Float): CssLen? {
         val t = v.trim()

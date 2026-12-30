@@ -1,8 +1,6 @@
-/* SPDX-License-Identifier: MIT
- *
- * Home Assistant's error card for Vitro's native views. This is Glassworks' own code, not a port: it was split out of
- * the MIT-licensed file that ports weather-card and swipe-card (now LegacyWeatherCard.kt and SwipeCard.kt) and keeps
- * that licence. The licence text is in LICENSES/MIT.txt. */
+/* This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
 package dev.glassworks.engine.vitro.cards
 
@@ -29,8 +27,10 @@ internal object ErrorCardSpec : CardSpec(
 
 internal object SectionCardSpec : CardSpec(
     type = "section",
+    configError = { SmallCardConfigs.SECTION_CARD_ERROR },
     build = { HaErrorCardView(ctx, SmallCardConfigs.SECTION_CARD_ERROR) },
     masonry = MasonrySize.Static { 1 },
-    // hui-error-card (a `section` card, a config HA rejects): 6 columns, 1 row.
+    // hui-error-card (a `section` card, a config HA rejects): 6 columns, 1 row, and never less.
     gridDefaults = { HaGridSize(6, 1) },
+    gridMinimums = { HaGridSize(6, 1) },
 )

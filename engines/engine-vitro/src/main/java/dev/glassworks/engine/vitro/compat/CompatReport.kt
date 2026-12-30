@@ -4,12 +4,15 @@
 
 package dev.glassworks.engine.vitro.compat
 
+import dev.glassworks.engine.vitro.VitroDrawing
 import dev.glassworks.engine.vitro.model.AutoEntitiesConfig
 import dev.glassworks.engine.vitro.model.CardConfig
 import dev.glassworks.engine.vitro.model.CardRouter
 import dev.glassworks.engine.vitro.model.DashboardConfig
 import dev.glassworks.engine.vitro.model.LovelaceParser
 import dev.glassworks.engine.vitro.model.ViewConfig
+
+import java.util.Locale
 
 /** One card as Vitro builds it, where it sits in the dashboard, and its verdict. */
 data class CompatEntry(val path: String, val verdict: CardVerdict)
@@ -51,6 +54,10 @@ data class CompatReport(
 
 /** Builds [CompatReport]s by walking a dashboard the way `VitroView` builds it. */
 object CompatChecker {
+    /** A panel can build a card directly, without a Lovelace view or its resources. */
+    internal fun checkPanelCard(panel: String, card: CardConfig): CompatReport =
+        CompatReport(listOf(CompatEntry(panel, CardCompat.check(card))))
+
     fun check(dashboard: DashboardConfig, scripts: IslandScripts = IslandScripts.ANY): CompatReport {
         WebFallback.dashboardReason(dashboard)?.let { return CompatReport(emptyList(), listOf("the dashboard" to it)) }
         val views = dashboard.views.map { check(it, scripts) }
@@ -63,7 +70,7 @@ object CompatChecker {
      */
     fun check(view: ViewConfig, scripts: IslandScripts = IslandScripts.ANY): CompatReport {
         val out = ArrayList<CompatEntry>()
-        val viewName = view.path ?: view.title
+        val viewName = view.path ?: VitroDrawing.name(view)
         // Vitro builds none of such a view: HA's frontend draws it.
         view.webFallbackReason?.let { return CompatReport(emptyList(), listOf("view $viewName" to it)) }
         for (root in CardRouter.viewRoots(view)) {
@@ -77,7 +84,7 @@ object CompatChecker {
     private fun location(root: CardRouter.ViewRoot, viewName: String?): String = "$viewName › ${position(root)}"
 
     internal fun position(root: CardRouter.ViewRoot): String = when (root.place) {
-        CardRouter.Place.HEADER -> "header › card"
+        CardRouter.Place.HEADER, CardRouter.Place.FOOTER -> "${root.place.name.lowercase(Locale.ROOT)} › card"
         CardRouter.Place.SIDEBAR -> "sidebar › section ${(root.section ?: 0) + 1} › card ${root.index + 1}"
         CardRouter.Place.MAIN -> root.section?.let { "section ${it + 1} › card ${root.index + 1}" } ?: "card ${root.index + 1}"
     }
@@ -88,7 +95,7 @@ object CompatChecker {
      */
     fun islands(view: ViewConfig, scripts: IslandScripts = IslandScripts.ANY, iframes: Boolean = false): List<CompatEntry> {
         val out = ArrayList<CompatEntry>()
-        val viewName = view.path ?: view.title
+        val viewName = view.path ?: VitroDrawing.name(view)
         for (root in CardRouter.viewRoots(view)) {
             val where = location(root, viewName)
             walk(root.card, where, scripts, out, islandsOnly = true, iframes = iframes)
@@ -128,7 +135,7 @@ object CompatChecker {
                 if (v.isNative && card.type == WebFallback.AUTO_ENTITIES && AutoEntitiesConfig.generatedParam(card.raw) != null) {
                     v.copy(notes = v.notes + WebFallback.MATCHED_ROWS_NOTE)
                 } else v
-            }
+            }.let { v -> if (v.isNative && NamedIcons.own(card).isNotEmpty()) v.copy(notes = v.notes + NamedIcons.NOTE) else v }
             if (!islandsOnly || !verdict.isNative) out += CompatEntry(here, verdict)
             if (!verdict.isNative) return
         }

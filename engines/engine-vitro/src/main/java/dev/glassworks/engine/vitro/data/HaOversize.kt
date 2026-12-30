@@ -4,7 +4,7 @@
 
 package dev.glassworks.engine.vitro.data
 
-import dev.glassworks.auth.WsClient
+import dev.glassworks.sendspin.WsClient
 import org.json.JSONObject
 
 /**

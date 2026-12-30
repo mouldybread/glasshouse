@@ -23,27 +23,35 @@ import android.view.Gravity
 import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
-import android.view.ViewTreeObserver
 import android.view.WindowManager
+import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityNodeInfo
 import android.view.inputmethod.EditorInfo
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
+import dev.glassworks.engine.TypingField
+import dev.glassworks.engine.drawsBehindKeyboard
 import dev.glassworks.engine.vitro.data.HaText
+import dev.glassworks.engine.vitro.ui.ExactOrigin
 import dev.glassworks.engine.vitro.ui.A11yRole
 import dev.glassworks.engine.vitro.ui.CardSurface
 import dev.glassworks.engine.vitro.ui.MdiIconView
+import dev.glassworks.engine.vitro.ui.OpenWindows
 import dev.glassworks.engine.vitro.ui.VitroAccess
 import dev.glassworks.engine.vitro.ui.VitroCardContext
+import dev.glassworks.engine.vitro.ui.span
 import dev.glassworks.engine.vitro.ui.VitroFonts
 import dev.glassworks.platform.Platform
 import dev.glassworks.ui.Inter
 import java.lang.ref.WeakReference
 import kotlin.math.max
 import kotlin.math.min
-import kotlin.math.roundToInt
 import dev.glassworks.engine.vitro.ui.cssTypeface
+import dev.glassworks.engine.vitro.ui.displayHeightDp
+import dev.glassworks.engine.vitro.ui.displayWidthDp
+import dev.glassworks.engine.vitro.ui.displayWidthPx
 
 /**
  * HA's `showEnterCodeDialog` (`dialog-enter-code`, frontend 20261125.1), as the alarm and lock controls open it
@@ -87,7 +95,7 @@ internal object HaCodeDialog {
 
     /**
      * Closes the dialog [context] (the page's activity) shows, as if never answered (neither callback runs), and
-     * forgets what was typed: the page is going away (`dispose`). Main thread.
+     * forgets what was typed: the page is going away (`close`). Main thread.
      */
     fun closeFor(context: Context) {
         val dialog = shown?.get() ?: return
@@ -100,7 +108,10 @@ internal object HaCodeDialog {
 
     /**
      * Opens the dialog over everything (the More Info sheet included, as HA's sits above other dialogs). [title] heads
-     * it; [submitText] names Submit (HA's `ui.common.submit` when null).
+     * it; [submitText] names Submit (HA's `ui.common.submit` when null). [over]: where it was asked for
+     * ([OpenWindows.spot]), when something was looked up first. By default a disconnect cancels entry.
+     * [manageDismissal] lets the alarm sheet keep the prompt through a reconnect and cancel it with the choice.
+     * [onAbandoned] releases a pending comparison when the page dismisses the window without either callback.
      */
     fun ask(
         ctx: VitroCardContext,
@@ -108,14 +119,20 @@ internal object HaCodeDialog {
         title: String,
         submitText: String? = title,
         onCancel: () -> Unit = {},
+        over: Any? = OpenWindows.spot(ctx.context),
+        manageDismissal: ((close: () -> Unit) -> Unit)? = null,
+        onAbandoned: () -> Unit = {},
         onCode: (String) -> Unit,
     ) {
+        if (over != OpenWindows.spot(ctx.context) || !OpenWindows.canOpen(ctx.context)) return onCancel()
         var settled = false
         lateinit var dialog: Dialog
         var view: EnterCodeView? = null
+        var unwatch: () -> Unit = {}
         fun settle(code: String?) {
             if (settled) return
             settled = true
+            unwatch()
             // The code lives only until it is answered: the field forgets it, whoever still holds the view.
             view?.forgetCode()
             if (code != null) onCode(code) else onCancel()
@@ -123,16 +140,24 @@ internal object HaCodeDialog {
         }
         val shown = runCatching {
             dialog = Dialog(ctx.context, android.R.style.Theme_Translucent_NoTitleBar)
-            val content = EnterCodeView(ctx, numeric = codeFormat != "text", title = title, submitText = submitText,
+            val content = EnterCodeView(ctx.forDialog(), numeric = codeFormat != "text", title = title, submitText = submitText,
                 onSubmit = { settle(it) }, onCancel = { settle(null) })
             view = content
             dialog.setContentView(content)
+            // What TalkBack says it's for, as it opens and with its title gone (`makeRoom`), on every Android version.
+            dialog.setTitle(title)
             // However it goes (an answer, Back, a page that went away), the typed code goes with it.
-            dialog.setOnDismissListener { content.forgetCode() }
+            dialog.setOnDismissListener {
+                content.forgetCode()
+                unwatch()
+                if (!settled) {
+                    settled = true
+                    onAbandoned()
+                }
+            }
             dialog.setOnCancelListener { settle(null) }
             dialog.window?.let { w ->
-                val drawsBehindKeyboard = w.keepPanelFullscreen(ctx.context)
-                if (drawsBehindKeyboard && !content.numeric) content.avoidKeyboard()
+                if (w.drawsBehindKeyboard(ctx.context) && !content.numeric) content.avoidKeyboard()
                 w.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
                 w.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
                 w.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
@@ -142,9 +167,12 @@ internal object HaCodeDialog {
                         else WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN,
                 )
             }
-            dialog.show()
+            dialog.showPanelDialog(ctx.context)
             shown = WeakReference(dialog)
             shownView = WeakReference(content)
+            OpenWindows.add(OpenWindows.Window(ctx.context, dialog = dialog) { settle(null) })
+            if (manageDismissal != null) manageDismissal { settle(null) }
+            else unwatch = ctx.watchConnection { up -> if (!up) ctx.main.post { settle(null) } }
         }
         if (shown.isFailure) settle(null)
     }
@@ -164,20 +192,26 @@ internal class EnterCodeView(
     private val onCancel: () -> Unit,
 ) : FrameLayout(ctx.context) {
     private val theme = ctx.theme
-    private val config = ctx.context.resources.configuration
+    private val screen = ctx.context.resources
 
     /** `ha-adaptive-dialog`'s dialog mode: not `(max-width: 870px), (max-height: 500px)`. */
-    val wide = config.screenWidthDp > SHEET_MAX_WIDTH && config.screenHeightDp > SHEET_MAX_HEIGHT
-    private val shadow = if (wide) DialogShadow(theme.dark, ctx.dp, 24f * ctx.dp, dialogSurface(theme)) else null
+    val wide = screen.displayWidthDp > SHEET_MAX_WIDTH && screen.displayHeightDp > SHEET_MAX_HEIGHT
+    private val shadow = if (wide) DialogShadow(theme.dark, ctx.dp, DialogCorners.dialog(theme) * ctx.dp) else null
 
     /** `dialog-enter-code`'s `_narrow`: `(max-width: 450px), (max-height: 500px)`, where the field isn't focused. */
-    val autofocus = !(config.screenWidthDp <= 450 || config.screenHeightDp <= 500)
+    val autofocus = !(screen.displayWidthDp <= 450 || screen.displayHeightDp <= 500)
 
     /** The keypad's columns: six on a window at most 450 px tall, else three. */
-    val columns = if (config.screenHeightDp <= 450) 6 else 3
+    val columns = if (screen.displayHeightDp <= 450) 6 else 3
+
+    // Keep the title's extra height in CSS pixels until each edge is rounded.
+    private val headerHeight = 20f + maxOf(48f, 24f * theme.fontScale)
+    private val fieldEnd = headerHeight + FIELD
+    private val hintEnd = fieldEnd + 8f
+    private val keypadTop = hintEnd + 12f
 
     /** The masked field, as typed or keyed. */
-    val codeInput: EditText = EditText(ctx.context)
+    val codeInput: EditText = TypingField(ctx.context)
     private val codeLabel = HaText.ui("ui.dialogs.enter_code.input_label").ifEmpty { "Code" }
     private val label = cssText(14f, labelColor())
     private var raisedLabel: Boolean? = null
@@ -204,7 +238,10 @@ internal class EnterCodeView(
         private set
 
     /** The dialog (or sheet) itself, without the scrim. */
-    val panel = CappedColumn()
+    val panel = CappedColumn(ctx)
+
+    /** How much of the window's height the dialog may take, and what it leaves free, px, with no keyboard open. */
+    private var keepsFree = 1f to 0
 
     /** The bottom-sheet drag handle bounds in [panel]'s coordinates, or null in centered dialog mode (#2212). */
     internal fun handleBounds(): Rect? = panel.handleBounds()
@@ -216,14 +253,13 @@ internal class EnterCodeView(
         VitroAccess.notAControl(this)
 
         val dp = ctx.dp
-        // `--ha-border-radius-3xl` on the dialog, `--ha-border-radius-2xl` on the sheet's top corners.
-        val radius = (if (wide) 24f else 20f) * dp
+        val radius = (if (wide) DialogCorners.dialog(theme) else DialogCorners.sheet(theme)) * dp
         panel.apply {
             orientation = LinearLayout.VERTICAL
             isClickable = true
             VitroAccess.notAControl(this)
             background = GradientDrawable().apply {
-                setColor(dialogSurface(theme))
+                setColor(dialogSurface(theme, wide))
                 cornerRadii = if (wide) FloatArray(8) { radius } else floatArrayOf(radius, radius, radius, radius, 0f, 0f, 0f, 0f)
             }
             clipToOutline = true
@@ -234,28 +270,21 @@ internal class EnterCodeView(
         }
 
         // ha-dialog-header's 48 px minimum applies to the content, before 10 px of padding on each side.
-        val header = LinearLayout(ctx.context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            val side = ctx.px(if (config.screenWidthDp >= 450 && config.screenHeightDp >= 500) 8f else 4f)
-            setPadding(side, ctx.px(10f), side, ctx.px(10f))
-            minimumHeight = ctx.px(48f) + paddingTop + paddingBottom
-        }
+        val header = DialogHeader(ctx)
         closeButton = FrameLayout(ctx.context).apply {
             addView(MdiIconView(ctx.context).apply { setIcon("mdi:close", theme.primaryTextColor) }, LayoutParams(ctx.px(24f), ctx.px(24f), Gravity.CENTER))
             applyHaRipple(this, 999f * dp, theme.dark)
             VitroAccess.role(this, A11yRole.BUTTON, HaText.ui("ui.common.close").ifEmpty { "Close" })
             setOnClickListener { onCancel() }
         }
-        header.addView(closeButton, LinearLayout.LayoutParams(ctx.px(48f), ctx.px(48f)))
+        header.addClose(closeButton)
         val titleView = cssText(20f, theme.primaryTextColor, Inter.MEDIUM).apply {
             text = title
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
-            setPadding(ctx.px(4f), 0, ctx.px(4f), 0)
         }
         lineBox(ctx, titleView, 20f, 1.2f, gecko = true)
-        header.addView(titleView, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        header.addTitle(titleView, end = ctx.span(0f, 4f))
         headerChromeView = header
         panel.addView(header, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
 
@@ -263,17 +292,18 @@ internal class EnterCodeView(
         val body = LinearLayout(ctx.context).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(ctx.px(24f), 0, ctx.px(24f), ctx.px(24f))
+            val end = if (numeric) keypadTop + 80f * (12 / columns) else hintEnd
+            setPadding(ctx.span(0f, 24f), 0, ctx.span(0f, 24f), ctx.span(end, end + 24f))
         }
-        body.addView(codeField(), LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, ctx.px(56f)).apply {
-            bottomMargin = ctx.px(8f) // ha-input's bottom padding sits outside the material base.
+        body.addView(codeField(), LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, ctx.span(headerHeight, fieldEnd)).apply {
+            bottomMargin = ctx.span(fieldEnd, hintEnd) // ha-input's bottom padding sits outside the material base.
         })
         if (numeric) {
             body.addView(keypad(submitText), LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
-                topMargin = ctx.px(12f)
+                topMargin = ctx.span(hintEnd, keypadTop)
             })
         }
-        val scroll = CodeScrollView(ctx).apply {
+        val scroll = DialogBodyScroll(ctx).apply {
             isVerticalScrollBarEnabled = false
             addView(body, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
         }
@@ -286,42 +316,39 @@ internal class EnterCodeView(
 
         if (wide) {
             // `min(var(--ha-dialog-width-sm, 320px), 95vw)`, centred; at most the window less 80 px tall.
-            val w = min(ctx.px(320f), (ctx.context.resources.displayMetrics.widthPixels * 0.95f).toInt())
-            panel.capBelow = ctx.px(80f)
+            val w = min(ctx.px(320f), (ctx.context.resources.displayWidthPx * 0.95f).toInt())
+            keepsFree = 1f to ctx.px(80f)
             addView(panel, LayoutParams(w, LayoutParams.WRAP_CONTENT, Gravity.CENTER))
         } else {
             // ha-bottom-sheet: `min(90vh, 100vh - 48px)`.
-            panel.capFraction = 0.9f
-            panel.capBelow = ctx.px(48f)
+            keepsFree = 0.9f to ctx.px(48f)
             addView(panel, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT, Gravity.BOTTOM))
         }
         if (autofocus) codeInput.requestFocus() else closeButton.requestFocus()
         updateClear()
     }
 
-    /** Keep the footer in the usable window while the text field has the soft keyboard open. */
-    fun avoidKeyboard() {
-        if (Platform.hasWindowInsetsController) {
-            setOnApplyWindowInsetsListener { _, insets ->
-                setPadding(0, 0, 0, Platform.imeBottom(insets))
-                insets
-            }
-        } else {
-            // Fullscreen ignores adjustResize and may pan the focused field, leaving the actions
-            // behind the keyboard. Use the visible height, independent of the pan offset.
-            val visible = Rect()
-            val listener = ViewTreeObserver.OnGlobalLayoutListener {
-                getWindowVisibleDisplayFrame(visible)
-                if (!visible.isEmpty) {
-                    val overlap = (height - visible.height()).coerceAtLeast(0)
-                    if (paddingBottom != overlap) setPadding(0, 0, 0, overlap)
-                }
-            }
-            addOnAttachStateChangeListener(object : OnAttachStateChangeListener {
-                override fun onViewAttachedToWindow(v: View) = viewTreeObserver.addOnGlobalLayoutListener(listener)
-                override fun onViewDetachedFromWindow(v: View) = viewTreeObserver.removeOnGlobalLayoutListener(listener)
-            })
-        }
+    private val keyboardRoom = KeyboardRoom()
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val room = MeasureSpec.getSize(heightMeasureSpec) - paddingTop - paddingBottom
+        makeRoom(room, keyboard = keyboardRoom.taken(MeasureSpec.getSize(widthMeasureSpec), room) && !numeric)
+        super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+    }
+
+    /**
+     * With the [keyboard] open the field stays whole, over its buttons: on a low screen the sheet's usual limits left a part of it,
+     * with nothing of what's typed (30 of its 56 px on 960 x 480 with 266 px of keyboard, #4189). So the dialog takes all of the [room] over the
+     * keyboard, and where that isn't enough for its title too, the title goes; Cancel is there to close it.
+     */
+    private fun makeRoom(room: Int, keyboard: Boolean) {
+        panel.capFraction = if (keyboard) 1f else keepsFree.first
+        panel.capBelow = if (keyboard) 0 else keepsFree.second
+        val title = !keyboard || room >= ctx.px(fieldEnd + FOOTER)
+        if (title == (headerChromeView.visibility == VISIBLE)) return
+        headerChromeView.visibility = if (title) VISIBLE else GONE
+        // Under the handle, where the title was.
+        panel.setPadding(0, if (title) 0 else ctx.px(16f), 0, 0)
     }
 
     override fun dispatchDraw(canvas: Canvas) {
@@ -343,13 +370,18 @@ internal class EnterCodeView(
 
     /** Empties the field: the dialog was answered or closed, and the code lives only until then. */
     fun forgetCode() {
-        codeInput.text?.clear()
+        if (showing) {
+            showing = false
+            codeInput.inputType = codeInputType()
+            paintEye(eye.parent as View)
+        }
+        codeInput.setText("")
     }
 
     /** The keypad's digit: `_numberClick`, appended to what's in the field. */
     fun press(value: String) {
         when (value) {
-            "clear" -> codeInput.setText("")
+            "clear" -> forgetCode()
             "submit" -> onSubmit(code)
             else -> codeInput.append(value)
         }
@@ -387,14 +419,34 @@ internal class EnterCodeView(
         codeInput.apply {
             background = null
             setSingleLine(true)
+            takesOneLine()
             setTextColor(theme.primaryTextColor)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, ctx.scaledSp(16f))
+            setTextSize(TypedValue.COMPLEX_UNIT_DIP, ctx.scaledSp(16f))
             cssTypeface = VitroFonts.typeface(ctx.context, Inter.REGULAR, ctx.scaledSp(16f))
             includeFontPadding = false
             setPaddingRelative(ctx.px(16f), ctx.px(24f), ctx.px(if (numeric) 64f else 16f), ctx.px(6f))
             inputType = codeInputType()
-            imeOptions = EditorInfo.IME_ACTION_DONE or EditorInfo.IME_FLAG_NO_EXTRACT_UI
+            isSaveEnabled = false
+            Platform.noAutofill(this)
+            imeOptions = EditorInfo.IME_ACTION_DONE or EditorInfo.IME_FLAG_NO_EXTRACT_UI or IME_FLAG_NO_PERSONALIZED_LEARNING
             contentDescription = codeLabel
+            // The eye reveals the field visually. Its name and editing actions stay available without the code.
+            accessibilityDelegate = object : View.AccessibilityDelegate() {
+                override fun onInitializeAccessibilityNodeInfo(host: View, info: AccessibilityNodeInfo) {
+                    super.onInitializeAccessibilityNodeInfo(host, info)
+                    info.isPassword = true
+                    info.text = null
+                }
+
+                override fun dispatchPopulateAccessibilityEvent(host: View, event: AccessibilityEvent): Boolean = true
+
+                override fun sendAccessibilityEventUnchecked(host: View, event: AccessibilityEvent) {
+                    event.isPassword = true
+                    event.beforeText = null
+                    event.text.clear()
+                    super.sendAccessibilityEventUnchecked(host, event)
+                }
+            }
             setOnEditorActionListener { _, action, event ->
                 val enter = action == EditorInfo.IME_ACTION_DONE || (event?.keyCode == KeyEvent.KEYCODE_ENTER && event.action == KeyEvent.ACTION_DOWN)
                 if (enter) onSubmit(code)
@@ -453,11 +505,11 @@ internal class EnterCodeView(
         if (raisedLabel == raised) return
         raisedLabel = raised
         val size = if (raised) 10f else 14f
-        label.setTextSize(TypedValue.COMPLEX_UNIT_SP, ctx.scaledSp(size))
+        label.setTextSize(TypedValue.COMPLEX_UNIT_DIP, ctx.scaledSp(size))
         label.text = codeLabel
         // wa-input-mixin sets --ha-line-height-condensed on both label states.
         lineBox(ctx, label, size, 1.2f, gecko = true)
-        (label.layoutParams as LayoutParams).topMargin = ctx.px(if (raised) 12f else 20f)
+        (label.layoutParams as LayoutParams).topMargin = ctx.span(headerHeight, headerHeight + if (raised) 12f else 20f)
         label.requestLayout()
     }
 
@@ -465,7 +517,7 @@ internal class EnterCodeView(
 
     /** `.keypad`: HA's `BUTTONS` in its grid ([KeypadGrid]), each an `ha-control-button`. */
     private fun keypad(submitText: String?): View {
-        val grid = KeypadGrid(ctx.context, columns, ctx.px(56f), ctx.px(24f)).apply { setPadding(ctx.px(12f), ctx.px(12f), ctx.px(12f), ctx.px(12f)) }
+        val grid = KeypadGrid(ctx.context, columns, ExactOrigin.fraction(keypadTop * ctx.dp.toDouble()))
         for (value in KeypadGrid.order(columns)) {
             val key: View = when (value) {
                 "clear" -> controlButton(icon = "mdi:close", tint = red(), name = HaText.ui("ui.common.clear").ifEmpty { "Clear" })
@@ -476,6 +528,7 @@ internal class EnterCodeView(
                 else -> controlButton(digit = value, name = value)
             }
             key.setOnClickListener { if (key.isEnabled) press(value) }
+            if (value == "submit") key.ignoresEarlyTouches()
             keys[value] = key
             grid.addView(key)
         }
@@ -550,22 +603,11 @@ internal class EnterCodeView(
         val submit = HaButton(ctx, accent = true).apply {
             setFooterLabel(submitText?.ifEmpty { null } ?: HaText.ui("ui.common.submit").ifEmpty { "Submit" })
             setOnClickListener { onSubmit(code) }
+            ignoresEarlyTouches()
         }
-        val row = object : LinearLayout(ctx.context) {
-            override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
-                super.onLayout(changed, l, t, r, b)
-                cancel.alignFooterLabel(submit.alignFooterLabel(0f))
-            }
-        }.apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.END or Gravity.CENTER_VERTICAL
-            setPadding(ctx.px(16f), ctx.px(12f), ctx.px(16f), ctx.px(16f))
-        }
-        row.addView(cancel, LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, ctx.px(40f)))
-        row.addView(submit, LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, ctx.px(40f)).apply { marginStart = ctx.px(12f) })
         cancelButton = cancel
         submitButton = submit
-        return row
+        return DialogFooter(ctx, cancel, submit, hintEnd + 24f)
     }
 
     // ---- colors ----
@@ -578,81 +620,57 @@ internal class EnterCodeView(
     private fun labelColor(): Int = theme.secondaryTextColor
 
     private fun cssText(sizeSp: Float, color: Int, weight: Int = Inter.REGULAR): TextView = TextView(ctx.context).apply {
-        setTextSize(TypedValue.COMPLEX_UNIT_SP, ctx.scaledSp(sizeSp))
+        setTextSize(TypedValue.COMPLEX_UNIT_DIP, ctx.scaledSp(sizeSp))
         cssTypeface = VitroFonts.typeface(ctx.context, weight, ctx.scaledSp(sizeSp))
         includeFontPadding = false
         setTextColor(color)
     }
 
-    /**
-     * A column as tall as its content, at most [capFraction] of what its parent offers and [capBelow] less than it
-     * (the dialog's `100vh - 80px`, the sheet's `min(90vh, 100vh - 48px)`), with the sheet's [handle] drawn on top.
-     */
-    inner class CappedColumn : LinearLayout(ctx.context) {
-        var capFraction = 1f
-        var capBelow = 0
-        var handle: android.graphics.drawable.Drawable? = null
-        private val handleRect = Rect()
-
-        internal fun handleBounds(): Rect? {
-            if (handle == null || width <= 0 || height <= 0) return null
-            val w = ctx.px(40f)
-            val left = (width - w) / 2
-            val top = ctx.px(6f)
-            handleRect.set(left, top, left + w, top + ctx.px(4f))
-            return handleRect
-        }
-
-        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-            val offered = MeasureSpec.getSize(heightMeasureSpec)
-            if (MeasureSpec.getMode(heightMeasureSpec) == MeasureSpec.UNSPECIFIED || offered <= 0) {
-                super.onMeasure(widthMeasureSpec, heightMeasureSpec)
-                return
-            }
-            val cap = min((offered * capFraction).roundToInt(), offered - capBelow).coerceAtLeast(0)
-            super.onMeasure(widthMeasureSpec, MeasureSpec.makeMeasureSpec(cap, MeasureSpec.AT_MOST))
-        }
-
-        override fun dispatchDraw(canvas: Canvas) {
-            super.dispatchDraw(canvas)
-            // ha-bottom-sheet's handle: 40 × 4 px in the divider color, centred on the sheet's top 16 px.
-            handle?.let { h ->
-                handleBounds()?.let { r ->
-                    h.setBounds(r)
-                    h.draw(canvas)
-                }
-            }
-        }
-    }
-
     private companion object {
+        // EditorInfo names this flag from API 26. Earlier keyboards ignore it.
+        const val IME_FLAG_NO_PERSONALIZED_LEARNING = 0x1000000
         const val SHEET_MAX_WIDTH = 870
         const val SHEET_MAX_HEIGHT = 500
+
+        /** The field's and the button bar's heights, CSS px. */
+        const val FIELD = 56f
+        const val FOOTER = 68f
     }
 }
 
 /**
- * `.keypad`: a grid of [columns] equal cells, [cell] px square, [gap] px apart, as wide as its content. HA's CSS grid
- * places its keys ([order]).
+ * `.keypad`: a grid of [columns] equal cells, 56 px square, 24 px apart in 12 px of padding, as wide as its content. The
+ * lengths are added up uncut and each edge is rounded once, as GeckoView does. HA's CSS grid places its keys ([order]).
  */
 @SuppressLint("ViewConstructor")
-internal class KeypadGrid(context: android.content.Context, private val columns: Int, private val cell: Int, private val gap: Int) : ViewGroup(context) {
+internal class KeypadGrid(
+    context: android.content.Context, private val columns: Int, private val topFraction: Float = 0f,
+) : ViewGroup(context) {
+    private val dp = resources.displayMetrics.density.toDouble()
+
+    /** The left or top edge, px, of the key at [n] across or down. */
+    private fun start(n: Int, origin: Float = 0f): Int = ExactOrigin.snap(origin, (12 + n * 80) * dp)
+    private fun end(n: Int, origin: Float = 0f): Int = ExactOrigin.snap(origin, (68 + n * 80) * dp)
+
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-        val spec = MeasureSpec.makeMeasureSpec(cell, MeasureSpec.EXACTLY)
-        for (i in 0 until childCount) getChildAt(i).measure(spec, spec)
+        for (i in 0 until childCount) {
+            val c = i % columns
+            val r = i / columns
+            getChildAt(i).measure(
+                MeasureSpec.makeMeasureSpec(end(c) - start(c), MeasureSpec.EXACTLY),
+                MeasureSpec.makeMeasureSpec(end(r, topFraction) - start(r, topFraction), MeasureSpec.EXACTLY),
+            )
+        }
         val rows = (childCount + columns - 1) / columns
-        setMeasuredDimension(
-            paddingLeft + paddingRight + columns * cell + (columns - 1) * gap,
-            paddingTop + paddingBottom + rows * cell + (rows - 1).coerceAtLeast(0) * gap,
-        )
+        setMeasuredDimension(ExactOrigin.roundHalfUp(columns * 80 * dp), ExactOrigin.snap(topFraction, rows * 80 * dp))
     }
 
     override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
         // `direction: ltr`: the keypad reads left to right in every language.
         for (i in 0 until childCount) {
-            val x = paddingLeft + (i % columns) * (cell + gap)
-            val y = paddingTop + (i / columns) * (cell + gap)
-            getChildAt(i).layout(x, y, x + cell, y + cell)
+            val c = i % columns
+            val r = i / columns
+            getChildAt(i).layout(start(c), start(r, topFraction), end(c), end(r, topFraction))
         }
     }
 

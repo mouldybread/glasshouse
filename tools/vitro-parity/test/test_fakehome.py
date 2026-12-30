@@ -3,6 +3,7 @@
 The parity harness's home for the fake HA (fakehome.py): fixture times, history, statistics, templates, HA core's
 texts and icons, and the WebSocket answers the cards read, without a browser or a download. Also checks the committed
 corpus: every case has a fixture that covers the entities its card names, and nothing in it looks real."""
+import copy
 import datetime
 import fnmatch
 import json
@@ -36,7 +37,10 @@ class Conn:
         self.out.append({"id": mid, "type": "result", "success": success, ("result" if success else "error"): result if success else error})
 
     def event(self, mid, ev):
-        self.out.append({"id": mid, "type": "event", "event": ev})
+        self.send({"id": mid, "type": "event", "event": ev})
+
+    def send(self, msg):
+        self.out.append(msg)
 
 
 def load(path):
@@ -59,7 +63,7 @@ def call(msg):
 class Home(unittest.TestCase):
     def setUp(self):
         H.set_home({"now": "2026-11-12T10:08:00", "config": {"time_zone": "America/Chicago"}, "user": {"id": "parity-user", "name": "Parity"}})
-        H.CASE.update(id=None, fixture={})
+        H.CASE.update(id=None, fixture={}, themes={})
 
     def case(self, fx):
         H.CASE.update(id="t", fixture=fx)
@@ -101,6 +105,26 @@ class Home(unittest.TestCase):
 
     def test_now_is_local_time_in_the_homes_zone(self):
         self.assertEqual(H.NOW, datetime.datetime(2026, 11, 12, 16, 8, tzinfo=datetime.timezone.utc).timestamp())
+
+    def test_energy_customizations_are_per_fixture(self):
+        settings = {"hidden_cards": ["electricity.energy-distribution"]}
+        query = {"type": "frontend/get_system_data", "key": "energy"}
+        self.case({"system_data": {"energy": settings}})
+        self.assertEqual(call(query)[0]["result"], {"value": settings})
+        self.case({})
+        self.assertEqual(call(query)[0]["result"], {"value": None})
+
+    def test_a_home_with_its_energy_set_up_has_the_energy_panel(self):
+        self.case({})
+        self.assertNotIn("energy", H.panels())
+        self.case({"energy_prefs": {"energy_sources": []}})
+        self.assertEqual(H.panels()["energy"]["url_path"], "energy")
+
+    def test_todo_panel_is_listed_only_when_the_fixture_requests_it(self):
+        self.assertNotIn("todo", H.panels())
+        self.case({"panels": ["todo"]})
+        self.assertEqual("todo", H.panels()["todo"]["component_name"])
+        self.assertFalse(H.panels()["todo"]["require_admin"])
 
     def test_logbook_panel_streams_the_whole_home_or_only_the_picked_entities(self):
         self.assertEqual(H.panels()["logbook"]["component_name"], "logbook")
@@ -160,6 +184,15 @@ class Home(unittest.TestCase):
         self.assertEqual([r["s"] for r in rows], ["off", "on", "off"])
         self.assertEqual(rows[0]["lu"], round(H.NOW - 86400, 6))
         self.assertNotIn("a", rows[0])
+
+    def test_a_window_before_the_kept_history_has_no_rows(self):
+        self.case({"states": {}, "history": {"sensor.t": {"steps": [["-10d", "20"], ["-1d", "21"]], "kept": "-3d"}}})
+
+        def rows(start, end):
+            return H.history(["sensor.t"], H.iso(H.NOW - start * 86400), H.iso(H.NOW - end * 86400)).get("sensor.t")
+        self.assertIsNone(rows(7, 4))
+        self.assertEqual([r["s"] for r in rows(7, 3)], ["20"], "it ends where the kept history begins")
+        self.assertEqual([(r["s"], r["lu"]) for r in rows(7, 0)], [("20", round(H.NOW - 3 * 86400, 6)), ("21", round(H.NOW - 86400, 6))])
 
     def test_a_wave_is_the_same_every_time_and_keeps_its_quantum(self):
         spec = {"wave": {"min": 1010, "max": 1020, "period": "12h", "step": "10m", "decimals": 1, "quantum": 1}}
@@ -349,8 +382,47 @@ class Home(unittest.TestCase):
         out = call({"type": "render_template", "template": "{{ states('sensor.h') }} W"})
         self.assertEqual(out[0]["success"], True)
         self.assertEqual(out[1]["event"]["result"], "5 W")
-        bad = call({"type": "render_template", "template": "{{ 1 / 0 }}", "report_errors": True})
-        self.assertFalse(bad[0]["success"])
+
+    def test_a_templates_answer_is_trimmed_before_it_is_read(self):
+        # A block template leaves its line breaks and indents around the answer; core strips them, so an icon is a name.
+        self.case({"states": {"input_boolean.demo": {"state": "off", "attributes": {}}}})
+        icon = "{% if is_state('input_boolean.demo', 'on') %}\n  mdi:restart-alert\n{% else %}\n  mdi:calendar-clock\n{% endif %}\n"
+        self.assertEqual(call({"type": "render_template", "template": icon})[1]["event"]["result"], "mdi:calendar-clock")
+        self.assertEqual(H.render_template("\n  plain text \n"), "plain text")
+        self.assertEqual(H.render_template("{{ 'two  words' }}\n\n"), "two  words")
+
+    def test_an_answer_written_as_a_python_value_is_that_value(self):
+        # Core's _parse_result: what literal_eval reads, but for strings, complex and scientific numbers.
+        for text, value in (("\n 5 \n", 5), ("5.50", 5.5), ("-3", -3), (".5", 0.5), ("True", True), ("None", None), ("[1, 'a']", [1, "a"]),
+                            ("{'a': 1}", {"a": 1}), ("", ""), ("047", "047"), ("1e3", "1e3"), ("1_000", "1_000"), ("'on'", "'on'"), ("on", "on")):
+            got = H.render_template("{{ x }}", {"x": text})
+            self.assertEqual((got, type(got)), (value, type(value)), text)
+        # A text with no template in it stays one.
+        self.assertEqual(H.render_template(" 42 "), "42")
+
+    def test_a_template_that_fails_is_accepted_and_told_only_to_who_asked(self):
+        self.case({"states": {"sensor.demo_prices": {"state": "20.43", "attributes": {"today": 35.7}}}})
+        # Python's own error, not one of jinja's: a number where the template expects a list.
+        length = "{% set today = state_attr('sensor.demo_prices', 'today') %}{{ today | length if today else 'N/A' }}"
+        for template in (length, "{{ 1 / 0 }}", "{{ nope("):
+            for strict in (False, True):
+                msg = {"type": "render_template", "template": template, "strict": strict}
+                self.assertEqual(call(dict(msg, report_errors=False)), [{"id": 1, "type": "result", "success": True, "result": None, "no_event": True}])
+                ack, told = call(dict(msg, report_errors=True))
+                self.assertTrue(ack["success"])
+                self.assertNotIn("no_event", ack)
+                self.assertEqual(told["event"]["level"], "ERROR")
+        self.assertEqual(call({"type": "render_template", "template": length, "report_errors": True})[1]["event"]["error"],
+                         "TypeError: object of type 'float' has no len()")
+
+    def test_accepted_strict_template_can_have_no_first_event(self):
+        req = {"type": "render_template", "template": "Hi {{ area }}", "strict": True}
+        ack, = call(req)
+        # `no_event` is for the recorder: HA's own answer doesn't say so, and its page ignores the key.
+        self.assertEqual(ack, {"id": 1, "type": "result", "success": True, "result": None, "no_event": True})
+        self.assertNotIn("no_event", call(dict(req, strict=False))[0])
+        self.assertEqual(call(dict(req, strict=False))[1]["event"]["result"], "Hi")
+        self.assertEqual(call(dict(req, variables={"area": "Hall"}))[1]["event"]["result"], "Hi Hall")
 
     def test_ha_core_texts_and_icons(self):
         tr = H.translations("entity_component", ["humidifier", "alarm_control_panel"])
@@ -392,6 +464,11 @@ class Home(unittest.TestCase):
         he = H.translations_for("entity_component", ["climate", "light"], "he")
         self.assertEqual(he["component.light.entity_component._.state.off"], "כבוי")
         self.assertEqual(he["component.climate.entity_component._.state_attributes.fan_mode.name"], "מצב מאורר")
+
+    def test_translations_in_spanish(self):
+        # The language of a 12-hour time whose "p. m." hangs below its line (#4003's case).
+        es = H.translations_for("entity_component", ["light"], "es")
+        self.assertEqual(es["component.light.entity_component._.state.off"], "Apagado")
 
     def test_the_users_profile_is_the_cases(self):
         self.assertIsNone(H.user_data("language"))
@@ -453,6 +530,26 @@ class Home(unittest.TestCase):
         self.assertTrue(log[1]["event"]["partial"])
         self.assertEqual(log[2]["event"]["events"], [])
 
+    def test_an_opened_logbook_entry_reads_its_context_and_its_trigger(self):
+        self.case({"logbook": [{"entity_id": "binary_sensor.m", "state": "on", "when": "-61m"},
+                               {"entity_id": "automation.a", "context_id": "c1", "when": "-60m"},
+                               {"entity_id": "light.a", "state": "on", "context_id": "c1", "when": "-59m"},
+                               {"name": "Backup", "message": "finished", "when": "-10m"}],
+                   "traces": {"c1": {"domain": "automation", "item_id": "17", "run_id": "r1"}}})
+        ask = {"type": "logbook/get_events", "start_time": H.iso(H.NOW - 7200)}
+        ids = lambda **m: [e.get("entity_id") for e in call(dict(ask, **m))[0]["result"]]
+        self.assertEqual(ids(context_id="c1"), ["automation.a", "light.a"])
+        self.assertEqual(ids(entity_ids=["binary_sensor.m"], end_time=H.iso(H.NOW - 3600)), ["binary_sensor.m"])
+        self.assertEqual(ids(entity_ids=["light.a"], end_time=H.iso(H.NOW - 3600)), [])
+        self.assertEqual(call({"type": "trace/contexts"})[0]["result"]["c1"]["run_id"], "r1")
+        self.case({})
+        self.assertEqual(call({"type": "trace/contexts"})[0]["result"], {})
+
+    def test_a_card_gets_an_entry_without_an_entity_too(self):
+        self.case({"logbook": [{"entity_id": "light.b", "state": "on", "when": "-20m"}, {"name": "Backup", "message": "finished", "when": "-10m"}]})
+        log = call({"type": "logbook/event_stream", "start_time": H.iso(H.NOW - 7200), "entity_ids": ["light.a"]})
+        self.assertEqual([e.get("name") for e in log[1]["event"]["events"]], ["Backup"])
+
     def test_registries_and_users(self):
         self.case({"entities": [{"ei": "light.a", "pl": "zha", "di": "dev-a", "hn": True}], "devices": [{"id": "dev-a", "name": "A"}],
                    "areas": [{"area_id": "kitchen", "name": "Kitchen"}], "users": [{"id": "u2", "name": "Alex"}]})
@@ -478,6 +575,26 @@ class Home(unittest.TestCase):
         full = {e["entity_id"]: e for e in H.registry_full()}
         self.assertEqual(full["cover.a"]["options"], {"cover": {"favorite_positions": [10, 50]}})
         self.assertEqual(full["cover.b"]["options"], {})
+
+    def test_one_entry_and_several_name_their_device_classes_as_home_assistant_does(self):
+        # Core's extended_dict (`get`, `get_entries`) has them, as_partial_dict (`list`) doesn't. A vacuum's More Info asks
+        # which of its device's sensors are batteries, and then for those states alone.
+        self.case({"entities": [{"ei": "vacuum.robot", "pl": "roborock"}, {"ei": "sensor.battery", "pl": "roborock"},
+                                {"ei": "sensor.own", "pl": "roborock", "original_device_class": "power", "device_class": "energy"},
+                                {"ei": "sensor.stateless", "pl": "roborock"}],
+                   "states": {"vacuum.robot": {"state": "docked"},
+                              "sensor.battery": {"state": "87", "attributes": {"device_class": "battery"}},
+                              "sensor.own": {"state": "3", "attributes": {"device_class": "energy"}}}})
+        want = {"vacuum.robot": (None, None), "sensor.battery": (None, "battery"), "sensor.own": ("energy", "power"),
+                "sensor.stateless": (None, None)}
+        several = call({"type": "config/entity_registry/get_entries", "entity_ids": [*want, "sensor.gone"]})[0]["result"]
+        self.assertIsNone(several.pop("sensor.gone"))
+        self.assertEqual({eid: (e["device_class"], e["original_device_class"]) for eid, e in several.items()}, want)
+        for eid in want:
+            self.assertEqual(call({"type": "config/entity_registry/get", "entity_id": eid})[0]["result"], several[eid])
+        self.assertFalse(call({"type": "config/entity_registry/get", "entity_id": "sensor.gone"})[0]["success"])
+        for entry in call({"type": "config/entity_registry/list"})[0]["result"]:
+            self.assertFalse({"device_class", "original_device_class"} & entry.keys())
 
     def test_rest_history_as_mini_graph_reads_it(self):
         self.case({"states": {"sensor.t": {"state": "21.5", "last_changed": "-5m", "attributes": {"unit_of_measurement": "°C"}}},
@@ -541,6 +658,28 @@ class Home(unittest.TestCase):
         self.assertEqual(H.http_get("/local/vitro-harness-fixtures/../home.json", {})[0], 404)
         self.assertIsNone(H.http_get("/lovelace/0", {}))
 
+    def test_a_cases_own_theme_is_served_beside_the_shared_ones_until_the_next_case(self):
+        # #3438: capture.mjs reads the shared themes before any case, and posts a themed case's own with the case.
+        shared = {"themes": {"Glass": {"primary-color": "red"}}, "default_theme": "default", "default_dark_theme": None}
+        old = H.HOME["themes"]
+        H.set_home({"themes": copy.deepcopy(shared)})
+        import fakeha
+        hub, fakeha.Handler.hub = fakeha.Handler.hub, fakeha.Hub()
+        try:
+            self.assertEqual(call({"type": "frontend/get_themes"})[0]["result"], shared)
+            own = {"Parity case c": {"ha-section-grid-row-height": "64px"}}
+            H.http_post("/vitro-parity/case", json.dumps({"id": "c", "fixture": {}, "themes": own}))
+            got = call({"type": "frontend/get_themes"})[0]["result"]
+            self.assertEqual(got["themes"], {**shared["themes"], **own})
+            self.assertEqual(got["default_theme"], "default")
+            # The shared themes themselves are untouched, and the next case has none of its own.
+            self.assertEqual(H.HOME["themes"], shared)
+            H.http_post("/vitro-parity/case", json.dumps({"id": "next", "fixture": {}}))
+            self.assertEqual(call({"type": "frontend/get_themes"})[0]["result"], shared)
+        finally:
+            fakeha.Handler.hub = hub
+            H.HOME["themes"] = old
+
     def test_the_held_instant_a_screen_holds_its_pages_at(self):
         # The device run holds a screen's clocks (POST /vitro-parity/held as each engine's screen begins), and HA's page
         # and each island page ask for it before their first script (GET /api/vitro-parity/held, an island through
@@ -579,8 +718,10 @@ class Home(unittest.TestCase):
             self.assertEqual(got[len(cards):], [{"id": "vitro-parity-case-0", **sheet}])
             H.http_post("/vitro-parity/case", json.dumps({"id": "b001", "fixture": {}}))
             self.assertEqual(call({"type": "lovelace/resources"})[0]["result"], cards)
-            # Only a stylesheet under the fixtures folder.
-            for bad in ({"type": "module", "url": sheet["url"]}, {"type": "css", "url": "/local/x.css"},
+            script = {"type": "module", "url": "/local/vitro-harness-fixtures/icons/shapes.js"}
+            self.assertEqual(H.case_resources([script]), [{"id": "vitro-parity-case-0", **script}])
+            # Only a stylesheet or a script under the fixtures folder.
+            for bad in ({"type": "module", "url": sheet["url"]}, {"type": "css", "url": script["url"]}, {"type": "js", "url": script["url"]}, {"type": "css", "url": "/local/x.css"},
                         {"type": "css", "url": "/local/vitro-harness-fixtures/../x.css"},
                         {"type": "css", "url": "/local/vitro-harness-fixtures/a.css?v=1"}, "x"):
                 with self.assertRaises(ValueError, msg=bad):
@@ -624,7 +765,7 @@ class Conditions(unittest.TestCase):
     class Conn(Conn):
         def __init__(self, hub):
             super().__init__()
-            self.hub, self.entity_subs, self.event_subs, self.webrtc = hub, [], {}, {}
+            self.hub, self.entity_subs, self.event_subs, self.webrtc = hub, {}, {}, {}
             hub.conns.add(self)
 
     def setUp(self):
@@ -651,10 +792,34 @@ class Conditions(unittest.TestCase):
         self.subscribe(1, {"condition": "state", "entity_id": "light.lamp", "state": "on"})
         self.assertEqual(self.conditions(), [(1, {"result": False})])
 
+    def test_transition_filters_additions_and_removals_for_each_subscription(self):
+        import fakeha
+        subscribe = fakeha.HANDLERS["subscribe_entities"]
+        subscribe(self.c, {"id": 3, "entity_ids": ["light.lamp", "switch.new"]})
+        subscribe(self.c, {"id": 4, "entity_ids": ["sensor.temp"]})
+        subscribe(self.c, {"id": 5})
+        subscribe(self.c, {"id": 6, "entity_ids": []})
+
+        def events():
+            sent = [(o["id"], list(o["event"].get("a", {})), o["event"].get("r", []))
+                    for o in self.c.out if o["type"] == "event"]
+            self.c.out.clear()
+            return sent
+
+        self.assertEqual(events(), [(3, ["light.lamp"], []), (4, ["sensor.temp"], []),
+                                    (5, ["light.lamp", "sensor.temp"], []), (6, ["light.lamp", "sensor.temp"], [])])
+        H.transition({"light.lamp": None, "switch.new": {"state": "on"}, "sensor.temp": {"state": "22"}}, self.hub)
+        self.assertEqual(events(), [(3, ["switch.new"], ["light.lamp"]), (4, ["sensor.temp"], []),
+                                    (5, ["switch.new", "sensor.temp"], ["light.lamp"]),
+                                    (6, ["switch.new", "sensor.temp"], ["light.lamp"])])
+        H.HANDLERS["unsubscribe_events"](self.c, {"id": 7, "subscription": 3})
+        H.transition({"switch.new": None}, self.hub)
+        self.assertEqual(events(), [(5, [], ["switch.new"]), (6, [], ["switch.new"])])
+
     def test_a_transition_that_flips_the_condition_sends_the_new_answer(self):
         self.subscribe(1, {"condition": "state", "entity_id": "light.lamp", "state": "on"})
         self.subscribe(2, {"condition": "numeric_state", "entity_id": "sensor.temp", "above": 20})
-        self.c.entity_subs.append(9)
+        self.c.entity_subs[9] = frozenset()
         H.transition({"light.lamp": {"state": "off"}, "sensor.temp": {"state": "unavailable"}}, self.hub)
         self.assertEqual(self.conditions(), [(1, {"result": True}), (2, {"result": True}),
                                              (1, {"result": False}), (2, {"result": False})])
@@ -772,6 +937,11 @@ class Cameras(unittest.TestCase):
         H.CASE.update(id="t", fixture={"states": {self.CAM: {"state": "streaming", "attributes": {
             "entity_picture": "/local/vitro-harness-fixtures/images/person.png?token=x"}}}})
         self.assertEqual(H.http_get(f"/api/camera_proxy/{self.CAM}", {}), (200, self.fixture_bytes("images/person.png"), "image/png"))
+
+    def test_an_image_entitys_picture_is_its_fixture_picture(self):
+        H.CASE.update(id="t", fixture={"states": {"image.door": {"state": "2026-11-12T14:08:00+00:00", "attributes": {
+            "entity_picture": "/local/vitro-harness-fixtures/images/album.png"}}}})
+        self.assertEqual(H.http_get("/api/image_proxy/image.door", {}), (200, self.fixture_bytes("images/album.png"), "image/png"))
 
     def test_a_camera_without_a_picture_of_its_own_shows_the_harness_still(self):
         camera = self.fixture_bytes("images/camera.png")
@@ -1134,11 +1304,12 @@ SERVICE_NAME = re.compile(r"^[a-z0-9_]+\.[a-z0-9_]+$")
 
 
 def without_action_names(v):
-    """[v] without its actions' literal service names (`perform_action: light.turn_on`): a service is no entity. A
-    template there (button-card's `[[[ … ]]]`) stays, with the entities it reads."""
+    """[v] without its actions' literal service names (`perform_action: light.turn_on`, or a picture-elements service
+    button's `action: light.turn_off`): a service is no entity. An action type (`action: more-info`) has no dot, so it
+    never reads as one. A template there (button-card's `[[[ … ]]]`) stays, with the entities it reads."""
     if isinstance(v, dict):
         return {k: without_action_names(x) for k, x in v.items()
-                if not (k in ("perform_action", "service") and isinstance(x, str) and SERVICE_NAME.match(x))}
+                if not (k in ("perform_action", "service", "action") and isinstance(x, str) and SERVICE_NAME.match(x))}
     if isinstance(v, list):
         return [without_action_names(x) for x in v]
     return v
@@ -1151,6 +1322,9 @@ class ActionNamesTest(unittest.TestCase):
         named = set(ID.findall(json.dumps(without_action_names(card))))
         self.assertEqual(without_action_names(card)["tap_action"], {})
         self.assertIn("light.kitchen", named)
+        # A service button's `action` is a service too; an action type stays (it names no entity).
+        button = {"type": "service-button", "action": "light.turn_off", "tap_action": {"action": "more-info"}}
+        self.assertEqual(without_action_names(button), {"type": "service-button", "tap_action": {"action": "more-info"}})
 
 
 class Corpus(unittest.TestCase):

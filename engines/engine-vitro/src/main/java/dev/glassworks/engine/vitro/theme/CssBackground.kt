@@ -19,10 +19,22 @@ import kotlin.math.sqrt
  * `closest-` / `farthest-` keywords and `at <position>`), with color stops at `%` or `px`. [geometry] works out each
  * layer's shader geometry for a box, in the same units as the box (lengths are CSS px times [scale]).
  */
-class CssBackground(val layers: List<Layer>, val color: Int?) {
+data class CssBackground(val layers: List<Layer>, val color: Int?) {
     sealed class Layer {
         abstract val stops: List<Stop>
+
+        /** Its size and place, for one that isn't as large as the box. */
+        abstract val tile: Tile?
+
+        /** Whether this layer has CSS `background-attachment: fixed`. */
+        abstract val fixed: Boolean
     }
+
+    /** One `background-size` of a gradient, where it stands and which ways it repeats (`0 0 / 42px 42px`, a grid of lines). */
+    data class Tile(
+        val size: ViewImageBackground.Size.Explicit, val alignX: ViewImageBackground.Align, val alignY: ViewImageBackground.Align,
+        val repeatX: Boolean, val repeatY: Boolean,
+    )
 
     /** One color stop; [pos] is a fraction of the gradient ray, or null to spread evenly, [px] a CSS px offset. */
     data class Stop(val color: Int, val pos: Float?, val px: Float?)
@@ -32,7 +44,13 @@ class CssBackground(val layers: List<Layer>, val color: Int?) {
      * angle depends on the box (the line through the two other corners is perpendicular to the gradient), so it is
      * resolved in [geometry]; [angleDeg] is then its angle for a square box.
      */
-    data class Linear(val angleDeg: Float, override val stops: List<Stop>, val corner: Pair<Int, Int>? = null) : Layer()
+    data class Linear(
+        val angleDeg: Float,
+        override val stops: List<Stop>,
+        val corner: Pair<Int, Int>? = null,
+        override val tile: Tile? = null,
+        override val fixed: Boolean = false,
+    ) : Layer()
 
     /** [sizeX] / [sizeY]: explicit radii (`px`, or `%` of the box when [sizeXPct]); null uses [extent]. */
     data class Radial(
@@ -45,7 +63,67 @@ class CssBackground(val layers: List<Layer>, val color: Int?) {
         val posX: Length,
         val posY: Length,
         override val stops: List<Stop>,
+        override val tile: Tile? = null,
+        override val fixed: Boolean = false,
     ) : Layer()
+
+    /** A `url(...)` image layer inside a multi-layer page background (#4424). */
+    data class Image(val style: ViewImageBackground, override val fixed: Boolean = style.fixed) : Layer() {
+        override val stops: List<Stop> get() = emptyList()
+        override val tile: Tile? get() = null
+    }
+
+    val hasImages: Boolean get() = layers.any { it is Image }
+    val allFixed: Boolean get() = layers.isNotEmpty() && layers.all { it.fixed }
+
+    /** True when a `fixed` layer sits above (before) a scrolling layer: kept all-fixed to avoid per-scroll shader matrices. */
+    val hasFixedAboveScroll: Boolean
+        get() {
+            var seenFixed = false
+            for (l in layers) {
+                if (l.fixed) seenFixed = true else if (seenFixed) return true
+            }
+            return false
+        }
+
+    /** Copy with every layer marked `fixed = true` (matches HA's `hui-view-background` standalone `fixed` rule). */
+    fun withAllFixed(): CssBackground = if (allFixed) this else copy(
+        layers = layers.map { l ->
+            when (l) {
+                is Linear -> l.copy(fixed = true)
+                is Radial -> l.copy(fixed = true)
+                is Image -> l.copy(style = l.style.copy(fixed = true), fixed = true)
+            }
+        },
+    )
+
+    /**
+     * Splits into `(fixedBottom, scrollTop)` for two-surface rendering without per-scroll shader updates:
+     * - all-fixed or fixed-above-scroll -> `(this, null)`
+     * - all-scroll -> `(null, this)`
+     * - scroll-above-fixed -> `(fixedBottom with color, scrollTop with null color)`
+     */
+    fun splitByAttachment(): Pair<CssBackground?, CssBackground?> {
+        if (layers.isEmpty()) return null to null
+        if (allFixed || hasFixedAboveScroll) return this to null
+        if (layers.none { it.fixed }) return null to this
+        val scroll = layers.takeWhile { !it.fixed }
+        val fixed = layers.dropWhile { !it.fixed }
+        return CssBackground(fixed, color) to CssBackground(scroll, null)
+    }
+
+    /** Wraps this parsed background as the tightest [ThemeBackground] variant (keeping single-image and single-linear fast paths). */
+    internal fun toThemeBackground(fallbackColor: Int): ThemeBackground {
+        val single = layers.singleOrNull()
+        if (single is Image) {
+            val style = single.style.copy(fallbackColor = fallbackColor, color = color ?: single.style.color)
+            return ThemeBackground.ImageUrl(style.image, fallbackColor, style)
+        }
+        if (single is Linear && color == null && single.corner == null && single.tile == null) {
+            return ThemeBackground.LinearGradient(single.angleDeg, single.stops.map { it.color }.toIntArray(), single.stops, single.fixed)
+        }
+        return ThemeBackground.Layers(this, fallbackColor)
+    }
 
     data class Length(val value: Float, val pct: Boolean)
 
@@ -57,6 +135,7 @@ class CssBackground(val layers: List<Layer>, val color: Int?) {
     )
 
     fun geometry(layer: Layer, w: Float, h: Float, scale: Float): Geometry? = when (layer) {
+        is Image -> null
         is Linear -> {
             val a = layer.corner?.let { (v, hz) -> kotlin.math.atan2((hz * h).toDouble(), (-v * w).toDouble()) }
                 ?: Math.toRadians(layer.angleDeg.toDouble())
@@ -64,7 +143,14 @@ class CssBackground(val layers: List<Layer>, val color: Int?) {
             val dx = (sin(a) * len / 2).toFloat()
             val dy = (-cos(a) * len / 2).toFloat()
             val (c, p) = resolveStops(layer.stops, len, scale) ?: return@geometry null
-            Geometry(w / 2 - dx, h / 2 - dy, w / 2 + dx, h / 2 + dy, 0f, 0f, len, c, p)
+            // Android's gradients take positions from 0 to 1 only: with a stop outside (`#1565c0 130%`), the line runs from the
+            // first to the last one instead.
+            val from = min(0f, p.first())
+            val to = max(1f, p.last())
+            Geometry(
+                w / 2 - dx + 2 * dx * from, h / 2 - dy + 2 * dy * from, w / 2 - dx + 2 * dx * to, h / 2 - dy + 2 * dy * to,
+                0f, 0f, len, c, if (from == 0f && to == 1f) p else FloatArray(p.size) { (p[it] - from) / (to - from) },
+            )
         }
         is Radial -> {
             val cx = if (layer.posX.pct) w * layer.posX.value / 100f else layer.posX.value * scale
@@ -92,7 +178,9 @@ class CssBackground(val layers: List<Layer>, val color: Int?) {
             rx = rx.coerceAtLeast(0.5f)
             ry = ry.coerceAtLeast(0.5f)
             val (c, p) = resolveStops(layer.stops, rx, scale) ?: return@geometry null
-            Geometry(cx, cy, cx, cy, rx, ry, rx, c, p)
+            // As above: with a stop past the end, the circle reaches it.
+            val to = max(1f, p.last())
+            Geometry(cx, cy, cx, cy, rx * to, ry * to, rx, c, if (to == 1f) p else FloatArray(p.size) { p[it] / to })
         }
     }
 
@@ -100,37 +188,150 @@ class CssBackground(val layers: List<Layer>, val color: Int?) {
         private val WHITESPACE = Regex("""\s+""")
         private val SQRT2 = sqrt(2f)
         private val FN = Regex("""^(repeating-)?(linear|radial)-gradient\((.*)\)$""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+        private val LINEAR_FALLBACK = Regex("""linear-gradient\(\s*(?:([\d.]+)deg\s*,)?\s*(.+)\)""", RegexOption.IGNORE_CASE)
+        private val RADIAL_FALLBACK = Regex("""radial-gradient\(\s*(.+)\)""", RegexOption.IGNORE_CASE)
+        private val STOP_PERCENT = Regex("""\s+[\d.]+%$""")
+        private val STOP_POSITION = Regex("""\s+[\d.]+(?:%|px)$""")
         private val WS = Regex("""\s+""")
         private val LEN = Regex("""^(-?[\d.]+)(px|%)?$""")
 
-        /** Parses a `background` value; null when it holds no gradient (a plain color or an image). */
-        fun parse(spec: String?): CssBackground? {
-            // Theme YAML can fold a long value over several lines: whitespace runs are one space, as in CSS.
-            val s = spec?.replace(WS, " ")?.trim().orEmpty()
-            if ("gradient(" !in s.lowercase(Locale.ROOT)) return null
+        /** HA 20261125.5 `hui-view-background._isFixedBackground`: standalone `"fixed"` token in a background string. */
+        internal fun hasStandaloneFixed(spec: String): Boolean =
+            spec.trim().split(' ').any { it.equals("fixed", ignoreCase = true) }
+
+        /** Parses a view or theme background string into the tightest [ThemeBackground] variant. */
+        internal fun parseThemeBackground(spec: String?, fallbackColor: Int, forceAllFixed: Boolean = false): ThemeBackground {
+            if (spec.isNullOrBlank()) return ThemeBackground.Solid(fallbackColor)
+            ViewImageBackground.parseCss(spec, fallbackColor)?.let { parsed ->
+                val style = if (forceAllFixed && !parsed.fixed) parsed.copy(fixed = true) else parsed
+                return ThemeBackground.ImageUrl(style.image, fallbackColor, style)
+            }
+            parse(spec, allowImages = true)
+                ?.let { if (forceAllFixed) it.withAllFixed() else it }
+                ?.let { return it.toThemeBackground(fallbackColor) }
+            ViewImageBackground.parseCssOrUrl(spec, fallbackColor)?.let { parsed ->
+                val style = if (forceAllFixed && !parsed.fixed) parsed.copy(fixed = true) else parsed
+                return ThemeBackground.ImageUrl(style.image, fallbackColor, style)
+            }
+            val fixedFallback = forceAllFixed || hasStandaloneFixed(spec)
+            LINEAR_FALLBACK.find(spec)?.let { m ->
+                val parts = splitTopLevel(m.groupValues[2], ',')
+                val side = parts.firstOrNull()?.trim()?.lowercase(Locale.ROOT)
+                    ?.takeIf { it.startsWith("to ") }?.let { sideAngle(it.removePrefix("to ").trim()) }
+                val angle = m.groupValues[1].toFloatOrNull() ?: side ?: 180f
+                val stopParts = if (side != null) parts.drop(1) else parts
+                val stops = stopParts.mapNotNull { ThemeResolver.parseColor(it.trim().replace(STOP_PERCENT, "")) }
+                if (stops.size >= 2) return ThemeBackground.LinearGradient(angle, stops.toIntArray(), null, fixedFallback)
+            }
+            RADIAL_FALLBACK.find(spec)?.let { m ->
+                val stops = splitTopLevel(m.groupValues[1], ',').mapNotNull {
+                    ThemeResolver.parseColor(it.trim().replace(STOP_POSITION, ""))
+                }
+                if (stops.size >= 2) return ThemeBackground.RadialGradient(stops.toIntArray(), fixedFallback)
+            }
+            (ThemeResolver.parseColor(spec) ?: lastColor(spec))?.let { return ThemeBackground.Solid(it) }
+            return ThemeBackground.Solid(fallbackColor)
+        }
+
+        /**
+         * Parses a `background` value; null when it holds no drawable layer.
+         * Each layer is an image with its own position, size, repeat and attachment, in any order, and only the last has a color
+         * (CSS Backgrounds 3, §2.10). One Vitro can't draw (a repeating or conic gradient, or a picture unless [allowImages]) is
+         * left out, the others stay. With [strict] it rejects the whole value instead, as does a layer that has its own size or is `fixed`.
+         */
+        fun parse(spec: String?, strict: Boolean = false, allowImages: Boolean = false): CssBackground? {
+            // Theme YAML can fold a long value over several lines: whitespace runs outside quotes are one space, as in CSS.
+            val s = spec?.let(::collapseWhitespace).orEmpty()
+            val lower = s.lowercase(Locale.ROOT)
+            if ("gradient(" !in lower && (!allowImages || "url(" !in lower)) return null
             val parts = splitTopLevel(s, ',')
             val layers = ArrayList<Layer>()
             var color: Int? = null
             for ((i, raw) in parts.withIndex()) {
-                var p = raw.trim()
-                var m = FN.find(p)
-                if (m == null && i == parts.lastIndex) {
-                    // The final layer may carry the background color, alone (`..., #0a0b0f`) or next to its image
-                    // (`linear-gradient(transparent, #fff) #123456`).
-                    val toks = splitTopLevel(p, ' ').map { it.trim() }
-                    val image = toks.firstOrNull { FN.matches(it) }
-                    toks.filter { it !== image }.firstNotNullOfOrNull { CssColors.parse(it) }?.let { color = it }
-                    if (image != null) {
-                        p = image
-                        m = FN.find(p)
-                    }
+                val toks = splitTopLevel(raw.trim(), ' ')
+                if (toks.isEmpty()) {
+                    if (strict) return null
+                    continue
                 }
-                if (m == null) continue
-                if (m.groupValues[1].isNotEmpty()) return null
-                val layer = if (m.groupValues[2].equals("linear", true)) linear(m.groupValues[3]) else radial(m.groupValues[3])
-                layer?.let(layers::add)
+                val image = toks.firstOrNull { FN.matches(it) || (allowImages && ViewImageBackground.parseLayerUrl(it) != null) }
+                val rest = ViewImageBackground.parseRest(toks.filter { it !== image }.joinToString(" "))
+                val last = i == parts.lastIndex
+                if (last) color = rest?.color ?: toks.firstNotNullOfOrNull(CssColors::parse)
+                val layer = image?.let { layer(it, rest, allowImages) }
+                if (layer != null && (last || rest?.color == null)) layers.add(layer)
+                else if (strict && (image != null || rest?.color == null || !last)) return null
+                if (strict && (rest == null || rest.fixed || layer?.tile != null)) return null
             }
             return if (layers.isEmpty()) null else CssBackground(layers, color)
+        }
+
+        /** The color a `background` ends in, whatever its images are. */
+        fun lastColor(spec: String): Int? = splitTopLevel(splitTopLevel(collapseWhitespace(spec), ',').last().trim(), ' ').firstNotNullOfOrNull(CssColors::parse)
+
+        /** Collapses runs of unquoted whitespace to single spaces while preserving spaces inside single/double quotes. */
+        private fun collapseWhitespace(spec: String): String {
+            val out = StringBuilder(spec.length)
+            var quote = '\u0000'
+            var escaped = false
+            var pendingSpace = false
+            for (c in spec) {
+                if (quote != '\u0000') {
+                    out.append(c)
+                    if (escaped) escaped = false
+                    else if (c == '\\') escaped = true
+                    else if (c == quote) quote = '\u0000'
+                    continue
+                }
+                if (c == '\'' || c == '\u0022') {
+                    if (pendingSpace && out.isNotEmpty()) out.append(' ')
+                    pendingSpace = false
+                    quote = c
+                    out.append(c)
+                } else if (c.isWhitespace()) {
+                    pendingSpace = true
+                } else {
+                    if (pendingSpace && out.isNotEmpty()) out.append(' ')
+                    pendingSpace = false
+                    out.append(c)
+                }
+            }
+            return out.toString()
+        }
+
+        /** The gradient or picture [image] as [rest] places it, or null for one Vitro can't draw. */
+        private fun layer(image: String, rest: ViewImageBackground.Companion.Rest?, allowImages: Boolean): Layer? {
+            if (rest == null) return null
+            if (allowImages) {
+                ViewImageBackground.parseLayerUrl(image)?.let { url ->
+                    val style = ViewImageBackground(
+                        image = url,
+                        fallbackColor = 0,
+                        color = null,
+                        size = rest.size,
+                        alignX = rest.alignX,
+                        alignY = rest.alignY,
+                        repeatX = rest.repeatX,
+                        repeatY = rest.repeatY,
+                        opacity = 1f,
+                        fixed = rest.fixed,
+                    )
+                    return Image(style, fixed = rest.fixed)
+                }
+            }
+            val m = FN.matchEntire(image)?.takeIf { it.groupValues[1].isEmpty() } ?: return null
+            val hasOffset = rest.alignX.hasGradientOffset || rest.alignY.hasGradientOffset
+            val tileSize = (rest.size as? ViewImageBackground.Size.Explicit) ?: if (hasOffset) {
+                ViewImageBackground.Size.Explicit(ViewImageBackground.Length.Percent(1f), ViewImageBackground.Length.Percent(1f))
+            } else {
+                null
+            }
+            val tile = tileSize?.let { Tile(it, rest.alignX, rest.alignY, rest.repeatX, rest.repeatY) }
+            val body = m.groupValues[3]
+            return if (m.groupValues[2].equals("linear", true)) {
+                linear(body)?.copy(tile = tile, fixed = rest.fixed)
+            } else {
+                radial(body)?.copy(tile = tile, fixed = rest.fixed)
+            }
         }
 
         private fun linear(body: String): Linear? {
@@ -327,15 +528,22 @@ class CssBackground(val layers: List<Layer>, val color: Int?) {
             return colors.toIntArray() to positions.toFloatArray()
         }
 
-        /** Splits [s] at [sep] outside parentheses. */
+        /** Splits [s] at [sep] outside parentheses and quotes. */
         fun splitTopLevel(s: String, sep: Char): List<String> {
             val out = ArrayList<String>()
             var depth = 0
+            var quote = '\u0000'
             val cur = StringBuilder()
             for (ch in s) {
+                if (quote != '\u0000') {
+                    cur.append(ch)
+                    if (ch == quote) quote = '\u0000'
+                    continue
+                }
                 when {
+                    ch == '\'' || ch == '\u0022' -> { quote = ch; cur.append(ch) }
                     ch == '(' -> { depth++; cur.append(ch) }
-                    ch == ')' -> { depth--; cur.append(ch) }
+                    ch == ')' -> { if (depth > 0) depth--; cur.append(ch) }
                     ch == sep && depth == 0 -> { out += cur.toString(); cur.setLength(0) }
                     else -> cur.append(ch)
                 }
@@ -345,3 +553,11 @@ class CssBackground(val layers: List<Layer>, val color: Int?) {
         }
     }
 }
+
+/**
+ * A theme's `--ha-card-background` as gradients (#4297), or null when it's a color, or holds something Vitro doesn't draw (a
+ * picture, a gradient placed or sized or repeated): the cards then keep the color. A theme's own card_mod background wins.
+ */
+internal fun themeCardLayers(background: String?, cardMod: CardModStyle): CssBackground? =
+    if (cardMod.backgroundColor != null || cardMod.backgroundGradient != null || cardMod.backgroundLayers != null) null
+    else CssBackground.parse(background, strict = true)

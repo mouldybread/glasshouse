@@ -10,6 +10,9 @@ import dev.glassworks.engine.vitro.data.EntityState
 import dev.glassworks.engine.vitro.data.EntityStore
 import dev.glassworks.engine.vitro.ui.VitroCardContext
 
+/** Why an admin's hold on a favorite (a cover's position, a light's color) opens HA's own dialog, for the log. */
+internal const val EDITS_FAVORITES = "favorites (edit mode)"
+
 /**
  * The sheet's body padding around a dialog's content ([MoreInfoSheet]). The History tab has its own (8 px over, 24
  * under, no sides), whatever the domain.
@@ -44,6 +47,9 @@ internal interface MoreInfoPresenter {
     /** The header's History button (HA's `_shouldShowHistory`, when HA has a history or a logbook to show). */
     val hasHistoryTab: Boolean get() = true
 
+    /** Recheck the route when a reading or list can change it without changing the feature bits. */
+    val recheckOnUpdate: Boolean get() = false
+
     /**
      * Why HA's frontend shows this entity's dialog instead of the sheet ([MoreInfoRoute.handOff]), or null when the
      * sheet draws it as HA does. [state] is null before the entity has one. The default is what every dialog the sheet
@@ -71,9 +77,18 @@ internal fun interface MoreInfoBinding {
     /** The connection to HA came back. */
     fun onReconnected() {}
 
+    /** A state [state] delivered at [seenVersion] before [liveVersion]: cancel earlier edits without drawing it. */
+    fun onSuperseded(state: EntityState?, seenVersion: Long, liveVersion: Long) {}
+
     /** The sheet closes, or draws its body again (the History button): stop what runs. */
     fun release() {}
 }
+
+/**
+ * A binding whose first non-null state supplies everything a fresh mount would. Other dialogs need that state
+ * at mount time, e.g. for the default dialog's Activity section or the legacy cover's choice of buttons.
+ */
+internal fun interface LateStateBinding : MoreInfoBinding
 
 /** What a [MoreInfoPresenter] gets from the sheet: its context, sizes and body, and what it can do to the sheet. */
 internal interface MoreInfoHost {
@@ -84,6 +99,9 @@ internal interface MoreInfoHost {
     fun lightMainControl(mode: LightMode) {}
 
     val ctx: VitroCardContext
+
+    /** What the dialog follows until it closes, whichever of its views shows. */
+    val follows: MoreInfoFollows
 
     /** The 45vh controls, limited to 200–320 CSS pixels, in device pixels. */
     val controlHeightPx: Int
@@ -119,6 +137,9 @@ internal interface MoreInfoHost {
     /** The camera dialog's width before the browser snaps its edges ([centeredWidthPx]), in device pixels; 0 when the sheet sets none. */
     val dialogWidthPx: Float get() = 0f
 
+    /** How far the exact right (or on a right-to-left page left) side of a dialog in the middle is from the px it's drawn at. */
+    val dialogEndFraction: Float get() = 0f
+
     /** `ha-adaptive-dialog`'s bottom sheet (a window at most 870 px wide or 500 px tall), not its dialog. */
     val bottomSheet: Boolean get() = false
 
@@ -139,9 +160,6 @@ internal interface MoreInfoHost {
 
     /** Adds [v] to the body, centered, [topDp] under what's over it, at a size (dp) or its own. */
     fun addCentered(v: View, topDp: Float = 0f, widthDp: Float? = null, heightDp: Float? = null)
-
-    /** Adds the big vertical pill, [controlGap] under what's over it. */
-    fun addPill(v: View)
 
     /** A sticky footer under the scrolling body (an update's actions). */
     fun setFooter(footer: View)
@@ -228,6 +246,24 @@ internal data class MoreInfoControlShape(
                 coverHasPositionAttr = domain == "cover" && rawFeatures == null && attrs?.get("current_position") != null,
             )
         }
+    }
+}
+
+/** ha-more-info-dialog keeps the chosen width across views. A camera can change its
+ * preferred width while enlarged, so keep that width for the next tap on the title. */
+internal class MoreInfoWidth(private val ctx: VitroCardContext) {
+    var preferred = MEDIUM
+    var enlarged = false
+
+    fun exact(viewportDp: Float): Float {
+        val full = viewportDp * ctx.dp * 0.95f
+        return if (enlarged) full else minOf(full, preferred * ctx.dp)
+    }
+
+    fun pixels(viewportDp: Float): Int = centeredWidthPx(ctx.px(viewportDp), exact(viewportDp))
+
+    companion object {
+        const val MEDIUM = 580f
     }
 }
 

@@ -6,8 +6,8 @@ package dev.glassworks.engine.vitro.cards
 
 import android.animation.ObjectAnimator
 import android.annotation.SuppressLint
-import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
+import android.os.SystemClock
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
@@ -18,9 +18,13 @@ import android.widget.TextView
 import dev.glassworks.engine.vitro.data.EntityState
 import dev.glassworks.engine.vitro.data.HaText
 import dev.glassworks.engine.vitro.data.ServiceCallOutcome
+import dev.glassworks.engine.vitro.ui.A11yRole
+import dev.glassworks.engine.vitro.ui.ActionGestures
 import dev.glassworks.engine.vitro.ui.CardSurface
 import dev.glassworks.engine.vitro.ui.MdiIconView
 import dev.glassworks.engine.vitro.ui.MdiIcons
+import dev.glassworks.engine.vitro.ui.OpenWindows
+import dev.glassworks.engine.vitro.ui.VitroAccess
 import dev.glassworks.engine.vitro.ui.VitroCardContext
 import dev.glassworks.ui.Inter
 import org.json.JSONObject
@@ -57,10 +61,19 @@ internal class MoreInfoLockView(private val host: MoreInfoHost, private val enti
         gravity = Gravity.CENTER_HORIZONTAL
     }
 
-    // ha-state-control-lock-toggle's `ha-control-switch`, `_isOn` its local state until the next state.
+    // Only HA can confirm locked. A pending Lock leaves the next tap and the spoken action at Lock.
     private val toggle = HaControlSwitchView(ctx, "mdi:lock", "mdi:lock-open-variant")
     private var isOn = false
-    private var action = 0L
+    private var waitingForLock = false
+    private val waitExpired = Runnable {
+        waitingForLock = false
+        bindToggle()
+    }
+
+    private fun stopWaiting() {
+        removeCallbacks(waitExpired)
+        waitingForLock = false
+    }
 
     // Its two buttons while the state is `unknown`.
     private val unknownButtons = LinearLayout(ctx.context).apply {
@@ -92,6 +105,7 @@ internal class MoreInfoLockView(private val host: MoreInfoHost, private val enti
     private val openDoneIcon = MdiIconView(ctx.context)
     private val openDoneText = cssText(ctx, 14f, successColor(), Inter.MEDIUM)
     private var buttonState = ButtonState.NORMAL
+    private var askedAt = 0L
     private val buttonReset = Runnable { setButtonState(ButtonState.NORMAL) }
 
     // A jammed lock's `ha-control-button-group`: Unlock and Lock, 60 px tall, at most 400 px wide.
@@ -110,6 +124,7 @@ internal class MoreInfoLockView(private val host: MoreInfoHost, private val enti
     private var boundState: EntityState? = null
     private var released = false
     private var pulse: ObjectAnimator? = null
+    private var cancelSwitchGesture: () -> Unit = {}
 
     init {
         orientation = VERTICAL
@@ -148,35 +163,58 @@ internal class MoreInfoLockView(private val host: MoreInfoHost, private val enti
     }
 
     private fun wire() {
-        // `_valueChanged`: `_isOn` moves at once, then the protected service; it goes back if that doesn't go out.
         fun requestToggle(on: Boolean) {
             val state = boundState ?: return
-            isOn = on
+            if (released || state.state == "unavailable") return
+            stopWaiting()
+            // Unlock can be followed immediately by Lock, including during the code lookup.
+            isOn = on && state.isLockedOrLocking()
             bindToggle()
-            call(if (on) "lock" else "unlock") {
-                // A later tap or a newer state from HA takes precedence over this response.
+            call(if (on) "lock" else "unlock", onSent = {
+                if (on && !isOn && state === boundState) {
+                    waitingForLock = true
+                    bindToggle()
+                    postDelayed(waitExpired, LOCK_WAIT_MS)
+                }
+            }, onCancel = {
                 if (state === boundState) {
+                    stopWaiting()
                     isOn = state.isLockedOrLocking()
                     bindToggle()
                 }
-            }
+            })
             // `lock-service-called`: the Open button back to normal.
             setButtonState(ButtonState.NORMAL)
         }
+        toggle.isFocusable = true
+        // HA puts the pulsing clock at the top while locking. Only a closed lock is checked for accessibility.
+        VitroAccess.role(toggle, A11yRole.SWITCH) { isOn && boundState?.state == "locked" }
         toggle.onToggle = ::requestToggle
+        // A new state can interrupt a tap even when the thumb stays in place.
+        cancelSwitchGesture = installControlSwitchGestures(toggle, ctx.dp, vertical = true, reversed = true,
+            tapToken = { boundState?.state to isOn }, onSwipe = ::requestToggle)
+        installControlSwitchKeys(toggle, vertical = true, reversed = true, arrows = false, isChecked = { isOn }, onDirectional = ::requestToggle)
+        ActionGestures.guardTap(lockButton)
+        ActionGestures.guardTap(unlockButton)
+        ActionGestures.guardTap(jammedLock)
+        ActionGestures.guardTap(jammedUnlock)
+        ActionGestures.guardTap(openButton)
         lockButton.setOnGuardedClick { if (it.isEnabled) requestToggle(true) }
         unlockButton.setOnGuardedClick { if (it.isEnabled) requestToggle(false) }
         jammedUnlock.setOnGuardedClick { if (it.isEnabled) call("unlock") }
         jammedLock.setOnGuardedClick { if (it.isEnabled) call("lock") }
-        // `_open`: the first tap arms it for 5 s ("Really open?"); a second sends `open` and shows "Done" for 2 s.
+        // `_open`: the first tap arms it for 5 s ("Really open?"); a second sends `open` and shows "Done" for 2 s. Not as HA's:
+        // the second counts once the question could be read ([READ_MS]), and "Done" waits for the call to go out.
         openButton.setOnGuardedClick {
             if (!openButton.isEnabled) return@setOnGuardedClick
             if (buttonState != ButtonState.CONFIRM) {
+                askedAt = SystemClock.uptimeMillis()
                 setButtonState(ButtonState.CONFIRM, CONFIRM_MS)
                 return@setOnGuardedClick
             }
-            call("open")
-            setButtonState(ButtonState.DONE, DONE_MS)
+            if (SystemClock.uptimeMillis() - askedAt < READ_MS) return@setOnGuardedClick
+            setButtonState(ButtonState.NORMAL)
+            call("open", onSent = { setButtonState(ButtonState.DONE, DONE_MS) })
         }
     }
 
@@ -191,29 +229,32 @@ internal class MoreInfoLockView(private val host: MoreInfoHost, private val enti
     /**
      * `callProtectedLockService`: the registry entry's `options.lock.default_code` first; a lock with a `code_format`
      * and no default code asks for its code (`showEnterCodeDialog`, titled and submitted with the service's name), then
-     * `lock.<service>` with it. [onCancel] runs on prompt cancellation or an explicit refusal. A lost
-     * response leaves the switch where it is until HA delivers the state.
+     * `lock.<service>` with it. [onSent] runs once that went out, [onCancel] on prompt cancellation or an explicit refusal. A lost
+     * response cannot confirm a lock. Only the pending icon expires.
      */
-    private fun call(service: String, onCancel: () -> Unit = {}) {
+    private fun call(service: String, onSent: () -> Unit = {}, onCancel: () -> Unit = {}) {
         val s = ctx.store[entityId] ?: return
         if (released || s.state == "unavailable") return
         // Already sent services can overlap as in HA. A delayed lookup or prompt must never send an older
-        // action after a later tap or after this sheet has been replaced.
-        val request = ++action
-        fun current() = !released && request == action && ctx.store[entityId]?.let { it.state != "unavailable" } == true
+        // action after a later tap, here or on a card ([LockRequests]), or after this sheet has been replaced.
+        val request = LockRequests.next(ctx.store, entityId)
+        fun current() = !released && request.last && ctx.store[entityId]?.let { it.state != "unavailable" } == true
         fun cancel() { if (current()) onCancel() }
         fun send(code: String?) {
             if (!current()) return
             val data = JSONObject().put("entity_id", entityId)
             if (code != null) data.put("code", code)
-            ctx.session.callServiceWithOutcome("lock", service, data, null) { outcome ->
-                if (outcome == ServiceCallOutcome.REFUSED) ctx.main.post { cancel() }
+            val connected = ctx.haConnected()
+            ctx.callServiceWithOutcome("lock", service, data, null) { outcome ->
+                if (outcome == ServiceCallOutcome.REFUSED) cancel()
             }
+            if (connected) onSent()
         }
         if ((s.attributes["code_format"] as? String).isNullOrEmpty()) {
             send(null)
             return
         }
+        val over = OpenWindows.spot(ctx.context)
         ctx.callWs(JSONObject().put("type", "config/entity_registry/get").put("entity_id", entityId)) { ok, result, _ ->
             ctx.main.post {
                 if (!current()) return@post
@@ -224,7 +265,7 @@ internal class MoreInfoLockView(private val host: MoreInfoHost, private val enti
                     send(null)
                 } else {
                     val title = HaText.ui("ui.card.lock.$service")
-                    HaCodeDialog.ask(ctx, "text", title, title, onCancel = ::cancel, onCode = ::send)
+                    HaCodeDialog.ask(ctx, "text", title, title, onCancel = ::cancel, over = over, onCode = ::send)
                 }
             }
         }
@@ -232,6 +273,7 @@ internal class MoreInfoLockView(private val host: MoreInfoHost, private val enti
 
     fun release() {
         released = true
+        stopWaiting()
         stopSnapshots()
         enableActions(null)
         setPulse(null)
@@ -273,11 +315,13 @@ internal class MoreInfoLockView(private val host: MoreInfoHost, private val enti
 
     fun bind(s: EntityState?) {
         enableActions(s?.state)
+        if (s !== boundState) {
+            stopWaiting()
+            isOn = s?.isLockedOrLocking() == true
+            boundState = s
+        }
         s ?: return
         build(s)
-        // `willUpdate` on a new `stateObj` (not the sheet's clock tick): `_isOn` from it.
-        if (s !== boundState) isOn = s.isLockedOrLocking()
-        boundState = s
         header.bind(s, MoreInfoStateHeader.stateOf(s, ctx.now()))
         val color = stateColor(s)
         bindToggle()
@@ -292,10 +336,15 @@ internal class MoreInfoLockView(private val host: MoreInfoHost, private val enti
     private fun bindToggle() {
         val s = ctx.store[entityId] ?: return
         val color = stateColor(s)
-        // `stateValue`: locking or locked on top, unlocking or unlocked at the bottom.
-        toggle.setIcons(stateIcon(s, if (s.state == "locking") "locking" else "locked"),
-            stateIcon(s, if (s.state == "unlocking") "unlocking" else "unlocked"))
-        toggle.bind(isOn, color, color, s.state != "unavailable")
+        val offIcon = when {
+            waitingForLock -> "mdi:progress-clock"
+            s.state == "unlocking" -> stateIcon(s, "unlocking")
+            else -> stateIcon(s, "unlocked")
+        }
+        toggle.setIcons(stateIcon(s, if (s.state == "locking") "locking" else "locked"), offIcon)
+        val enabled = s.state != "unavailable"
+        if (!enabled) cancelSwitchGesture()
+        toggle.bind(isOn, color, color, enabled)
         setPulse(when {
             s.state == "jammed" -> circle
             isOn && s.state == "locking" || !isOn && s.state == "unlocking" -> toggle.icon
@@ -347,6 +396,10 @@ internal class MoreInfoLockView(private val host: MoreInfoHost, private val enti
         const val OPEN = 1
         const val CONFIRM_MS = 5_000L
         const val DONE_MS = 2_000L
+        private const val LOCK_WAIT_MS = 10_000L
+
+        /** How long "Really open?" has to be there before a tap answers it: a fast double tap on "Open door" doesn't open it. */
+        const val READ_MS = 500L
 
         /** `canOpen`: not unavailable, and (assumed state, or neither open nor opening, unlocking or locking). */
         fun canOpen(s: EntityState): Boolean {
@@ -361,7 +414,8 @@ internal class MoreInfoLockView(private val host: MoreInfoHost, private val enti
 /**
  * An `ha-control-button` with a text label (`more-info-lock`'s: 14 px / 500, 60 px tall, `--ha-border-radius-3xl`
  * corners): its fill (`--control-button-background-color`, the disabled color by default) at 20 %, its text in the
- * primary text color at 95 %; disabled, the disabled color and the disabled text color.
+ * primary text color; disabled, the disabled color and the disabled text color. The fill is a positioned `::before`,
+ * which paints over the text too; the 95 % of `::slotted(*)` is for elements, not for a bare text (#4408).
  */
 @SuppressLint("ViewConstructor")
 internal class TextControlButton(private val ctx: VitroCardContext, radiusDp: Float) : FrameLayout(ctx.context) {
@@ -380,6 +434,12 @@ internal class TextControlButton(private val ctx: VitroCardContext, radiusDp: Fl
         paint()
     }
 
+    override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
+        super.onLayout(changed, left, top, right, bottom)
+        val y = geckoCenter(paddingTop, height - paddingBottom, label.height)
+        if (y != label.top) label.offsetTopAndBottom(y - label.top)
+    }
+
     fun setText(text: String) {
         label.text = text
         contentDescription = text
@@ -396,8 +456,9 @@ internal class TextControlButton(private val ctx: VitroCardContext, radiusDp: Fl
     }
 
     private fun paint() {
-        fill.setColor(CardSurface.withAlpha(if (isEnabled) color else disabledColor(ctx), 0.2f))
+        val tint = if (isEnabled) color else disabledColor(ctx)
+        fill.setColor(CardSurface.withAlpha(tint, 0.2f))
         val text = if (isEnabled) ctx.theme.primaryTextColor else ctx.theme.disabledTextColor
-        label.setTextColor(CardSurface.withAlpha(text, 0.95f * Color.alpha(text) / 255f))
+        label.setTextColor(ButtonCardColors.mixColors(text, tint, 20f))
     }
 }

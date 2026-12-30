@@ -12,7 +12,7 @@ import dev.glassworks.engine.vitro.data.HaOversize
 import dev.glassworks.engine.vitro.data.HaToken
 import dev.glassworks.engine.vitro.data.locked
 import dev.glassworks.engine.vitro.model.DashboardConfig
-import dev.glassworks.auth.WsClient
+import dev.glassworks.sendspin.WsClient
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -58,8 +58,8 @@ class HaOversizeTest {
     @After
     fun tearDown() {
         clients.forEach { it.close() }
-        server.shutdown()
         bridge.close()
+        server.shutdown()
         HaDisplay.reset()
     }
 
@@ -117,7 +117,7 @@ class HaOversizeTest {
         assertTrue("the snapshot is over 4 MiB", snapshotBytes(server.initialEntities) > HaOversize.MAX_MESSAGE)
         val c = client()
         // A view that follows every entity (auto-entities, an area card's sensors, a shopping list with no entity).
-        c.subscribeViewEntities(emptySet())
+        c.subscribeViewEntities(null)
         c.start(null)
         awaitCondition("every entity is too large", timeoutMs = 20_000) { tooLarge.get() == 1 }
         assertTrue(c.everyEntityTooLarge)
@@ -129,7 +129,7 @@ class HaOversizeTest {
         }
         assertEquals(1, server.commands("subscribe_entities").size)
         // Following every entity again sends nothing; a view's own entities still come, on the same connection.
-        c.followEntities(emptySet())
+        c.followEntities(null)
         c.followEntities(setOf("light.lounge_lamp", "sensor.kitchen_temp"))
         awaitCondition("the view's states") { store["light.lounge_lamp"] != null && store["sensor.kitchen_temp"] != null }
         assertEquals(1, followAllCommands().size)
@@ -146,7 +146,7 @@ class HaOversizeTest {
         c.start(null)
         awaitCondition("the dashboard's states") { dashboard.all { store[it] != null } }
         // The user opens a view that follows every entity.
-        c.followEntities(emptySet())
+        c.followEntities(null)
         awaitCondition("every entity is too large", timeoutMs = 20_000) { tooLarge.get() == 1 }
         // Back to the dashboard's entities, asked for again: its other views stay live.
         awaitCondition("the dashboard's entities asked for again") {
@@ -154,6 +154,21 @@ class HaOversizeTest {
             server.commands("subscribe_entities").count { it.has("entity_ids") } == 4
         }
         awaitCondition("the dashboard's states") { dashboard.all { store[it] != null } }
+        staysConnected()
+    }
+
+    @Test
+    fun aDialogOpenWhenEveryEntityIsTooLargeHasItsEntityAskedFor() {
+        server.initialEntities = bigHome(12_000)
+        val c = client()
+        c.followEntities(setOf("light.lounge_lamp"))
+        c.start(null)
+        awaitCondition("the dashboard's state") { store["light.lounge_lamp"] != null }
+        c.followEntities(null)
+        // Every entity is on its way, so nothing is asked for yet.
+        c.followWhile(setOf("sensor.kitchen_temp"))
+        awaitCondition("every entity is too large", timeoutMs = 20_000) { tooLarge.get() == 1 }
+        awaitCondition("the dialog's state") { store["sensor.kitchen_temp"] != null }
         staysConnected()
     }
 
@@ -174,6 +189,21 @@ class HaOversizeTest {
         // The whole, then two halves of twenty.
         val asked = server.commands("subscribe_entities").map { ids(it).size }
         assertEquals(listOf(40, 20, 20), asked)
+    }
+
+    @Test
+    fun januaryDoesNotCallAnUnreadableEntityMissingWhenTheRestLoad() {
+        server.haVersion = "2027.1.0b1"
+        server.initialEntities = JSONObject(FakeHaServer.ENTITIES_JSON).put("sensor.giant", priceSensor(0, extraBytes = 5 * 1024 * 1024))
+        val c = client()
+        c.followEntities(setOf("sensor.giant", "light.lounge_lamp", "sensor.absent"))
+        c.start(null)
+        awaitCondition("the parts settled", timeoutMs = 20_000) {
+            store["light.lounge_lamp"] != null && store.isMissing("sensor.absent") && !c.hasPendingEntitySnapshots()
+        }
+        assertEquals(false, store.isMissing("sensor.giant"))
+        assertEquals(false, store.isAnswered("sensor.giant"))
+        assertTrue(store.isFailed("sensor.giant"))
     }
 
     @Test
@@ -236,6 +266,71 @@ class HaOversizeTest {
     private fun giantChange(entity: String): JSONObject = JSONObject().put("c", JSONObject().put(entity,
         JSONObject().put("+", JSONObject().put("s", "off").put("a", JSONObject().put("raw", "x".repeat(5 * 1024 * 1024))))))
 
+    /** A dialog had the entity before the page followed it: its old answer can't vouch for a page read that failed. */
+    @Test
+    fun januaryASiblingsSnapshotDoesNotTurnAFailedReadIntoAMissingEntity() {
+        server.haVersion = "2027.1.0"
+        val home = JSONObject(FakeHaServer.ENTITIES_JSON).put("sensor.giant", priceSensor(0))
+        server.initialEntities = home
+        val c = client()
+        c.followEntities(setOf("light.lounge_lamp"))
+        c.start(null)
+        awaitCondition("the page's own") { store["light.lounge_lamp"] != null && store.anyAnswered }
+        val end = c.followWhile(setOf("sensor.giant"))
+        awaitCondition("the dialog's") { store["sensor.giant"] != null }
+        server.initialEntities = JSONObject(home.toString()).put("sensor.giant", priceSensor(0, extraBytes = 5 * 1024 * 1024))
+        c.followEntities(setOf("light.lounge_lamp", "sensor.giant"), additive = true)
+        awaitCondition("the page's read failed", timeoutMs = 20_000) { store.isFailed("sensor.giant") && store["sensor.giant"] == null }
+        c.followEntities(setOf("light.lounge_lamp", "sensor.giant", "sensor.kitchen_temp"), additive = true)
+        awaitCondition("a sibling's snapshot") { store["sensor.kitchen_temp"] != null && !c.hasPendingEntitySnapshots() }
+        assertEquals(false, store.isMissing("sensor.giant"))
+        assertTrue(store.isFailed("sensor.giant"))
+        end()
+    }
+
+    /** An entity only a dialog follows, too large to read: a failed read since January, a missing one before. */
+    @Test
+    fun aDialogsUnreadableEntityIsOnlyMissingBeforeJanuary() {
+        for (version in listOf("2026.12.0", "2027.1.0")) {
+            server.haVersion = version
+            server.initialEntities = JSONObject(FakeHaServer.ENTITIES_JSON).put("sensor.giant", priceSensor(0, extraBytes = 5 * 1024 * 1024))
+            store.clear()
+            val c = client()
+            c.followEntities(setOf("light.lounge_lamp"))
+            c.start(null)
+            awaitCondition("the page's own") { store["light.lounge_lamp"] != null && store.anyAnswered }
+            val end = c.followWhile(setOf("sensor.giant"))
+            awaitCondition("$version: settled", timeoutMs = 20_000) { store.isSettled("sensor.giant") }
+            assertEquals(version, version.startsWith("2026"), store.isMissing("sensor.giant"))
+            end()
+            c.close()
+        }
+    }
+
+    @Test
+    fun januaryAReplacementReadCanFailAfterTheSameSubscriptionDeliveredAState() {
+        val id = "light.lounge_lamp"
+        server.haVersion = "2027.1.0"
+        val c = client()
+        c.followEntities(setOf(id))
+        c.start(null)
+        awaitCondition("first reading") { store[id] != null && store.anyAnswered }
+        val absent = AtomicInteger()
+        val off = store.subscribe(id) { if (store.isMissing(id)) absent.incrementAndGet() }
+        try {
+            server.initialEntities = JSONObject().put(id, priceSensor(0, extraBytes = 5 * 1024 * 1024))
+            server.pushEvent(server.lastId("subscribe_entities")!!, giantChange(id))
+            awaitCondition("the stale state cleared", timeoutMs = 20_000) {
+                store[id] == null && !c.hasPendingEntitySnapshots()
+            }
+            assertEquals(0, absent.get())
+            assertTrue(store.isFailed(id))
+            assertEquals(false, store.isMissing(id))
+        } finally {
+            off()
+        }
+    }
+
     @Test
     fun aLiveEventOverTheLimitAsksForItsEntitiesAgain() {
         val wanted = setOf("light.lounge_lamp", "sensor.kitchen_temp")
@@ -259,7 +354,7 @@ class HaOversizeTest {
     @Test
     fun aLiveEventOverTheLimitDoesNotGiveUpEveryEntity() {
         val c = client()
-        c.subscribeViewEntities(emptySet())
+        c.subscribeViewEntities(null)
         c.start(null)
         awaitCondition("every state") { store.all().size == 4 }
         bridge.liveEventsTypeFirst = true
@@ -317,7 +412,7 @@ class HaOversizeTest {
         val bytes = snapshotBytes(server.initialEntities)
         assertTrue("$bytes", bytes in 3_000_000..HaOversize.MAX_MESSAGE.toInt())
         val c = client()
-        c.subscribeViewEntities(emptySet())
+        c.subscribeViewEntities(null)
         c.start(null)
         awaitCondition("every state", timeoutMs = 20_000) { store.all().size == count + 4 }
         assertEquals("0.${(count - 1) % 100}", store["sensor.energy_price_${count - 1}"]?.state)
@@ -339,6 +434,7 @@ class HaOversizeTest {
 class WsBridge(private val fake: FakeHaServer) {
     private val listen = ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))
     private val open = CopyOnWriteArrayList<Socket>()
+    private val serving = CopyOnWriteArrayList<Thread>()
     @Volatile private var closed = false
 
     /**
@@ -354,7 +450,7 @@ class WsBridge(private val fake: FakeHaServer) {
             while (!closed) {
                 val s = runCatching { listen.accept() }.getOrNull() ?: break
                 open += s
-                Thread({ serve(s) }, "ws-bridge-conn").apply { isDaemon = true; start() }
+                serving += Thread({ serve(s) }, "ws-bridge-conn").apply { isDaemon = true; start() }
             }
         }, "ws-bridge-accept").apply { isDaemon = true; start() }
     }
@@ -362,10 +458,12 @@ class WsBridge(private val fake: FakeHaServer) {
     /** What the client's `connect` returns: the real long-lived socket to this bridge. */
     fun connect(): HaSocket = HaDashboardClient.connectLongLived(url)
 
+    /** Ends every connection, and returns once the [fake]'s side of each is closed too: before its [FakeHaServer.shutdown]. */
     fun close() {
         closed = true
         runCatching { listen.close() }
         open.forEach { runCatching { it.close() } }
+        serving.forEach { it.join(5_000) }
     }
 
     private fun serve(s: Socket) {

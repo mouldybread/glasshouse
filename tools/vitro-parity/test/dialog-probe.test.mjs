@@ -67,7 +67,7 @@ function makeEl(tag, { attrs = {}, rect = makeBox(0, 0, 100, 40), text = '', sty
     el.childNodes.push(c);
   }
   if (text) {
-    el.childNodes.push({ nodeType: 3, data: text, nodeValue: text, parentElement: el, parentNode: el });
+    el.childNodes.push({ nodeType: 3, data: text, nodeValue: text, textContent: text, parentElement: el, parentNode: el });
   }
   if (shadow) {
     const sr = {
@@ -202,6 +202,19 @@ test('actionDialog clicks tile card inside ha-tile-container shadow root and det
   });
 });
 
+test("actionDialog clicks an entities row's own button for confirm, not the row (#3886)", async () => {
+  let clicked = 0;
+  let rowClicks = 0;
+  const button = makeEl('ha-button', { onClick: () => { clicked++; } });
+  const generic = makeEl('hui-generic-entity-row', { children: [button], onClick: () => { rowClicks++; } });
+  const row = makeEl('hui-script-entity-row', { shadow: [generic] });
+  await withFakeDom([makeEl('hui-entities-card', { shadow: [row] })], () => {
+    assert.equal(actionDialog({ dialogKind: 'confirm' }), null);
+    assert.equal(clicked, 1);
+    assert.equal(rowClicks, 0);
+  });
+});
+
 test('actionDialog triggers alarm-modes and lock-commands features and detects dialog-enter-code (#2212)', async () => {
   let alarmClicks = 0;
   const optCur = makeEl('div', { attrs: { class: 'option selected' }, selected: true, onClick: () => { alarmClicks += 100; } });
@@ -235,6 +248,40 @@ test('actionDialog triggers alarm-modes and lock-commands features and detects d
   });
 });
 
+test("actionDialog clicks a logbook card's newest entry and detects dialog-logbook-detail (#3989)", async () => {
+  const clicked = [];
+  const entry = (name) => makeEl('ha-logbook-entry', { shadow: [makeEl('div', { attrs: { class: 'entry', role: 'button' }, onClick: () => clicked.push(name) })] });
+  const list = makeEl('ha-logbook-renderer', { shadow: [entry('newest'), entry('older')] });
+  await withFakeDom([list], () => {
+    assert.equal(actionDialog({ dialogKind: 'logbook-detail' }), null);
+    assert.equal(actionDialog({ dialogKind: 'logbook-detail' }), null);
+    assert.deepEqual(clicked, ['newest']);
+  });
+  const dlg = makeEl('dialog', { rect: makeBox(0, 400, 720, 880) });
+  const box = makeEl('dialog-logbook-detail', { shadow: [makeEl('ha-adaptive-dialog', { shadow: [makeEl('wa-drawer', { shadow: [dlg] })] })] });
+  await withFakeDom([list, box], () => {
+    const open = actionDialog({ dialogKind: 'logbook-detail' });
+    assert.deepEqual([open.el, open.mode, open.host], [dlg, 'bottom-sheet', 'dialog-logbook-detail']);
+  });
+});
+
+test("actionDialog presses a media card's speakers and detects dialog-join-media-players (#4416)", async () => {
+  let presses = 0;
+  const join = makeEl('ha-icon-button', { attrs: { class: 'join-media' }, onClick: () => { presses++; } });
+  const card = makeEl('hui-media-control-card', { shadow: [join] });
+  await withFakeDom([card], () => {
+    assert.equal(actionDialog({ dialogKind: 'speakers' }), null);
+    assert.equal(actionDialog({ dialogKind: 'speakers' }), null);
+    assert.equal(presses, 1);
+  });
+  const dlg = makeEl('dialog', { rect: makeBox(310, 294, 580, 312) });
+  const box = makeEl('dialog-join-media-players', { shadow: [makeEl('ha-dialog', { shadow: [makeEl('wa-dialog', { shadow: [dlg] })] })] });
+  await withFakeDom([card, box], () => {
+    const open = actionDialog({ dialogKind: 'speakers' });
+    assert.deepEqual([open.el, open.mode, open.host], [dlg, 'dialog', 'dialog-join-media-players']);
+  });
+});
+
 test('a code dialog capture hides the blinking caret without blurring the input (#2220)', async () => {
   const input = makeEl('input');
   input.blur = () => assert.fail('code field lost focus');
@@ -246,6 +293,40 @@ test('a code dialog capture hides the blinking caret without blurring the input 
     actionDialog({ dialogKind: 'code-text', freeze: true });
     assert.equal(input.style.caretColor, 'transparent');
   });
+});
+
+test('code captures wait for the requested input focus, including during freeze (#3449)', async () => {
+  for (const dialogKind of ['code-text', 'code-number']) {
+    const input = makeEl('input');
+    const inner = makeEl('wa-input', { shadow: [input] });
+    const field = makeEl('ha-input', { attrs: { id: 'code', autofocus: '' }, shadow: [inner] });
+    const dialog = makeEl('wa-dialog', { shadow: [makeEl('dialog')], children: [field] });
+    const host = makeEl('dialog-enter-code', { shadow: [dialog] });
+    const other = makeEl('input');
+    const outside = makeEl('ha-input', { attrs: { id: 'code', autofocus: '' }, shadow: [other] });
+    outside.shadowRoot.activeElement = other;
+    let requests = 0;
+    input.focus = () => { requests++; };
+    await withFakeDom([outside, host], async () => {
+      const pending = async (freeze = false) => (await pageProbe({
+        dialogKind, freeze, dialog: actionDialog({ dialogKind, freeze }),
+      })).codeFocusPending;
+      assert.equal(await pending(), true, 'another field has focus');
+      assert.equal(requests, 1);
+      inner.shadowRoot.activeElement = input;
+      assert.equal(await pending(), false);
+      assert.equal(await pending(true), false);
+      assert.equal(input.style.caretColor, 'transparent');
+      inner.shadowRoot.activeElement = null;
+      assert.equal(await pending(true), true, 'focus lost during capture');
+      assert.equal(requests, 1, 'a frozen probe only observes focus');
+      delete field._attrs.autofocus;
+      assert.equal(await pending(), false, 'HA omits autofocus on narrow screens');
+      assert.equal(requests, 1);
+      inner.shadowRoot = null;
+      assert.equal(await pending(), true, 'the input has not rendered yet');
+    });
+  }
 });
 
 test('pageProbe emits action dialog slot and header/footer/handle regions (#2212)', async () => {
@@ -313,4 +394,61 @@ test('actionDialog retries after 5 s using unfrozen monotonic clock even when Da
     Date.now = origDateNow;
     Object.defineProperty(globalThis, 'performance', { configurable: true, writable: true, value: origPerf });
   }
+});
+
+test('pageProbe does not apply -webkit-line-clamp across a flex container such as ha-alert (#3774)', async () => {
+  // Five lines of text ("line1 line2 line3 line4 line5"): one inside a flex ha-alert (must stay 5 lines, unclipped),
+  // and one directly inside a block <p> under the same -webkit-line-clamp: 3 box (must still clamp to 3 lines).
+  const text = 'line1 line2 line3 line4 line5';
+  const alertContent = makeEl('div', { rect: makeBox(20, 20, 120, 80), text });
+  const alertFlex = makeEl('div', { rect: makeBox(10, 10, 140, 100), style: { display: 'flex' }, children: [alertContent] });
+  const plainP = makeEl('p', { rect: makeBox(20, 130, 120, 80), text });
+  const desc = makeEl('div', {
+    rect: makeBox(10, 10, 160, 220),
+    style: { display: '-webkit-box', webkitLineClamp: '3', overflowX: 'hidden', overflowY: 'hidden' },
+    children: [alertFlex, plainP],
+  });
+  const card = makeEl('ha-card', { rect: makeBox(0, 0, 200, 240), children: [desc] });
+  await withFakeDom([card], async () => {
+    const origCreateRange = globalThis.document.createRange;
+    globalThis.document.body.appendChild = (c) => c;
+    globalThis.document.createElement = () => ({ style: {}, firstChild: { nodeType: 3, data: '…', parentElement: null }, remove() {} });
+    globalThis.document.createRange = () => {
+      let node = null, s = 0, e = 0;
+      const boxFor = (n, i) => {
+        if (!n.parentElement) return makeBox(0, 0, 8, 16);
+        const baseY = n.parentElement === plainP ? 130 : 20;
+        const line = Math.floor(i / 6);
+        const col = i % 6;
+        return makeBox(20 + col * 8, baseY + line * 16, 8, 16);
+      };
+      return {
+        selectNodeContents(n) { node = n; s = 0; e = (n.data || '').length; },
+        setStart(n, i) { node = n; s = i; },
+        setEnd(n, i) { node = n; e = i; },
+        getBoundingClientRect() {
+          if (!node) return makeBox(0, 0, 0, 0);
+          return boxFor(node, s);
+        },
+        getClientRects() {
+          if (!node || e <= s) return [];
+          if (e - s === 1) return [boxFor(node, s)];
+          return [0, 1, 2, 3, 4].map((line) => makeBox(20, (node.parentElement === plainP ? 130 : 20) + line * 16, 48, 16));
+        },
+      };
+    };
+    try {
+      const out = await pageProbe({ dialogKind: 'confirm', dialog: { el: card, mode: 'dialog', host: 'ha-card' } });
+      const alertText = out.texts.find((t) => t.box.y < 100);
+      const plainText = out.texts.find((t) => t.box.y >= 100);
+      assert.ok(alertText, `expected alert text in dump, got ${JSON.stringify(out.texts)}`);
+      assert.ok(plainText, `expected plain text in dump, got ${JSON.stringify(out.texts)}`);
+      assert.equal(alertText.lines, 5, `ha-alert inside flex must not be line-clamped: ${JSON.stringify(alertText)}`);
+      assert.equal(alertText.ellipsized, false);
+      assert.equal(plainText.lines, 3, `plain paragraph under -webkit-line-clamp: 3 must stay clamped: ${JSON.stringify(plainText)}`);
+      assert.equal(plainText.ellipsized, true);
+    } finally {
+      globalThis.document.createRange = origCreateRange;
+    }
+  });
 });

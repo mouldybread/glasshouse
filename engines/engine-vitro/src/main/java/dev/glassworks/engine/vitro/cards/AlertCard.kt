@@ -6,13 +6,15 @@ package dev.glassworks.engine.vitro.cards
 
 import android.animation.ValueAnimator
 import android.graphics.Color
-import android.graphics.drawable.GradientDrawable
 import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
+import dev.glassworks.engine.vitro.data.HaChange
+import dev.glassworks.engine.vitro.data.HaRelease
 import dev.glassworks.engine.vitro.data.EntityState
 import dev.glassworks.engine.vitro.data.HaDisplay
 import dev.glassworks.engine.vitro.model.ActionConfig
 import dev.glassworks.engine.vitro.model.CardConfig
+import dev.glassworks.engine.vitro.model.actionOf
 import dev.glassworks.engine.vitro.ui.A11yRole
 import dev.glassworks.engine.vitro.ui.MdiIcons
 import dev.glassworks.engine.vitro.ui.PausableTimer
@@ -33,13 +35,16 @@ class AlertCardView(ctx: VitroCardContext, private val config: CardConfig) :
     HaTileLikeCardView(ctx, config.raw.optBoolean("vertical", false)) {
     private val raw = config.raw
     private val entityId = config.entity.orEmpty()
-    private val wash = GradientDrawable().apply { cornerRadius = ctx.theme.cardBorderRadiusDp * ctx.dp }
-    private val washView = View(ctx.context).apply { background = wash; isClickable = false; isFocusable = false }
+    private val washView = AlertWash(ctx.context)
     private var pulse: ValueAnimator? = null
     private var pulsing = false
 
+    private val warnAndFill = HaRelease.has(HaChange.ALERT_GRID_AND_WARNING, ctx.haConfig())
+    override val fixedInfoHeight: Boolean
+        get() = warnAndFill && ctx.cardLayout == "grid" && raw.optJSONObject("grid_options")?.opt("rows") != "auto"
+
     /**
-     * No state object: `hui-alert-card.render()` returns `nothing` (hui-alert-card.ts, `if (!stateObj) return nothing`),
+     * Before 2027.1 or while waiting for HA, `hui-alert-card.render()` returns `nothing` (hui-alert-card.ts, `if (!stateObj) return nothing`),
      * so there is no ha-card to draw or tap, but its `hui-card` isn't hidden (the card never sets `hidden`), so its
      * place stays: a sections cell as tall as its grid rows, nothing in a masonry column. A card whose entity
      * disappears keeps its cell empty, and one whose entity appears fills it.
@@ -50,12 +55,10 @@ class AlertCardView(ctx: VitroCardContext, private val config: CardConfig) :
     private var tappable = false
 
     init {
-        // `ha-card::before { inset: 0 }`: the padding box, inside the card's border.
-        val border = borderPx(ctx.theme.cardBorderWidthDp, ctx.dp)
-        wash.cornerRadius = (ctx.theme.cardBorderRadiusDp * ctx.dp - border).coerceAtLeast(0f)
-        addView(washView, 0, LayoutParams(MATCH_PARENT, MATCH_PARENT).apply { setMargins(border, border, border, border) })
-        val tap = ActionConfig.parse(raw.optJSONObject("tap_action"), "more-info")
-        val hold = ActionConfig.parse(raw.optJSONObject("hold_action"), "none")
+        addView(washView, 0, LayoutParams(MATCH_PARENT, MATCH_PARENT))
+        shapeWash()
+        val tap = ActionConfig.parse(raw.actionOf("tap_action"), "more-info")
+        val hold = ActionConfig.parse(raw.actionOf("hold_action"), "none")
         val doubleTap = ActionConfig.doubleTap(raw)
         tappable = tap.action != "none" || hold.action != "none" || doubleTap != null
         if (tappable) {
@@ -67,9 +70,14 @@ class AlertCardView(ctx: VitroCardContext, private val config: CardConfig) :
             VitroAccess.role(this, A11yRole.BUTTON)
         }
         observe(entityId, ::render)
+        ctx.onColors(iconView) { render(ctx.store[entityId]) }
     }
 
     override val actionsBlocked: Boolean get() = super.actionsBlocked || empty
+
+    private fun shapeWash() = washView.fitInside(drawnBorderSides, cardTheme.cardBorderRadiusDp * ctx.dp)
+
+    override fun onCardModApplied(mod: dev.glassworks.engine.vitro.theme.CardModStyle) = shapeWash()
 
     private fun render(s: EntityState?) {
         if (empty != (s == null)) {
@@ -80,8 +88,11 @@ class AlertCardView(ctx: VitroCardContext, private val config: CardConfig) :
             requestLayout()
             invalidate()
         }
-        row.visibility = if (s == null) INVISIBLE else VISIBLE
+        // A pending state is different from an entity HA has confirmed is missing.
+        val warning = warnAndFill && showEntityNotFound(entityId, s)
+        if (!warning) row.visibility = if (s == null) INVISIBLE else VISIBLE
         if (s == null) {
+            hostInset = 0
             pulsing = false
             updatePulse()
             return
@@ -94,17 +105,17 @@ class AlertCardView(ctx: VitroCardContext, private val config: CardConfig) :
             else -> HaStateColor.cssColor(ctx, spec)
         }
         pulsing = active && raw.optBoolean("pulse", false) && color != null
-        if (color != null) wash.setColor(color) else wash.setColor(Color.TRANSPARENT)
+        washView.color = color ?: Color.TRANSPARENT
         updatePulse()
         val name = config.name(s) ?: s.displayName
         val area = HaDisplay.areaOf(entityId)?.let { HaDisplay.areaName(it) }
         val second = if (raw.optBoolean("hide_state", false)) null else buildString {
-            append(s.formattedState())
+            append(s.plainState())
             if (s.lastChanged > 0.0) append(" · ").append(shortRelative((s.lastChanged * 1000).toLong(), ctx.now()))
             if (area != null) append(" · ").append(area)
         }
         setLines(name, second)
-        paintIcon(MdiIcons.resolveIconName(config.icon, s), color ?: ctx.theme.secondaryTextColor, withDisc = false)
+        paintIcon(MdiIcons.resolveIconName(config.icon, s), color ?: ctx.secondaryInk, withDisc = false)
         contentDescription = name
     }
 
@@ -118,7 +129,7 @@ class AlertCardView(ctx: VitroCardContext, private val config: CardConfig) :
         // HA's `@media (prefers-reduced-motion: reduce)`: no pulse, the wash held at `--ha-alert-pulse-opacity`. Android's
         // "Remove animations" is the panel's reduced motion. A card that waits ([paused]: culled, its view hidden, the
         // screen off) holds it too, and pulses again as it resumes.
-        if (!isAttachedToWindow || paused || animationsOff()) {
+        if (!isAttachedToWindow || !isShown || paused || !AnimatorScale.animating(context)) {
             washView.alpha = 0.3f
             return
         }
@@ -134,17 +145,12 @@ class AlertCardView(ctx: VitroCardContext, private val config: CardConfig) :
     }
 
     /**
-     * hui-alert-card's host is `display: block`, so its `ha-card { height: 100% }` has no height to fill: in a grid
+     * Until 2027.1 hui-alert-card's host is `display: block`, so its `ha-card { height: 100% }` has no height to fill: in a grid
      * cell taller than its content (a vertical alert's two rows) the card is as tall as its content, at the cell's top.
      */
     override fun measureCard(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-        // ha-tile-container's `.container { margin: calc(-1 * var(--ha-card-border-width, 1px)) }` takes the variable (1.5
-        // device px at 1.5x) where GeckoView draws the border floored (1): the container runs half a px past each edge, and
-        // GeckoView snaps its far edge out to the next px. The info is a px wider than the card's content leaves it, and a
-        // text that fits only there keeps a letter more ("Locked · 3 hr.…", "Open · 5 min. ago · Ha…": device run, w150).
-        val over = drawnBorderPx - ctx.theme.cardBorderWidthDp * ctx.dp
-        val far = -kotlin.math.floor(-over + 0.5f).toInt()
-        (row.layoutParams as MarginLayoutParams).let { lp -> if (lp.rightMargin != far) lp.setMargins(0, 0, far, 0) }
+        placeContainer()
+        val placed = row.layoutParams as MarginLayoutParams
         hostInset = 0
         if (empty && MeasureSpec.getMode(heightMeasureSpec) != MeasureSpec.EXACTLY) {
             // The empty host of a card that rendered nothing: no height of its own outside a grid cell.
@@ -156,8 +162,8 @@ class AlertCardView(ctx: VitroCardContext, private val config: CardConfig) :
             super.measureCard(widthMeasureSpec, heightMeasureSpec)
             return
         }
-        if (empty) {
-            // A sections cell: the cell's whole height, as hui-card keeps it.
+        if (empty || fixedInfoHeight) {
+            // An empty host keeps its cell. Since 2027.1 the alert itself fills a fixed grid cell too.
             super.measureCard(widthMeasureSpec, heightMeasureSpec)
             return
         }
@@ -165,10 +171,12 @@ class AlertCardView(ctx: VitroCardContext, private val config: CardConfig) :
         // as it; the view is the host, which fills the cell around it ([hostInset]).
         val cell = MeasureSpec.getSize(heightMeasureSpec)
         row.measure(
-            MeasureSpec.makeMeasureSpec((MeasureSpec.getSize(widthMeasureSpec) - paddingLeft - paddingRight - far).coerceAtLeast(0), MeasureSpec.EXACTLY),
+            MeasureSpec.makeMeasureSpec((MeasureSpec.getSize(widthMeasureSpec) - paddingLeft - paddingRight - placed.leftMargin - placed.rightMargin).coerceAtLeast(0), MeasureSpec.EXACTLY),
             MeasureSpec.makeMeasureSpec((cell - paddingTop - paddingBottom).coerceAtLeast(0), MeasureSpec.AT_MOST),
         )
-        val content = minOf(cell, row.measuredHeight + paddingTop + paddingBottom)
+        // What a border thicker than usual, or a bottom one of its own, adds to the row's height.
+        val border = if (placed.topMargin > 0 || borderPastTopPx(BORDER_BOTTOM) != 0) placed.topMargin + placed.bottomMargin else 0
+        val content = minOf(cell, row.measuredHeight + paddingTop + paddingBottom + border)
         super.measureCard(widthMeasureSpec, MeasureSpec.makeMeasureSpec(content, MeasureSpec.EXACTLY))
         hostInset = cell - content
         setMeasuredDimension(measuredWidth, cell)
@@ -180,6 +188,14 @@ class AlertCardView(ctx: VitroCardContext, private val config: CardConfig) :
      * its surface, border and shadow stop at the card ([HaCardDrawable.bottomInset]); a touch below the card is the cell's.
      */
     private var hostInset = 0
+
+    /**
+     * ha-tile-container's `.container { margin: calc(-1 * var(--ha-card-border-width, 1px)) }` takes the variable (1.5 device
+     * px at 1.5x) where GeckoView draws the border floored (1): the container runs half a px past each edge, and GeckoView
+     * snaps its far edge out to the next px. The info is a px wider than the card's content leaves it, and a text that fits
+     * only there keeps a letter more ("Locked · 3 hr.…", "Open · 5 min. ago · Ha…": device run, w150).
+     */
+    override val runsOverEnd: Boolean get() = true
 
     /** The `ha-card`'s own height, in px: the view's less what the cell leaves under it (tests). */
     internal val cardBoxHeight: Int get() = measuredHeight - hostInset
@@ -200,12 +216,9 @@ class AlertCardView(ctx: VitroCardContext, private val config: CardConfig) :
         return super.dispatchTouchEvent(ev)
     }
 
-    private fun animationsOff(): Boolean =
-        android.provider.Settings.Global.getFloat(context.contentResolver, android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
-
-    /** Nothing at all while [empty]: no surface, no border, no ripple. */
+    /** Only the warning can draw while [empty]. */
     override fun draw(canvas: android.graphics.Canvas) {
-        if (empty) return
+        if (empty && entityNotFoundView == null) return
         super.draw(canvas)
     }
 
@@ -228,6 +241,11 @@ class AlertCardView(ctx: VitroCardContext, private val config: CardConfig) :
         updatePulse()
         tick.setPaused(paused)
         scheduleTick()
+    }
+
+    override fun onVisibilityChanged(changedView: View, visibility: Int) {
+        super.onVisibilityChanged(changedView, visibility)
+        if (isAttachedToWindow && pulsing && isShown != (pulse != null)) updatePulse()
     }
 
     override fun onPausedChanged(paused: Boolean) {
@@ -254,33 +272,10 @@ class AlertCardView(ctx: VitroCardContext, private val config: CardConfig) :
             else -> setOf("on")
         }
 
-        /**
-         * `ha-relative-time format="short"`: `Intl.RelativeTimeFormat` with `numeric: auto, style: short`. Vitro's locale
-         * tables hold the long style only, so English is written here ("5 min. ago"), and other languages take
-         * HA's long form from the tables until the short one is captured.
-         */
-        fun shortRelative(fromMs: Long, nowMs: Long): String {
-            val locale = dev.glassworks.engine.vitro.data.HaLocale.current
-            val zone = dev.glassworks.engine.vitro.data.HaLocale.timeZone()
-            if (!locale.language.startsWith("en")) {
-                return dev.glassworks.engine.vitro.data.HaFormat.relativeTime(fromMs, nowMs, locale, style = "short", zone = zone)
-            }
-            val (value, unit) = dev.glassworks.engine.vitro.data.HaFormat.selectUnit(fromMs, nowMs, locale, zone)
-            val abbr = mapOf("second" to "sec.", "minute" to "min.", "hour" to "hr.", "week" to "wk.", "month" to "mo.", "year" to "yr.")
-            when (unit) {
-                "second" -> if (value == 0L) return "now"
-                "minute", "hour" -> if (value == 0L) return "this ${abbr[unit]}"
-                "day" -> when (value) { 0L -> return "today"; 1L -> return "tomorrow"; -1L -> return "yesterday" }
-                else -> when (value) {
-                    0L -> return "this ${abbr[unit]}"
-                    1L -> return "next ${abbr[unit]}"
-                    -1L -> return "last ${abbr[unit]}"
-                }
-            }
-            val n = kotlin.math.abs(value)
-            val word = if (unit == "day") (if (n == 1L) "day" else "days") else abbr.getValue(unit)
-            return if (value > 0) "in $n $word" else "$n $word ago"
-        }
+        /** `ha-relative-time format="short"`: "5 min. ago". */
+        fun shortRelative(fromMs: Long, nowMs: Long): String = dev.glassworks.engine.vitro.data.HaFormat.relativeTime(
+            fromMs, nowMs, style = "short", zone = dev.glassworks.engine.vitro.data.HaLocale.timeZone(),
+        )
     }
 }
 
@@ -290,7 +285,8 @@ class AlertCardView(ctx: VitroCardContext, private val config: CardConfig) :
 
 internal object AlertCardSpec : CardSpec(
     type = "alert",
-    build = { SmallCardConfigs.alertError(card)?.let { HaErrorCardView(ctx, it) } ?: AlertCardView(ctx, card) },
+    configError = { SmallCardConfigs.alertError(raw, entity) },
+    build = { AlertCardView(ctx, card) },
     masonry = MasonrySize.Static { if (raw.optBoolean("vertical", false)) 2 else 1 },
     // hui-toggle-group-card, hui-shortcut-card, hui-alert-card: one row, two vertical.
     gridDefaults = { HaGridSize(6, if (raw.optBoolean("vertical", false)) 2 else 1) },

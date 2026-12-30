@@ -17,6 +17,42 @@ private val DIALOG = 0xFF1C1C1C.toInt()
 /** When the device parity run captures a screen (DeviceParityRun's rule), on made-up polls. */
 class ScreenReadinessTest {
     @Test
+    fun aPictureCanRegisterAtTheFirstLayoutAfterTheBuild() {
+        var requests = 0
+        var frames = 0
+        fun ready(built: Boolean) = ScreenReadiness.picturesReady(built, 1_960, 60_000, { requests }) {
+            if (++frames == 1) requests = 11
+            true
+        }
+        assertFalse("zero before layout, eleven after it", ready(true))
+        assertEquals(1, frames)
+        assertFalse("still decoding", ready(true))
+        assertEquals("no frame needed while busy", 1, frames)
+        requests = 0
+        assertFalse("the slots can precede the end of the build", ready(false))
+        assertEquals(1, frames)
+        assertTrue("a single quiet frame is enough", ready(true))
+        assertEquals(2, frames)
+    }
+
+    @Test
+    fun picturesNeedAFrameOnlyWithinTheExistingWaitBudget() {
+        assertFalse(ScreenReadiness.picturesReady(true, 1_000, 60_000, { 0 }) { false })
+        assertTrue(ScreenReadiness.picturesReady(true, 1_000, 60_000, { 0 }) { true })
+        assertTrue(ScreenReadiness.picturesReady(true, 30_000, 60_000, { 1 }) { error("no time for another frame") })
+    }
+
+    @Test
+    fun theCodeInputMustHaveFocusBeforeAndAfterTheScreenshot() {
+        val pending = JSONObject().put("codeFocusPending", true)
+        val focused = JSONObject().put("codeFocusPending", false)
+        assertTrue(ScreenReadiness.codeFocusPending(pending, focused))
+        assertTrue(ScreenReadiness.codeFocusPending(focused, pending))
+        assertFalse(ScreenReadiness.codeFocusPending(focused, focused))
+        assertFalse(ScreenReadiness.codeFocusPending(null, JSONObject()))
+    }
+
+    @Test
     fun statisticsTicksCanMoveWithoutChangingTheSlotOrGrid() {
         // #1333, b551 section 0. Compare the two snapshots without prescribing either position.
         fun sample(x: Double, grid: Double = 25.48828125) = JSONObject("""
@@ -154,6 +190,14 @@ class ScreenReadinessTest {
         // A whole view's case has no count: after 15 s.
         assertFalse(ready(slots = 5, expect = -1, waitedMs = 10_000, loaded = true, otherSlots = null))
         assertTrue(ready(slots = 5, expect = -1, waitedMs = 15_500, loaded = false, otherSlots = null))
+        // Unless something knows how many: exactly that many, on a page that has loaded, held for two seconds.
+        assertTrue(ScreenReadiness.allThere(slots = 5, known = 5, heldMs = 2_000, loaded = true))
+        assertFalse(ScreenReadiness.allThere(slots = 5, known = 5, heldMs = 1_500, loaded = true))
+        assertFalse(ScreenReadiness.allThere(slots = 5, known = 5, heldMs = 9_000, loaded = false))
+        // A reference out of date, either way, or none.
+        assertFalse(ScreenReadiness.allThere(slots = 6, known = 5, heldMs = 9_000, loaded = true))
+        assertFalse(ScreenReadiness.allThere(slots = 4, known = 5, heldMs = 9_000, loaded = true))
+        assertFalse(ScreenReadiness.allThere(slots = 0, known = 0, heldMs = 9_000, loaded = true))
     }
 
     @Test
@@ -248,5 +292,14 @@ class ScreenReadinessTest {
             null,
             ScreenReadiness.dialogAbortReason("web", dialogOpen = true, moreInfoTab = "history", slots = 0, dialogPresent = true, dialogPending = 1, dialogOpenElapsedMs = 45_000, dialogSwitchExhausted = false),
         )
+    }
+
+    /** What an entity's details lack is said by its name (devicepage.mjs, `__gwDetails.waits`). */
+    @Test
+    fun aViewThatIsMissingAPartSaysWhich() {
+        fun reason(problem: String?) = ScreenReadiness.dialogAbortReason("web", dialogOpen = true, moreInfoTab = "details-yaml", slots = 0,
+            dialogPresent = true, dialogPending = 0, dialogOpenElapsedMs = 11_000, dialogSwitchExhausted = true, problem = problem)
+        assertEquals("HA couldn't switch to the Details-yaml tab: the editor has no \"undo\"", reason("the editor has no \"undo\""))
+        assertEquals("HA couldn't switch to the Details-yaml tab", reason(null))
     }
 }

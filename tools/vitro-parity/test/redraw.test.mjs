@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { FRAME_RESTARTS, frameStall, freshDraw, mountChanges, mountChangesNote, redrawNote, redrawReason, splitBatch, unsettledWait, vitroStep, WIDTH_LOOP, widthLoopFailures, withoutScreens } from '../lib/redraw.mjs';
+import { countKnown, emptiedNote, FRAME_RESTARTS, frameStall, freshDraw, mountChanges, mountChangesNote, redrawNote, redrawReason, splitBatch, unsettledCapture, unsettledWait, vitroStep, WIDTH_LOOP, widthLoopFailures, withoutScreens } from '../lib/redraw.mjs';
 import { planBatches } from '../lib/batches.mjs';
 
 test('an overflow retry keeps the other half out of an auto-entities glob (#2708)', () => {
@@ -9,7 +9,7 @@ test('an overflow retry keeps the other half out of an auto-entities glob (#2708
     const path = new URL(`../../../engines/engine-vitro/src/test/parity/corpus/${id}.json`, import.meta.url);
     return { id, ...JSON.parse(readFileSync(path, 'utf8')) };
   });
-  const [parent] = planBatches(cases, { heightOf: () => 100 });
+  const [parent] = planBatches(cases, { heightOf: () => 100, groupBy: () => '' });
   const byId = new Map(cases.map((c) => [c.id, c]));
   const [tile, glob] = splitBatch(parent, byId, 'overflow');
   assert.ok(parent.fixture.states['sensor.garden_temperature']);
@@ -23,7 +23,7 @@ test('both halves keep the profile language and non-admin user after a split', (
     id, card: { type: 'tile', entity: `sensor.${id}` },
     fixture: { user_data: profile, admin: false, states: { [`sensor.${id}`]: { state: '1' } } },
   }));
-  const [parent] = planBatches(cases, { heightOf: () => 100 });
+  const [parent] = planBatches(cases, { heightOf: () => 100, groupBy: () => '' });
   const byId = new Map(cases.map((c) => [c.id, c]));
   const parts = splitBatch(parent, byId, 'overflow');
   assert.equal(parts.length, 2);
@@ -56,7 +56,7 @@ test('a split preserves parent order for shared entities and isolates logbook en
     };
   });
   cases[1].fixture.logbook = [{ entity_id: 'sensor.left', state: '1' }];
-  const [parent] = planBatches(cases, { heightOf: () => 100 });
+  const [parent] = planBatches(cases, { heightOf: () => 100, groupBy: () => '' });
   const byId = new Map(cases.map((c) => [c.id, c]));
   const [left, right] = splitBatch(parent, byId, 'overflow');
   assert.deepEqual(Object.keys(right.fixture.states), ['sensor.shared', 'sensor.right']);
@@ -73,7 +73,7 @@ test('nested retries keep only their own states and transitions, including share
     transition: { states: { [`sensor.${id}`]: { state: '2' } } },
   }));
   const byId = new Map(cases.map((c) => [c.id, c]));
-  const [parent] = planBatches(cases, { heightOf: () => 100 });
+  const [parent] = planBatches(cases, { heightOf: () => 100, groupBy: () => '' });
   const [rest, named] = splitBatch(parent, byId, 'frontend', ['b']);
   assert.deepEqual(Object.keys(rest.fixture.states), ['sensor.shared', 'sensor.a', 'sensor.c']);
   assert.deepEqual(named.fixture, cases[1].fixture);
@@ -162,9 +162,45 @@ test('a still screen, or one drawn once more already, is kept', () => {
   assert.equal(unsettledWait(undefined), false);
 });
 
-test("device.mjs redraws an unsettled screen as it does one with a missed island", () => {
+// #1612: a card that can't be judged fails the pull request it belongs to, so one bad capture gets a second try first.
+test("a screen of one card with no frame after its layout is drawn once more", () => {
+  const lone = (over = {}) => screen({ cases: ['a'], ...over });
+  const unframed = vitro({ framed: false });
+  assert.equal(vitroStep(lone(), unframed), 'unsettled');
+  assert.equal(redrawNote('b118', 'unsettled', unframed), "b118: Vitro's window drew no frame after its layout: drawing it once more");
+  assert.equal(vitroStep(lone({ redrawn: 'unsettled' }), unframed), 'keep', 'at most once');
+  assert.equal(vitroStep(screen(), unframed), 'unframed', 'more than one card: split, as before');
+  assert.equal(vitroStep(screen(), unframed, { unframedSpent: true }), 'keep', "nor past the shard's splits");
+  assert.equal(redrawReason({ cases: ['a'] }, { ...unframed, ready: false }), null);
+});
+
+test("a card that stops the frames by itself costs one app start, not all of the shard's", () => {
+  const batch = screen({ cases: ['a'] });
+  const unframed = { ...vitro({ framed: false }), engine: 'vitro' };
+  const stall = frameStall.start();
+  assert.equal(frameStall(stall, batch.id, unframed).restart, false);
+  assert.equal(vitroStep(batch, unframed), 'unsettled');
+  batch.redrawn = 'unsettled';
+  assert.equal(frameStall(stall, batch.id, unframed).restart, true);
+  freshDraw(batch);
+  frameStall.newStart(stall);
+  assert.equal(frameStall(stall, batch.id, unframed).restart, false);
+  assert.equal(vitroStep(batch, unframed), 'keep');
+  assert.equal(stall.restarts, 1);
+});
+
+test("a screen with a card still changing at the capture is drawn once more", () => {
+  const changing = vitro({ moving: [2, 5] });
+  assert.equal(vitroStep(screen(), changing), 'unsettled');
+  assert.equal(redrawNote('b007', 'unsettled', changing), 'b007: 2 card(s) still changed between its last two screenshots: drawing it once more');
+  assert.equal(vitroStep(screen({ redrawn: 'unsettled' }), changing), 'keep');
+  assert.equal(vitroStep(screen(), vitro({ moving: [] })), 'keep');
+  assert.equal(unsettledCapture(screen(), vitro()), null);
+});
+
+test("device.mjs redraws an unsettled screen, and one Vitro left empty, as it does one with a missed island", () => {
   const src = readFileSync(new URL('../device.mjs', import.meta.url), 'utf8');
-  assert.match(src, /if \(step === 'islands' \|\| step === 'unsettled'\) return redraw\(step\);/);
+  assert.match(src, /if \(step === 'empty' \|\| step === 'islands' \|\| step === 'unsettled'\) return redraw\(step\);/);
 });
 
 // #1840: an unsettled redraw costs a draw and keeps the second draw's result, so a width loop on the first draw only
@@ -331,4 +367,69 @@ test('waitForIslands passes the artwork check into the decision to accept a stil
   assert.match(wait, /val artPending = try\s*\{\s*IslandArtwork\.pending\(islands, states,/);
   assert.match(wait, /val why = IslandArtwork\.waitOutcome\(crops == prevCrops, artPending, now - inSince, ISLAND_HOLD_MS\)/);
   assert.match(wait, /if \(why != null\)\s*\{\s*outcome = IslandMiss\.waitOutcome\(why,/);
+});
+
+test("a screen HA's page drew without its texts is drawn once more, then not judged: never split, never kept (#3777)", () => {
+  const r = { ready: true, framed: true, dump: { native: true } };
+  const batch = { id: 'b864', cases: ['a', 'b'], textsLate: true };
+  assert.equal(vitroStep(batch, r), 'texts');
+  assert.match(redrawNote('b864', 'texts', r), /^b864: HA's page went on without its texts: drawing it once more/);
+  // Not split by what such a page shows, either.
+  assert.equal(vitroStep({ ...batch, overflow: true }, r), 'texts');
+  assert.equal(vitroStep({ ...batch, redrawn: 'texts' }, r), 'untexted');
+  assert.equal(vitroStep({ ...batch, redrawn: 'islands' }, r), 'untexted');
+  assert.equal(vitroStep({ ...batch, redrawn: 'texts', textsLate: false }, r), 'keep');
+  // A capture that stayed blank comes first, as before.
+  assert.equal(vitroStep({ ...batch, blank: true }, r), 'blank');
+  assert.equal(freshDraw({ ...batch }).textsLate, false);
+});
+
+test('a whole view taken early by its count is drawn again, with the full wait, when the two sides differ', () => {
+  const r = (slots, byCount) => ({ ready: true, framed: true, byCount, dump: { native: true, slots: Array(slots).fill({}) } });
+  const batch = (slots, byCount, more = {}) => ({ id: 'b9', cases: ['v'], webDraw: { slots, byCount }, ...more });
+  assert.equal(vitroStep(batch(4, true), r(4, true)), 'keep');
+  // The reference had 4, HA's page draws 5 a little later, and Vitro shows all 5.
+  assert.equal(vitroStep(batch(4, true), r(5, false)), 'count');
+  assert.equal(vitroStep(batch(5, false), r(4, true)), 'count');
+  assert.match(redrawNote('b9', 'count', r(5, false)), /drawing it once more, with the full wait/);
+  // Handed to HA's frontend, or never ready: no count to compare.
+  assert.equal(vitroStep(batch(4, true), { ...r(0, false), dump: { native: false, slots: [] } }), 'keep');
+  assert.equal(vitroStep(batch(4, true), { ...r(0, false), ready: false }), 'keep');
+  // Both waited the full time, or this is the second draw: a difference is the report's to tell.
+  assert.equal(vitroStep(batch(4, false), r(5, false)), 'keep');
+  assert.equal(vitroStep(batch(4, true, { redrawn: 'count' }), r(5, true)), 'keep');
+});
+
+test('a screen Vitro left empty where HA\'s page drew something is drawn once more, and kept if it stays empty', () => {
+  const r = (slots, more = {}) => ({ ready: true, framed: true, ...more, dump: { native: true, slots: Array(slots).fill({}), ...more.dump } });
+  const batch = (slots, more = {}) => ({ id: 'b129', cases: ['dialog-code-number-dark'], dialog: 'code-number', webDraw: { slots, byCount: false }, ...more });
+  assert.equal(vitroStep(batch(1), r(0)), 'empty');
+  assert.match(redrawNote('b129', 'empty', r(0)), /^b129: nothing of Vitro's was left on the screen at the capture, .*drawing it once more/);
+  assert.equal(vitroStep(batch(1, { redrawn: 'empty' }), r(0)), 'keep');
+  assert.equal(vitroStep(batch(1, { redrawn: 'blank' }), r(0)), 'keep');
+  // Something on it, nothing on HA's side either, HA's frontend, or a screen that never became ready: as before.
+  assert.equal(vitroStep(batch(1), r(1)), 'keep');
+  assert.equal(vitroStep(batch(0), r(0)), 'keep');
+  assert.equal(vitroStep(batch(1), r(0, { dump: { native: false } })), 'keep');
+  assert.equal(vitroStep(batch(1), r(0, { ready: false })), 'keep');
+  // Named in the job's summary, with what the second try showed.
+  const e = { cases: ['dialog-code-number-dark'], again: true };
+  assert.match(emptiedNote('b129', e), /^b129 \(dialog-code-number-dark\): nothing of Vitro's .*; drawing it once more$/);
+  assert.match(emptiedNote('b129', e, true), /; and again on the second try$/);
+  assert.match(emptiedNote('b129', { ...e, again: false }, true), /; the second try drew it$/);
+  const yml = readFileSync(new URL('../../../.github/workflows/pr.yml', import.meta.url), 'utf8');
+  assert.match(yml, /for note in d\.get\("emptied", \[\]\):\n +print\("- Drawn twice: %s\\n" % note\)\n/);
+});
+
+test('a known count of cards ends the wait on Vitro\'s side of any card screen, and on HA\'s only of a whole view', () => {
+  const cards = { cases: ['conditional', 'tile-light'], expectSlots: 8 };
+  assert.deepEqual(countKnown(cards, { card: { type: 'conditional' } }), { vitro: true, web: false });
+  assert.deepEqual(countKnown({ cases: ['d-sections-home'], expectSlots: -1 }, { view_config: {} }), { vitro: true, web: true });
+  // Drawn once more, or a screen that counts something else: the full wait, on both sides.
+  for (const more of [{ redrawn: 'count' }, { transition: {} }, { more_info: 'light.a' }, { dialog: {} }]) {
+    assert.deepEqual(countKnown({ ...cards, ...more }, {}), { vitro: false, web: false }, JSON.stringify(more));
+  }
+  for (const kind of ['panel', 'chrome', 'toast', 'popup']) {
+    assert.deepEqual(countKnown({ ...cards, expectSlots: 1 }, { [kind]: {} }), { vitro: false, web: false }, kind);
+  }
 });

@@ -135,7 +135,7 @@ class SectionsViewChromeTest {
         val texts = all(door).filterIsInstance<android.widget.TextView>()
         fun baseline(word: String): Int {
             val line = texts.first { it.text.toString() == word }
-            return GeckoSnap.topIn(line, door) + line.baseline
+            return GeckoSnap.topIn(line, door) + line.baseline + line.translationY.toInt()
         }
         // At y=36 GeckoView paints Front Door at baseline 82 and Locked at 108.
         val locked = texts.first { it.text.toString() == "Locked" } as GeckoCutText
@@ -255,6 +255,7 @@ class SectionsViewChromeTest {
             fun reconfigure(qualifiers: String, w: Int, h: Int) {
                 org.robolectric.RuntimeEnvironment.setQualifiers(qualifiers)
                 assertEquals("the window's width", w, activity.resources.displayMetrics.widthPixels)
+                vv.layoutParams = vv.layoutParams.apply { width = w; height = h } // as Android lays it out in the window's new size
                 vv.dispatchConfigurationChanged(activity.resources.configuration)
                 draw(vv, w, h)
                 ShadowLooper.idleMainLooper(500, java.util.concurrent.TimeUnit.MILLISECONDS)
@@ -283,20 +284,20 @@ class SectionsViewChromeTest {
         }
     }
 
-    @Test fun aConfigurationChangeItselfRecountsTheColumns() {
-        // The window changed (here with the view laid out at its old size, so no new bounds tell it): the configuration
-        // change, dispatched down the tree, has the sections lay out again, which recounts at the window's new width.
+    @Test fun aConfigurationChangeAloneKeepsTheColumnsOfThePagesWidth() {
+        // The display is another, and the page in it still 400 px wide: Home Assistant's page would keep its column (#4159).
         org.robolectric.RuntimeEnvironment.setQualifiers("w400dp-h800dp-port-mdpi")
         try {
             val vv = render(JSONObject().put("sections", JSONArray().put(section(tile("light.a"))))
                 .put("sidebar", JSONObject().put("sections", JSONArray().put(section(heading("Summaries"))))), w = 400, h = 800)
+            vv.layoutParams = vv.layoutParams.apply { width = 400; height = 800 }
             assertTrue("one column: stacked", vv.find<SidebarColumn>().top >= vv.grid().bottom)
             org.robolectric.RuntimeEnvironment.setQualifiers("w1440dp-h720dp-land-mdpi")
             vv.dispatchConfigurationChanged(activity.resources.configuration)
             draw(vv, 400, 800)
             ShadowLooper.idleMainLooper(500, java.util.concurrent.TimeUnit.MILLISECONDS)
             draw(vv, 400, 800)
-            assertEquals("built for the window's new width: the sidebar beside the sections", vv.grid().top, vv.find<SidebarColumn>().top)
+            assertTrue("stacked still", vv.find<SidebarColumn>().top >= vv.grid().bottom)
         } finally {
             org.robolectric.RuntimeEnvironment.setQualifiers("w1440dp-h720dp-land-mdpi")
         }
@@ -416,6 +417,28 @@ class SectionsViewChromeTest {
         // `.wrapper.has-sidebar-tabs .content { padding-bottom: 56 + 12 px }`: the page scrolls the last card above the pill.
         val frame = vv.find<SectionsViewLayout>()
         assertEquals("the row gap, the content, the pill's room and the row gap", 24 + grid.height + 68 + 24, frame.height)
+    }
+
+    /** `ha-control-select` is a flex row: a right-to-left page has the content's tab at the right (#1893). */
+    @Test fun theTabsRunFromThePagesOwnSide() {
+        val before = dev.glassworks.engine.vitro.data.HaLocale.current
+        try {
+            for (dpi in listOf(160, 213, 240, 320, 420)) for (language in listOf("en", "he")) {
+                org.robolectric.RuntimeEnvironment.setQualifiers("w480dp-h480dp-port-${dpi}dpi")
+                dev.glassworks.engine.vitro.data.HaLocale.set(before.copy(language = language))
+                val side = 480 * dpi / 160
+                val vv = render(labelled(), w = side, h = side)
+                val tabs = vv.tabs()!!
+                val (devices, activity) = tabs.option("Devices") to tabs.option("Activity")
+                val (first, last) = if (language == "he") activity to devices else devices to activity
+                assertTrue("$language at $dpi dpi", first.right < last.left)
+                assertTrue("$language at $dpi dpi: the same room at both ends", kotlin.math.abs(first.left - (tabs.width - last.right)) <= 1)
+                activity.performClick()
+                assertTrue("$language at $dpi dpi: the tapped tab is chosen", tabs.sidebarChosen && activity.background != null)
+            }
+        } finally {
+            dev.glassworks.engine.vitro.data.HaLocale.set(before)
+        }
     }
 
     @Config(qualifiers = "w400dp-h800dp-port-mdpi")
@@ -934,6 +957,30 @@ class SectionsViewChromeTest {
         assertEquals("one row", 1, vv.pills().map { it.top }.distinct().size)
     }
 
+    /** `hui-view-header` gives them no margin, where a masonry view's have `4px 8px` (#4352). */
+    @Test fun theHeadersBadgesStartAtItsEdgeAndAMasonryViewsEightPxIn() {
+        for (wrap in listOf(null, "scroll")) assertEquals("$wrap", 0, render(manyBadges(wrap)).pills().first().left)
+        val vv = render(manyBadges(null))
+        vv.setDashboard(LovelaceParser.parseDashboard(JSONObject("""{"views": [{"cards": [{"type": "tile", "entity": "light.a"}], "badges": ["light.a"]}]}""")), null)
+        draw(vv, 1440, 720)
+        val row = all(vv).filterIsInstance<dev.glassworks.engine.vitro.ui.BadgeWrapRow>().single()
+        assertEquals(listOf(8, 8), listOf(row.paddingLeft, row.paddingRight))
+    }
+
+    /** How many rows a `responsive` header's twelve badges take that `badges_wrap: scroll` keeps on one. */
+    private fun rowsBesideTheCard(w: Int, h: Int): Int {
+        val card = JSONObject().put("type", "markdown").put("text_only", true).put("content", "## Hi")
+        val view = manyBadges("scroll").put("header", JSONObject().put("layout", "responsive").put("badges_wrap", "scroll").put("card", card))
+        val pills = all(render(view, w = w, h = h)).filterIsInstance<dev.glassworks.engine.vitro.ui.BadgePill>()
+        return pills.map { p -> IntArray(2).also(p::getLocationInWindow)[1] }.distinct().size
+    }
+
+    /** `.layout.responsive.badges-scroll.has-heading` sets `--badges-wrap` back to `wrap` from 768 px on. */
+    @Test fun besideTheHeadersCardTheyWrapWhateverBadgesWrapSays() = assertTrue(rowsBesideTheCard(1440, 720) > 1)
+
+    @Config(qualifiers = "w600dp-h800dp-port-mdpi")
+    @Test fun underTheHeadersCardTheyScroll() = assertEquals(1, rowsBesideTheCard(600, 800))
+
     @Test fun theParitySlotsPairEachPinnedCardWithItsOwnPlaceholder() {
         // The sidebar is built before the sections, so its pinned card enters the overlay first; the slots list the
         // sections first, as HA's document does: each placeholder still takes its own card.
@@ -955,5 +1002,51 @@ class SectionsViewChromeTest {
         val frame = all(vv).filterIsInstance<SectionsViewLayout>().firstOrNull()
         assertTrue("drawn as a sections view, header and all", frame != null && frame.header != null)
         assertNull(vv.dashboard?.views?.single()?.webFallbackReason)
+    }
+
+    @Test fun sectionsWiderThanFourColumnsSpanAllFittingColumns() {
+        val theme = ThemeCatalog.ThemeDefinition(
+            mapOf(
+                "ha-view-sections-column-min-width" to "150px",
+                "ha-view-sections-column-max-width" to "200px",
+                "ha-view-sections-column-gap" to "16px",
+            ),
+            hasLight = true,
+            hasDark = true,
+        )
+        val view = JSONObject()
+            .put("max_columns", 6)
+            .put("theme", "Wide")
+            .put("sections", cards(section(tile("light.a"), span = 5), section(tile("light.b"), span = 1)))
+        val vv = render(view, w = 1440, h = 720) {
+            it.setThemes(ThemeCatalog(themes = mapOf("Wide" to theme)))
+            it.setUserTheme("Wide", true)
+        }
+        assertNull("column_span > 4 stays native", vv.dashboard?.views?.single()?.webFallbackReason)
+        val outer = vv.grid()
+        assertEquals("six columns fit and are used", 6, outer.columns)
+        val firstSection = outer.getChildAt(0) as HaGridLayout
+        val secondSection = outer.getChildAt(1) as HaGridLayout
+        assertEquals("5-column section gets 5 * 12 = 60 grid columns", 60, firstSection.columns)
+        assertEquals("1-column section gets 12 grid columns", 12, secondSection.columns)
+        assertEquals("both sections sit on the same row", firstSection.top, secondSection.top)
+        assertTrue("5-column section is wider than 4x the 1-column section", firstSection.width > 4 * secondSection.width)
+    }
+
+    @Test fun headingCardAndSectionTitleRenderTemplateBracesLiterally() {
+        val literalA = "{{ states('sensor.a') }}"
+        val literalB = "{% if true %}Kitchen{% endif %}"
+        val view = JSONObject().put(
+            "sections",
+            cards(
+                section(heading(literalA), tile("light.a")).put("title", literalB),
+            ),
+        )
+        val vv = render(view)
+        assertNull("template-like braces in heading and section title stay native", vv.dashboard?.views?.single()?.webFallbackReason)
+        assertTrue("no Jinja template subscribed for literal heading/title", templates.isEmpty())
+        val texts = all(vv).filterIsInstance<android.widget.TextView>().map { it.text.toString() }
+        assertTrue("heading card keeps literal braces: $texts", literalA in texts)
+        assertTrue("section title keeps literal braces: $texts", literalB in texts)
     }
 }

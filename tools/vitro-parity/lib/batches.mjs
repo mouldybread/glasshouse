@@ -7,9 +7,8 @@
 // density, as tall as an API 29 emulator draws reliably), and every card is drawn at each of [WIDTHS]. A Sections
 // view does the sizing, as HA's frontend and Vitro both lay it out: a theme pins its six columns to [GRID]
 // (`--ha-view-sections-column-min-width` = max-width), and each width is a section of its own `column_span`, 1 to 4.
-// Its card fills the section (`grid_options.columns: full`), so the card is that wide on both sides. Six columns and
-// four-column sections are as far as Vitro lays out (its compat rule hands a view of more to HA's frontend), so the
-// widths are a series of one column's step, and the canvas is narrow and tall.
+// Its card fills the section (`grid_options.columns: full`), so the card is that wide on both sides. Six columns
+// fit this canvas. Vitro accepts wider views too, but a section still spans at most four columns here.
 //
 // The rules that keep a batch's cards from changing each other:
 //   - One card per section: a case's four sections, three cases' at a time, fill whole rows of the six columns
@@ -22,7 +21,8 @@
 //   - A screen holds at most [MAX_ISLANDS] island pages: Vitro draws each in its own GeckoView page, and hands a view
 //     with more than its budget to HA's frontend. And at most [MAX_ISLAND_AREA] of them, by their size: the emulator
 //     composites every island's surface in software, so a screen of twelve tall charts never finished drawing where
-//     twelve small Mushroom cards drew in seconds.
+//     twelve small Mushroom cards drew in seconds. And at most [MAX_ISLAND_LOAD] of them, by the work of their cards: a
+//     Bubble Card page takes the time of three others.
 //   - A transition (`t-*`) shares a screen with transitions only, and an entity its change touches with no other case
 //     on it: the screen draws every case's states before, then the fake pushes the changes of them all at once
 //     ([batch.transition]), and each card is captured after its own. A static case would see the change too.
@@ -32,6 +32,8 @@
 //     ([batch.more_info]). A case with its own stylesheets (`resources`) shares a screen only with cases of the same
 //     ones (its batch key): the fake HA lists them as Lovelace resources for that screen, and both sides load them as
 //     a panel does. One HA's frontend draws (route frontend) isn't run on the device.
+import { cardTap, cardZoom } from './cardtap.mjs';
+import { beforeAsTransition, caseStorage, energyCompare, marqueeMs } from './casekeys.mjs';
 import { within } from './localestrings.mjs';
 import { oracleStamp } from './args.mjs';
 
@@ -40,22 +42,65 @@ import { oracleStamp } from './args.mjs';
  * columns, their gaps and the view's padding (1068 px, and some slack); the height is the batch budget: 8100 px, as
  * tall as the emulator's GPU emulation draws a window (a 12000 px one came out black, a 6000 px one drew).
  */
-export const CANVAS = { width: 1080, height: 5400, density: 1.5 };
+export const CANVAS = { width: 1080, height: 5400, density: densityOf(process.env.DEVICE_DENSITY) };
 
 /**
- * Panel-agnostic viewport profiles for native panels, pickers and bottom sheets (#2122). All three share [CANVAS]'s
- * density (1.5, 240 dpi) and fit inside the emulator's 1620x8100 skin so switching viewports needs only `wm size`:
+ * The run's density: 1.5, or DEVICE_DENSITY from 1 up to that (docs/ci.md, "The 1x draw"). The canvas keeps its CSS size,
+ * so past 1.5 it's larger than the emulator's display.
+ */
+export function densityOf(v) {
+  if (!v) return 1.5;
+  if (!/^1(\.\d+)?$/.test(v) || +v > 1.5) throw new Error(`DEVICE_DENSITY ${v}: from 1 to 1.5`);
+  return +v;
+}
+
+/**
+ * Panel-agnostic viewport profiles for native panels, pickers and bottom sheets (#2122). They all share [CANVAS]'s
+ * density and fit inside the emulator's 1620x8100 skin so switching viewports needs only `wm size`:
+ *   - handset (360x780): <= 450 wide, a real phone (Glassworks Pocket), where HA's dialogs change their header and fill the screen;
+ *   - phone (480x1280): <= 500 wide, a small panel such as a 480 px NSPanel, for views whose styles change there (#3567);
  *   - narrow (720x1280): <= 870 wide, narrow panel layout and tall bottom sheets;
  *   - compact (960x480): > 870 wide and <= 500 tall, wide panel with bottom-sheet pickers and compact bottom sheets;
  *   - wide (1080x720): > 870 wide and > 500 tall, wide panel with popover pickers and centered dialogs.
+ *   - phone-tall and wide-tall: the same widths for a whole scrolling panel, down to its last row.
  */
 export const VIEWPORTS = {
+  phone: { id: 'phone', width: 480, height: 1280, density: CANVAS.density },
+  handset: { id: 'handset', width: 360, height: 780, density: CANVAS.density },
+  square: { id: 'square', width: 720, height: 720, density: CANVAS.density },
   narrow: { id: 'narrow', width: 720, height: 1280, density: CANVAS.density },
   compact: { id: 'compact', width: 960, height: 480, density: CANVAS.density },
   wide: { id: 'wide', width: 1080, height: 720, density: CANVAS.density },
+  'phone-tall': { id: 'phone-tall', width: 480, height: 2400, density: CANVAS.density },
+  'wide-tall': { id: 'wide-tall', width: 1080, height: 1600, density: CANVAS.density },
 };
 
-const VIEWPORT_ORDER = [null, 'wide', 'compact', 'narrow'];
+/**
+ * The app's Zoom a case is drawn at (`zoom`, #4239), checked; 0 for automatic, as the run draws every other case. The
+ * screen keeps its device pixels and its density, and both sides get the setting: the page is [canvasFor] CSS px wide.
+ */
+export function zoomOf(c) {
+  const zoom = c.zoom ?? null;
+  if (zoom === null) return 0;
+  if (typeof zoom !== 'number' || !(zoom >= 0.5 && zoom <= 4) || c.frames?.length !== 0) {
+    throw new Error(`${c.id}: \`zoom\` is a number from 0.5 to 4, with \`"frames": []\`: the host harness has no such setting`);
+  }
+  if (zoom > 1.5 && zoomTooFar(c)) throw new Error(`${c.id}: \`zoom\` above 1.5 needs a \`view_config\` or a \`panel\``);
+  return zoom;
+}
+
+/** Whether [c]'s zoom leaves the card screens' six columns too little of the canvas's width: past the run's density they no longer fit. */
+const zoomTooFar = (c) => c.zoom > CANVAS.density && !c.view_config && !c.panel;
+
+/** The screen of [viewport] (null for [CANVAS]) at [zoom]: as many device pixels, of `zoom` to a CSS px. */
+export function canvasFor(viewport, zoom = 0) {
+  const base = viewport ? VIEWPORTS[viewport] : CANVAS;
+  if (!zoom) return base;
+  const scale = base.density / zoom;
+  return { ...base, width: base.width * scale, height: base.height * scale, density: zoom };
+}
+
+const VIEWPORT_ORDER = [null, 'wide', 'compact', 'square', 'narrow', 'phone', 'handset', 'wide-tall', 'phone-tall'];
 
 /**
  * Which viewport profiles [c] runs at on the device (#2122):
@@ -64,7 +109,7 @@ const VIEWPORT_ORDER = [null, 'wide', 'compact', 'narrow'];
  *   - a More Info case with `device_viewports`: those bottom-sheet viewports in addition to its centered `dialog` on [CANVAS];
  *   - any other case: [] (runs on [CANVAS]).
  */
-/** The access token More Info's camera gets: made up, and shaped like no real one (hard rule 2, secret scanners). */
+/** The access token More Info's camera, and an image entity with a fixture picture, get: made up, and shaped like no real one (hard rule 2, secret scanners). */
 export const PARITY_CAMERA_TOKEN = 'parity-fixture-token';
 
 /**
@@ -73,28 +118,41 @@ export const PARITY_CAMERA_TOKEN = 'parity-fixture-token';
  * ([PARITY_CAMERA_TOKEN]). A copy, so the case keeps its own fixture; snapshots (no More Info camera), STREAM
  * cameras, an unavailable camera (HA gives it none) and a camera with a token of its own are left alone. The device batches and the host capture both use it,
  * so both draw the same camera (#2938: the host refs stayed black at "Connecting" without it).
+ *
+ * An `image.*` entity with a picture under the harness's fixtures gets one too, on any case: HA's computeImageUrl
+ * builds `/api/image_proxy/…?token=…` from it, and so does Vitro (#3637).
  */
 export function withMjpegToken(moreInfo, fixture) {
-  const state = moreInfo?.startsWith('camera.') && fixture?.states?.[moreInfo];
-  // An unavailable entity's state has no state_attributes in HA, so an unavailable camera has no access_token either.
-  if (!state || state.state === 'unavailable' || state.attributes?.supported_features & 2 || state.attributes?.access_token) return fixture;
-  return { ...fixture, states: { ...fixture.states, [moreInfo]: { ...state, attributes: { ...state.attributes, access_token: PARITY_CAMERA_TOKEN } } } };
+  const needs = Object.entries(fixture?.states ?? {}).filter(([id, state]) => {
+    // An unavailable entity's state has no state_attributes in HA, so it has no access_token either.
+    if (!state || state.state === 'unavailable' || state.attributes?.access_token) return false;
+    if (id.startsWith('image.')) return String(state.attributes?.entity_picture ?? '').startsWith('/local/vitro-harness-fixtures/');
+    return id === moreInfo && id.startsWith('camera.') && !(state.attributes?.supported_features & 2);
+  });
+  if (!needs.length) return fixture;
+  const tokened = needs.map(([id, state]) => [id, { ...state, attributes: { ...state.attributes, access_token: PARITY_CAMERA_TOKEN } }]);
+  return { ...fixture, states: { ...fixture.states, ...Object.fromEntries(tokened) } };
 }
 
 /**
  * A reference's recorded [states] (`{s, a, …}` per entity) without the access token [withMjpegToken] gave More Info's
- * camera [moreInfo] when the case was served: a reference records the case's own states, as its [fixture] has them,
+ * camera [moreInfo] or an image entity when the case was served: a reference records the case's own states, as its [fixture] has them,
  * not what the harness adds (a token in a committed reference is a private attribute, and a state out of step with
  * its fixture: #2948 review). Only the harness's own token is taken out ([PARITY_CAMERA_TOKEN]): one a transition
  * gives the camera is the case's. A copy when it takes one out; [states] as they are otherwise.
  */
 export function withoutMjpegToken(states, moreInfo, fixture) {
-  if (withMjpegToken(moreInfo, fixture) === fixture) return states;
-  const shown = states?.[moreInfo];
-  if (shown?.a?.access_token !== PARITY_CAMERA_TOKEN) return states;
-  const a = { ...shown.a };
-  delete a.access_token;
-  return { ...states, [moreInfo]: { ...shown, a } };
+  const served = withMjpegToken(moreInfo, fixture);
+  if (served === fixture) return states;
+  const given = Object.keys(served.states).filter((id) => served.states[id] !== fixture.states[id] && states?.[id]?.a?.access_token === PARITY_CAMERA_TOKEN);
+  if (!given.length) return states;
+  const out = { ...states };
+  for (const id of given) {
+    const a = { ...states[id].a };
+    delete a.access_token;
+    out[id] = { ...states[id], a };
+  }
+  return out;
 }
 
 export function caseViewports(c) {
@@ -117,14 +175,15 @@ export function caseViewports(c) {
 
 /**
  * Groups a shard's batches by viewport ([VIEWPORT_ORDER]), preserving order within each group, so the emulator
- * performs at most three `wm size` switches per shard.
+ * changes `wm size` once per profile. The zoomed ones come last, by their zoom: GeckoView takes it as its
+ * process starts, so each needs an app start of its own.
  */
 export function sortByViewport(batches) {
   const rank = (b) => {
     const i = VIEWPORT_ORDER.indexOf(b.viewport ?? null);
     return i >= 0 ? i : VIEWPORT_ORDER.length;
   };
-  return batches.map((b, idx) => ({ b, idx })).sort((a, b) => rank(a.b) - rank(b.b) || a.idx - b.idx).map((x) => x.b);
+  return batches.map((b, idx) => ({ b, idx })).sort((a, b) => (a.b.zoom || 0) - (b.b.zoom || 0) || rank(a.b) - rank(b.b) || a.idx - b.idx).map((x) => x.b);
 }
 
 /** The Sections grid every card screen uses: six 150 px columns 24 px apart, so a section of span n is 174n − 24 px wide. */
@@ -187,6 +246,48 @@ export function gridTheme(theme, themes = {}) {
   return { name: `${theme} · ${GRID_THEME}`, vars: { ...(themes[theme] || {}), ...GRID_VARS } };
 }
 
+/** Where a case's own theme is named ([caseTheme]): the case's id follows. */
+export const CASE_THEME_PREFIX = 'Parity case ';
+
+/**
+ * A card case's own theme (#3438): its `theme_vars` (HA's theme format: no leading `--`) over its named `theme`'s
+ * variables, or over HA's default with none, as a theme named after the case. The fake HA serves it only while that
+ * case is current (POST /vitro-parity/case `themes`), so the shared themes every reference is drawn with
+ * (refs/shared.json) stay as they are and a themed case needs only its own capture. Vitro's host render adds the same
+ * theme ([ParityCase.themesFor]), and the device run lists every case's in its home. A named theme with `modes` keeps
+ * them, so a mode's own variable still wins over the case's, as in HA. Null for a case with no `theme_vars`; throws for
+ * a case that isn't a card (a view, dashboard or panel picks its own theme).
+ */
+export function caseTheme(c, themes = {}) {
+  const vars = c.theme_vars;
+  if (vars == null) return null;
+  if (typeof vars !== 'object' || Array.isArray(vars) || !Object.keys(vars).length) throw new Error(`${c.id}: \`theme_vars\` is an object of theme variables`);
+  if (!c.card && !c.view_config) throw new Error(`${c.id}: \`theme_vars\` is for a card or view case; a dashboard or panel picks its own theme`);
+  for (const [k, v] of Object.entries(vars)) {
+    if (k.startsWith('--') || typeof v !== 'string') throw new Error(`${c.id}: theme variable ${k} is written as HA's themes write it: no leading --, a string value`);
+  }
+  const base = c.theme ?? c.view_config?.theme;
+  return { name: `${CASE_THEME_PREFIX}${c.id}`, vars: { ...(base ? themes[base] || {} : {}), ...vars } };
+}
+
+/** The theme a card case's view names: its own ([caseTheme]), else its `theme`, else none. */
+export const viewThemeOf = (c) => caseTheme(c)?.name ?? c.theme ?? null;
+
+/** [themes] (`frontend/get_themes`' `themes`) with each of [cases]' own themes ([caseTheme]) added. */
+export function withCaseThemes(cases, themes = {}) {
+  const out = { ...themes };
+  for (const c of cases) {
+    const own = caseTheme(c, themes);
+    if (own) {
+      if (Object.hasOwn(themes, own.name)) {
+        throw new Error(`${c.id}: case theme ${own.name} collides with a shared theme of the same name`);
+      }
+      out[own.name] = own.vars;
+    }
+  }
+  return out;
+}
+
 /**
  * The cases' custom:button-card templates, as one dashboard's `button_card_templates`: button-card reads them at the top
  * of the dashboard, both where HA's references are captured (capture.mjs) and on the device (device.mjs). A dashboard
@@ -238,6 +339,7 @@ export function skipReason(c) {
   if (c.compare === 'route') return 'compared by route only';
   // A view the host judges and the device can't yet: its whole-view ink and SSIM add up sub-pixel text offsets (#1687).
   if (c.device === false) return `judged on the host: ${c.device_reason}`;
+  if (zoomTooFar(c)) return `its zoom of ${c.zoom} needs more than this run's ${CANVAS.density}x: the 1.5x run draws it`;
   return null;
 }
 
@@ -289,11 +391,22 @@ export function batchKey(c) {
   if (c.more_info) return `more-info:${c.id}`;
   if (c.dialog) return `dialog:${c.id}`;
   if (c.toast) return `toast:${c.id}`;
+  // A Bubble pop-up covers its whole screen too.
+  if (c.popup) return `popup:${c.id}`;
+  // One finger, one touched card on the page.
+  if (cardTap(c)) return `tap:${c.id}`;
+  // A zoomed timeline is taller than the screen planned for it.
+  if (cardZoom(c)) return `zoom:${c.id}`;
   const fx = c.fixture || {};
   return JSON.stringify({
-    dark: c.dark !== false, theme: c.theme || null,
+    ...(zoomOf(c) ? { zoom: c.zoom } : {}),
+    dark: c.dark !== false, theme: viewThemeOf(c),
     // A single page visits one warm-up view before entering this batch.
     ...(c.warmup_card ? { warmup_card: c.warmup_card } : {}),
+    // Asked of the page's energy collections, and kept in its storage: every card on the screen would follow.
+    ...(energyCompare(c) ? { energy_compare: c.energy_compare } : {}),
+    ...(marqueeMs(c) ? { marquee_ms: marqueeMs(c) } : {}),
+    ...(caseStorage(c) ? { storage: c.storage } : {}),
     user_data: fx.user_data ?? null, admin: fx.admin ?? null,
     ...(fx.components ? { components: fx.components } : {}),
     // The fake serves one HA release at a time (#2882, lib/fakerelease.mjs): a case of another has screens of its own.
@@ -305,10 +418,15 @@ export function batchKey(c) {
     ...(c.resources?.length ? { resources: caseResources(c) } : {}),
     // A transition's screen pushes a change after its first draw: a static case must never be on it.
     ...(c.transition ? { transition: true } : {}),
+    // HA's devices charts share their shape on a page: the ones after a donut alone would be donuts too.
+    ...(donutAlone(c.card) ? { donut: true } : {}),
     // A case that keeps the emulator's running clock shares a screen only with others that do (holdsClock).
     ...(!holdsClock(c) ? { live_clock: true } : {}),
   });
 }
+
+/** A devices chart that is a donut from the start (`modes`), which HA writes for every other one of the page. */
+const donutAlone = (card) => card?.type === 'energy-devices-graph' && Array.isArray(card.modes) && card.modes[0] === 'pie';
 
 /**
  * Merges [fx] into [into] (a merged fixture), or returns false and leaves [into] alone when they disagree on
@@ -420,6 +538,27 @@ export const MAX_ISLANDS = 12;
 export const MAX_ISLAND_AREA = 450_000;
 
 /**
+ * The most island work a screen holds ([islandLoad] of its cases, summed), counted in ordinary island pages. What a page
+ * costs CI's emulator depends on the card in it (#3564): each page runs its card's whole script, and Bubble Card's and
+ * mini-media-player's are the work of three others. Over 538 island screens of six CI runs (2026-12-22, wait until every
+ * page had drawn, of the 57 s there are): twelve Mushroom pages took 8 s, while eight Bubble pages took 52 s and twelve
+ * 33 s, up to 58 with the CPU stalled for up to 83% of it, out of time on 7 of 26 screens, and six to eight
+ * mini-media-player pages took up to 51 s. Four of either never took over 16 s: that's what 12 leaves them.
+ */
+export const MAX_ISLAND_LOAD = 12;
+
+/** The cards whose island page is the work of several ordinary ones ([MAX_ISLAND_LOAD]). */
+const HEAVY_PAGES = { 'custom:bubble-card': 3, 'custom:mini-media-player': 3 };
+
+/** The island work of [c], in ordinary pages: [islandCards], each by its card. */
+export function islandLoad(c, onlyWidth) {
+  const pages = islandCards(c, onlyWidth);
+  const types = [...JSON.stringify(c.card || c.view_config || {}).matchAll(/"type":\s*"(custom:[^"]+)"/g)].map((m) => m[1]);
+  // A page holds one community card, those inside it included in the count: the average of what's there.
+  return types.length ? pages * types.reduce((n, type) => n + (HEAVY_PAGES[type] ?? 1), 0) / types.length : pages;
+}
+
+/**
  * How much island surface case [c] puts on a screen, in CSS px²: for a case Vitro draws in islands ([inIslands]), its
  * card at each width it's drawn at ([widthsOf]), [cardHeight] tall (the planned height of its card, the same at every
  * width: an estimate, as the screen's height is); 0 for a native case. A whole view is a screen of its own whatever
@@ -438,10 +577,11 @@ export function islandArea(c, cardHeight, onlyWidth) {
  * can hold one change of an entity, and most transitions change the same few (one light, in 134 of them): without
  * this, each would take a screen of its own. Both engines draw the renamed entity, so what they're compared on is the
  * same; only a text that shows the id itself (HA's "Entity not found" warning) reads the new one. `aliases` records it.
+ * A case with `before` is a transition here ([beforeAsTransition]).
  */
 export function aliasTransitions(cases) {
   const seen = new Map();
-  return cases.map((c) => {
+  return cases.map(beforeAsTransition).map((c) => {
     if (!c.transition) return c;
     const rename = {};
     for (const id of Object.keys(c.transition.states || {}).sort()) {
@@ -471,34 +611,45 @@ function hasFixedOverlay(config) {
 }
 
 /**
+ * Stable packing group for a batchable case: its card type (`tile`, `custom:mushroom-light-card`, etc.), so adding,
+ * editing, or removing a case only repacks screens of that card type instead of cascading across unrelated screens.
+ */
+export function batchGroup(c) {
+  return c.card?.type || (c.transition ? 'transition' : 'other');
+}
+
+/**
  * The batches: [{id, key, cases: [id], fixture, view, height, transition?, live_clock?}], in a stable order (`live_clock`:
  * this screen's clocks run, where every other screen's stand at the fake's instant, [holdsClock]). A transition batch's
  * `transition` is its cases' changes merged, entity id to its new state (null: removed), for the run to push after
  * the screen drew its states before. [heightOf](case) is the CSS height
  * of the case's row (its tallest width), [budget] the screen's CSS height, [maxCards] the most cases on one screen,
- * [maxIslands] the most island pages ([islandCards]) and [maxIslandArea] the most island surface ([islandAreaOf]: by
+ * [maxIslands] the most island pages ([islandCards]), [maxIslandLoad] the most island work ([islandLoad]) and [maxIslandArea] the most island surface ([islandAreaOf]: by
  * default [islandArea] with the card's height read back from its row's, [heightOf] over [rowsOf]). A case taller than
- * the budget, or with more island surface than its budget, gets a screen of its own.
+ * the budget, or with more island work or surface than its budget, gets a screen of its own.
  */
 export function planBatches(cases, {
-  heightOf, budget = CANVAS.height, maxCards = 60, maxIslands = MAX_ISLANDS, maxIslandArea = MAX_ISLAND_AREA,
-  islandAreaOf = (c) => islandArea(c, heightOf(c) / rowsOf(c)), gap = 24, prefix = 'b',
+  heightOf, budget = CANVAS.height, maxCards = 60, maxIslands = MAX_ISLANDS, maxIslandLoad = MAX_ISLAND_LOAD, maxIslandArea = MAX_ISLAND_AREA,
+  islandAreaOf = (c) => islandArea(c, heightOf(c) / rowsOf(c)), gap = 24, prefix = 'b', groupBy = batchGroup,
 }) {
   // A limit that isn't a number would compare false with everything and let every case through.
-  for (const [k, v] of Object.entries({ budget, maxCards, maxIslands, maxIslandArea })) {
+  for (const [k, v] of Object.entries({ budget, maxCards, maxIslands, maxIslandLoad, maxIslandArea })) {
     if (!(v > 0)) throw new Error(`planBatches: ${k} ${v} isn't a number above 0`);
   }
-  const open = []; // {key, cases, fixture, height, islands, area, absent, transition, changed}
+  const open = []; // {key, cases, fixture, height, islands, load, area, absent, transition, changed}
   const out = [];
   const domains = new Set(cases.flatMap((c) => Object.keys(c.fixture?.states || {}).map((id) => id.split('.')[0])));
   const sorted = [...cases].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
   for (const c of sorted) {
     const key = batchKey(c);
+    const group = groupBy ? groupBy(c) : '';
     const h = heightOf(c) + gap;
     const area = islandAreaOf(c);
+    const load = islandLoad(c);
     if (c.panel) {
       for (const vp of caseViewports(c)) {
-        out.push({ key: `${key}:${vp}`, cases: [c], fixture: mergeIn({}, c.fixture), height: VIEWPORTS[vp].height, islands: 0, area: 0, transition: null, viewport: vp });
+        out.push({ key: `${key}:${vp}`, cases: [c], fixture: mergeIn({}, c.fixture), height: VIEWPORTS[vp].height, islands: 0, area: 0,
+          transition: c.transition ? { ...c.transition.states } : null, viewport: vp });
       }
       continue;
     }
@@ -509,7 +660,7 @@ export function planBatches(cases, {
       }
       continue;
     }
-    if (c.toast) {
+    if (c.toast || c.popup) {
       const vps = caseViewports(c);
       for (const vp of (vps.length ? vps : ['wide'])) {
         out.push({ key: `${key}:${vp}`, cases: [c], fixture: mergeIn({}, c.fixture), height: VIEWPORTS[vp].height, islands: islandCards(c), area, transition: null, viewport: vp });
@@ -517,8 +668,8 @@ export function planBatches(cases, {
       continue;
     }
     // These widths would otherwise be sections of the same viewport. A fixed bar would
-    // cover its own siblings. A view or dialog has a single comparison of its own.
-    if (!c.view_config && !c.more_info && !c.dialog && hasFixedOverlay(c.card)) {
+    // cover its own siblings, and a touch on one ends the one before it. A view or dialog has a single comparison of its own.
+    if (!c.view_config && !c.more_info && !c.dialog && (hasFixedOverlay(c.card) || cardTap(c) || cardZoom(c))) {
       for (const onlyWidth of widthsOf(c)) {
         out.push({ key, cases: [c], fixture: mergeIn({}, c.fixture), height: h, onlyWidth,
           transition: c.transition ? { ...c.transition.states } : null });
@@ -537,8 +688,9 @@ export function planBatches(cases, {
     }
     let placed = false;
     for (const b of open) {
-      if (b.key !== key || b.cases.length >= maxCards || (b.height + h > budget && b.cases.length)) continue;
+      if (b.key !== key || b.group !== group || b.cases.length >= maxCards || (b.height + h > budget && b.cases.length)) continue;
       if (b.islands + islandCards(c) > maxIslands && b.cases.length) continue;
+      if (load > 0 && b.load + load > maxIslandLoad && b.cases.length) continue;
       if (area > 0 && b.area + area > maxIslandArea && b.cases.length) continue;
       // A case that leaves an entity out must not find it in another case's fixture, either way round.
       const absent = absentEntities(c, domains);
@@ -556,13 +708,14 @@ export function planBatches(cases, {
       b.cases.push(c);
       b.height += h;
       b.islands += islandCards(c);
+      b.load += load;
       b.area += area;
       for (const id of absentEntities(c, domains)) b.absent.add(id);
       placed = true;
       break;
     }
     if (!placed) {
-      const b = { key, cases: [c], fixture: mergeIn({}, c.fixture), height: h, islands: islandCards(c), area, absent: absentEntities(c, domains),
+      const b = { key, group, cases: [c], fixture: mergeIn({}, c.fixture), height: h, islands: islandCards(c), load, area, absent: absentEntities(c, domains),
         transition: c.transition ? { ...c.transition.states } : null, changed: changedEntities(c) };
       open.push(b);
       out.push(b);
@@ -579,7 +732,8 @@ export function planBatches(cases, {
     if (first.fixture && 'admin' in first.fixture) fx.admin = first.fixture.admin;
     const id = `${prefix}${String(i).padStart(3, '0')}`;
     const vp = b.viewport || null;
-    const chromeDashboard = first.chrome ? {
+    const zoom = zoomOf(first);
+    const chromeDashboard = first.chrome && !first.panel ? {
       title: first.chrome.title || 'Home Assistant',
       ...(first.button_card_templates ? { button_card_templates: first.button_card_templates } : {}),
       views: (Array.isArray(first.chrome.views) && first.chrome.views.length ? first.chrome.views : [first.view_config])
@@ -588,18 +742,33 @@ export function planBatches(cases, {
     return { id, key: b.key, cases: b.cases.map((c) => c.id), fixture: fx,
       view: batchView(id, b.cases, b.onlyWidth), ...(b.onlyWidth ? { onlyWidth: b.onlyWidth } : {}),
       height: b.height, ...(b.transition ? { transition: b.transition } : {}),
-      ...(!holdsClock(first) ? { live_clock: true } : {}), ...(vp ? { viewport: vp, canvas: VIEWPORTS[vp] } : {}),
+      ...(!holdsClock(first) ? { live_clock: true } : {}), ...(vp ? { viewport: vp } : {}),
+      ...(vp || zoom ? { canvas: canvasFor(vp, zoom) } : {}), ...(zoom ? { zoom } : {}),
       ...(chromeDashboard ? { chrome_dashboard: chromeDashboard } : {}), ...screenExtras(first) };
   });
+}
+
+/** A panel is one slot on both draws. Cards count each width and a whole view supplies its own count. */
+export function batchSlots(batch, first, slots, slotsBefore) {
+  const widths = batch.onlyWidth ? 1 : WIDTHS.length;
+  const count = (read) => first.view_config ? -1 : batch.cases.filter((id) => read(id) > 0).length * widths;
+  const expectSlots = first.panel || first.chrome || first.toast || first.popup ? 1 : count(slots);
+  const expectBefore = batch.transition ? (first.panel ? 1 : count(slotsBefore)) : null;
+  return { expectSlots, expectBefore };
 }
 
 /**
  * What a screen takes from its first case beyond its fixture (the batch key makes it every case's): its stylesheets
  * (`resources`, which the fake lists as Lovelace resources while it draws) and a More Info case's entity (`more_info`,
  * whose dialog the run opens once the cards have drawn), with the light group's color mode, the vacuum's area picks
- * (`more_info_clean_areas`, #1907) or the camera's Talk state (`more_info_camera_talk`, #2880).
+ * (`more_info_clean_areas`, #1907) or the camera's Talk state (`more_info_camera_talk`, #2880). `popup`: the `#hash` of a
+ * pop-up card on the view (Bubble Card's), which the run follows as a link once the cards have drawn (#3362).
  */
 export function screenExtras(c) {
+  // The host's page plays no stream in Vitro, so there's no picture to zoom there.
+  if (c.more_info_camera_zoom != null && (c.more_info_camera_zoom !== true || !c.more_info_camera_talk || c.frames?.length !== 0)) {
+    throw new Error(`more_info_camera_zoom is true or nothing, with more_info_camera_talk and \`"frames": []\` (${c.more_info})`);
+  }
   if (c.more_info && c.more_info_handoff === true) {
     const subview = c.more_info_tab ? 'more_info_tab'
       : Array.isArray(c.more_info_clean_areas) ? 'more_info_clean_areas'
@@ -616,6 +785,8 @@ export function screenExtras(c) {
     ...(c.more_info && c.more_info_light_color ? { more_info_light_color: true } : {}),
     ...(c.more_info && Array.isArray(c.more_info_clean_areas) ? { more_info_clean_areas: c.more_info_clean_areas } : {}),
     ...(c.more_info && c.more_info_camera_talk ? { more_info_camera_talk: c.more_info_camera_talk } : {}),
+    // The camera's picture zoomed, with its player's controls up (#2424).
+    ...(c.more_info_camera_zoom ? { more_info_camera_zoom: true } : {}),
     // A two-way camera (its fixture's `camera_capabilities`, #2880): Vitro gets a player that can talk, step or not.
     ...(c.more_info && Object.values(c.fixture?.camera_capabilities || {}).some((cap) => cap?.two_way_audio === true) ? { camera_can_talk: true } : {}),
     ...(c.panel ? { panel: c.panel } : {}),
@@ -624,6 +795,13 @@ export function screenExtras(c) {
     ...(c.panel && c.recorder ? { recorder: c.recorder } : {}),
     ...(c.chrome ? { chrome: c.chrome } : {}),
     ...(c.toast ? { toast: c.toast } : {}),
+    ...(c.popup ? { popup: c.popup } : {}),
+    ...(cardTap(c) ? { card_tap: c.card_tap } : {}),
+    ...(cardZoom(c) ? { card_zoom: true } : {}),
+    // What the cards' energy period is compared with, once they have drawn (#4229), and what HA's page has kept before it loads.
+    ...(energyCompare(c) ? { energy_compare: c.energy_compare } : {}),
+    ...(marqueeMs(c) ? { marquee_ms: marqueeMs(c) } : {}),
+    ...(caseStorage(c) ? { storage: c.storage } : {}),
     ...(Array.isArray(c.regions) && c.regions.length ? { regions: c.regions } : {}),
   };
 }
@@ -650,6 +828,7 @@ export function batchManifest(batch, cases, { adb = null } = {}) {
     view: batch.view,
     canvas: batch.canvas || CANVAS,
     ...(batch.viewport ? { viewport: batch.viewport } : {}),
+    ...(batch.zoom ? { zoom: batch.zoom } : {}),
     ...(batch.more_info ? { more_info: batch.more_info } : {}),
     ...(batch.more_info_tab ? { more_info_tab: batch.more_info_tab } : {}),
     ...(batch.dialog ? { dialog: batch.dialog } : {}),
@@ -657,6 +836,12 @@ export function batchManifest(batch, cases, { adb = null } = {}) {
     ...(batch.panel_action ? { panel_action: batch.panel_action } : {}),
     ...(batch.chrome ? { chrome: batch.chrome } : {}),
     ...(batch.toast ? { toast: batch.toast } : {}),
+    ...(batch.popup ? { popup: batch.popup } : {}),
+    ...(batch.card_tap ? { card_tap: batch.card_tap } : {}),
+    ...(batch.card_zoom ? { card_zoom: true } : {}),
+    ...(batch.energy_compare ? { energy_compare: batch.energy_compare } : {}),
+    ...(batch.marquee_ms ? { marquee_ms: batch.marquee_ms } : {}),
+    ...(batch.storage ? { storage: batch.storage } : {}),
     ...(batch.resources ? { resources: batch.resources } : {}),
     ...(batch.redrawn ? { redrawn: batch.redrawn } : {}),
     ...(batch.loads !== undefined ? { load: batch.loads } : {}),
@@ -699,22 +884,32 @@ function needsClearSides(c) {
 
 /**
  * Whether [c]'s section at [width] paints past its right edge, onto the section after it in its row:
- * - at 150 px, a layout-card grid (`custom:grid-layout`) of two or more cards lays its later columns out at their
- *   min-content width, wider than the section, on both sides (HA's page and Vitro). A neighbour there was scored with
- *   that spill in it, and past half its crop not at all (DeviceParityReportTest, NeighbourSpill; #1481, #1597).
+ * - at 150 and 324 px, a layout-card grid (`custom:grid-layout`) of two or more cards lays its later columns out at
+ *   their min-content width, wider than the section, on both sides (HA's page and Vitro): two tiles with long names run
+ *   up to 120 px past 324 px. With a `mediaquery`, which can ask for more columns, past 498 px too. A neighbour there was
+ *   scored with that spill in it, and past half its crop not at all (DeviceParityReportTest, NeighbourSpill; #1481,
+ *   #1597).
+ * - at 150 px, a mini-media-player with a text-to-speech row (`tts`) keeps its field and "Send" button on one line,
+ *   which ends almost 100 px past the section on both sides. It covered over half of the card after it.
  * - at 150 px, a Bubble Card separator (`card_type: "separator"`) with two or more `sub_button` items lays its icon,
  *   title and sub-buttons on one non-wrapping row that spills onto the next section; when that neighbour is a
  *   transparent island (`x-census-button-card-js-custom-field-html`), HA shows the spill through it while Vitro's
  *   later island surface cannot replay an earlier island (`IslandSpill.hasSurface`).
+ * - at 150 and 324 px, a tile's timer presets as buttons (`timer-presets`) stand on one line, and a timer has as many as
+ *   Home Assistant offers: nine of them ran onto the card after them, which then wasn't judged.
  */
 export function spillsRight(c, width) {
-  if (width !== GRID.column) return false;
+  const [narrow, single, full] = WIDTHS.map((w) => w.css);
+  if (width > full) return false;
   let spills = false;
   const walk = (o) => {
     if (Array.isArray(o)) o.forEach(walk);
     else if (o && typeof o === 'object') {
-      if (o.type === 'custom:layout-card' && o.layout_type === 'custom:grid-layout' && Array.isArray(o.cards) && o.cards.length >= 2) spills = true;
-      if (o.type === 'custom:bubble-card' && o.card_type === 'separator' && Array.isArray(o.sub_button) && o.sub_button.length >= 2) spills = true;
+      if (o.type === 'custom:layout-card' && o.layout_type === 'custom:grid-layout' && Array.isArray(o.cards) && o.cards.length >= 2 && (width <= single || o.layout?.mediaquery)) spills = true;
+      if (width === narrow && o.type === 'custom:mini-media-player' && o.tts) spills = true;
+      if (width === narrow && o.type === 'custom:bubble-card' && o.card_type === 'separator' && Array.isArray(o.sub_button) && o.sub_button.length >= 2) spills = true;
+      if (width === narrow && o.type === 'custom:horizon-card' && o.language) spills = true;
+      if (width <= single && o.type === 'timer-presets' && o.style !== 'dropdown') spills = true;
       Object.values(o).forEach(walk);
     }
   };
@@ -827,11 +1022,18 @@ function sectionPlan(cases, onlyWidth) {
  * type in backticks (`custom:auto-entities`, `picture-elements`: a community card, or a built-in one with a hyphen, never
  * a word that is also an option's name) that a case's card config holds. Empty when it names
  * none of them, or all of them (nothing to split out).
+ *
+ * Of a type Vitro draws natively and in islands (a Mushroom card with card-mod styles it can't draw), only the cases in
+ * islands (`islands`): an island that finds its card needs HA's own elements sends every island of that type to HA's
+ * frontend, and no native one. All of them then, too: each gets a screen of its own at once. A screen with six such
+ * cards of 27 was halved until its budget was spent, and two were never judged (#3815).
  */
 export function culprits(reason, cases) {
   const types = [...String(reason || '').matchAll(/`([a-z][a-z0-9_:-]*)`/g)].map((m) => m[1]).filter((t) => /^custom:|-/.test(t));
   if (!types.length) return [];
   const hit = cases.filter((c) => types.some((t) => JSON.stringify(c.card || c.view_config || {}).includes(`"type":"${t}"`)));
+  const inIsland = hit.filter((c) => c.islands);
+  if (inIsland.length && cases.length > 1) return inIsland.map((c) => c.id);
   return hit.length && hit.length < cases.length ? hit.map((c) => c.id) : [];
 }
 
@@ -841,7 +1043,10 @@ export function culprits(reason, cases) {
  */
 export function batchView(id, cases, onlyWidth) {
   if (cases.length === 1 && cases[0].panel) return { title: id, path: id, cards: [] };
-  if (cases.length === 1 && cases[0].view_config) return { ...cases[0].view_config, title: id, path: id };
+  if (cases.length === 1 && cases[0].view_config) {
+    const theme = viewThemeOf(cases[0]);
+    return { ...cases[0].view_config, ...(theme ? { theme } : {}), title: id, path: id };
+  }
   const c0 = cases[0];
   const { columns, order } = sectionPlan(cases, onlyWidth);
   return {
@@ -849,7 +1054,7 @@ export function batchView(id, cases, onlyWidth) {
     path: id,
     type: 'sections',
     max_columns: columns,
-    theme: gridTheme(c0.theme).name,
+    theme: gridTheme(viewThemeOf(c0)).name,
     sections: order.map((s) => ({ type: 'grid', column_span: s.span, cards: [sizedCard(cases.find((c) => c.id === s.case).card, s.span)] })),
   };
 }
@@ -860,7 +1065,7 @@ export function batchView(id, cases, onlyWidth) {
  * DeviceParityReportTest pairs each side's slots by it.
  */
 export function batchSections(cases, onlyWidth) {
-  if (cases.length === 1 && (cases[0].view_config || cases[0].panel || cases[0].dialog || cases[0].toast)) return null;
+  if (cases.length === 1 && (cases[0].view_config || cases[0].panel || cases[0].dialog || cases[0].toast || cases[0].popup)) return null;
   return sectionOrder(cases, onlyWidth).map(({ case: id, width }) => ({ case: id, width }));
 }
 
@@ -870,20 +1075,21 @@ export function halves(cases) {
   return [cases.slice(0, m), cases.slice(m)].filter((h) => h.length);
 }
 
-// Per planned screen, in seconds, rounded from #2328's web + Vitro times. Count split retries against
-// their original batch: a packed card screen is more expensive than a single card. Each viewport pays
-// its own cost, so a dialog with two bottom sheets costs 32 + 2 * 25. See README, "On a pull request".
+// Per planned screen, in seconds, rounded from measured web + Vitro times. Two-way camera talk dialogs take ~117–145 s;
+// multi-card batches scale with card count instead of a flat 70 s so heavy card batches and camera talk dialogs spread
+// evenly across shards. Each viewport pays its own cost. See README, "On a pull request".
 export function screenCost(batch) {
-  if (batch.more_info) return batch.viewport ? 25 : 32;
+  if (batch.camera_can_talk || batch.more_info_camera_talk) return 120;
+  if (batch.more_info) return batch.viewport ? 32 : 40;
   if (batch.dialog) return 32;
-  if (batch.panel || batch.chrome || batch.toast) return 20;
+  if (batch.panel || batch.chrome || batch.toast || batch.popup) return 20;
   if (batch.transition) return 53;
   if (batch.key?.startsWith('view:')) return 48;
-  return batch.cases.length > 1 ? 70 : 32;
+  return batch.cases.length > 1 ? Math.round(Math.min(110, 42 + batch.cases.length * 1.5)) : 32;
 }
 
 export const SCREENS_PER_SHARD = 36;
-const TYPICAL_SECONDS = 40; // 37–41 observed across four full runs. Allow extra shards for costly selections.
+const TYPICAL_SECONDS = 42; // Scaled with the updated screenCost weights so full corpus stays at 29 balanced shards.
 
 /** Deal the heaviest screens first, reversing each round so a shard that took a heavy screen gets a
  * lighter one next. Counts differ by at most one. Keep the original order within each shard. */

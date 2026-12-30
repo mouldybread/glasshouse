@@ -14,7 +14,6 @@ import android.widget.EditText
 import android.widget.TextView
 import dev.glassworks.engine.vitro.cards.EntitiesCardView
 import dev.glassworks.engine.vitro.cards.HaButton
-import dev.glassworks.engine.vitro.cards.HaLogbook
 import dev.glassworks.engine.vitro.cards.HaSwitchView
 import dev.glassworks.engine.vitro.cards.HaTimelineChart
 import dev.glassworks.engine.vitro.cards.LogbookCardView
@@ -26,6 +25,7 @@ import dev.glassworks.engine.vitro.data.EntityState
 import dev.glassworks.engine.vitro.data.EntityStore
 import dev.glassworks.engine.vitro.data.HaDisplay
 import dev.glassworks.engine.vitro.data.HaLocale
+import dev.glassworks.engine.vitro.data.HaText
 import dev.glassworks.engine.vitro.model.LovelaceParser
 import dev.glassworks.engine.vitro.theme.ThemeCatalog
 import dev.glassworks.engine.vitro.theme.ThemeResolver
@@ -65,10 +65,8 @@ class MoreInfoStateRowsTest {
 
     private val services = ArrayList<Triple<String, String, JSONObject?>>()
     private val pending = ArrayList<(Boolean) -> Unit>()
-    private val handedOff = ArrayList<Triple<String, String?, String>>()
     private val openedNatively = ArrayList<String>()
     private val wsSubs = ArrayList<(JSONObject) -> Unit>()
-    private var frontend = true
 
     @After fun tearDown() = HaDisplay.reset()
 
@@ -87,10 +85,6 @@ class MoreInfoStateRowsTest {
             ({})
         },
         now = { now },
-        moreInfoInFrontend = { id, view, reason ->
-            if (frontend) handedOff += Triple(id, view, reason)
-            frontend
-        },
     )
 
     private fun idle() = ShadowLooper.idleMainLooper()
@@ -169,6 +163,52 @@ class MoreInfoStateRowsTest {
         assertTrue(type.width < column.width)
         assertEquals(0, type.left)
         assertEquals(Layout.DIR_RIGHT_TO_LEFT, type.layout.getParagraphDirection(0))
+    }
+
+    @Test fun unavailableNumbersShowPlainTextAndRecoverTheirEditor() {
+        for (domain in listOf("number", "input_number")) for (mode in listOf("box", "slider")) {
+            val offline = EntityState("$domain.offset", "unavailable", mapOf(
+                "friendly_name" to "Offset", "mode" to mode, "min" to -5, "max" to 5, "step" to 0.5,
+            ))
+            val values = store(offline)
+            val sheet = open(values, offline.entityId)
+            fun checkOffline() {
+                assertTrue(all(sheet).none { it is StateCardRow })
+                assertTrue("Unavailable" in texts(sheet.row()))
+            }
+            checkOffline()
+            for (reading in listOf("unknown", "1.5")) {
+                values.putLocal(offline.copy(state = reading))
+                idle()
+                assertEquals(1, all(sheet).filterIsInstance<StateCardRow>().size)
+                values.putLocal(offline)
+                idle()
+                checkOffline()
+            }
+            assertTrue(services.isEmpty())
+        }
+    }
+
+    @Test @GraphicsMode(GraphicsMode.Mode.NATIVE) @Config(qualifiers = "w360dp-h760dp-port-mdpi")
+    fun aLongNoticeWrapsBesideTheNameAndShrinksAgain() {
+        val notice = "The north entrance is closed for repairs. Use the south entrance by the parking lot until Friday afternoon."
+        val state = EntityState("sensor.notice", notice, mapOf("friendly_name" to "Transit"))
+        val row = MoreInfoStateCard(context(store(state)), state.entityId)
+        fun show(text: String): TextView {
+            row.bind(state.copy(state = text))
+            row.measure(View.MeasureSpec.makeMeasureSpec(312, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED))
+            row.layout(0, 0, row.measuredWidth, row.measuredHeight)
+            return (row.getChildAt(0) as ViewGroup).getChildAt(2) as TextView
+        }
+        show("Open")
+        val short = row.height
+        val value = show(notice)
+        assertTrue("the entire message wraps", value.lineCount > 1 && value.layout.getLineEnd(value.lineCount - 1) >= notice.length)
+        assertTrue("the name and icon have 120 px plus the gap", value.left >= 136)
+        assertTrue("the row fits every line", row.height >= value.layout.height && row.height > short)
+        show("Open")
+        assertEquals("the row shrinks again", short, row.height)
     }
 
     private fun dryer(state: String = "Cotton") =
@@ -525,27 +565,7 @@ class MoreInfoStateRowsTest {
     // ---- a logbook card's entry ----
 
     @Test
-    fun aLogbookCardEntryOpensHasDialogWhereItsDetailIs() {
-        val door = EntityState("binary_sensor.front_door", "on", mapOf("device_class" to "door"))
-        val light = EntityState("light.desk", "on", emptyMap())
-        val temp = EntityState("sensor.attic", "21", mapOf("unit_of_measurement" to "°C"))
-        val ctx = context(store(door, light, temp))
-        // The default view lists a binary sensor's Activity; a light's dialog lists it on its History view.
-        HaLogbook.openEntryDetail(ctx, door.entityId)
-        HaLogbook.openEntryDetail(ctx, light.entityId)
-        assertEquals(listOf(door.entityId to null, light.entityId to "history"), handedOff.map { it.first to it.second })
-        // HA's dialog has no Activity for a numeric sensor: Vitro's own More Info. No entity: nothing.
-        HaLogbook.openEntryDetail(ctx, temp.entityId)
-        HaLogbook.openEntryDetail(ctx, null)
-        assertEquals(listOf(temp.entityId), openedNatively)
-        // No page for HA's frontend (a test, no engine): Vitro's More Info.
-        frontend = false
-        HaLogbook.openEntryDetail(ctx, door.entityId)
-        assertEquals(listOf(temp.entityId, door.entityId), openedNatively)
-    }
-
-    @Test
-    fun aTapOnTheLogbookCardsRowHandsOff() {
+    fun aTapOnTheLogbookCardsRowOpensItsDetail() {
         val door = EntityState("binary_sensor.front_door", "on", mapOf("device_class" to "door", "friendly_name" to "Front Door"))
         val ctx = context(store(door))
         val card = LogbookCardView(ctx, LovelaceParser.parseCard(JSONObject("""{"type": "logbook", "entities": ["binary_sensor.front_door"]}""")))
@@ -557,8 +577,16 @@ class MoreInfoStateRowsTest {
         idle()
         // The entry's row: the innermost view with a click listener around its value.
         all(card).filter { it.hasOnClickListeners() && texts(it).any { t -> t.startsWith("Open") } }.last().performClick()
-        assertEquals(door.entityId to null, handedOff.single().let { it.first to it.second })
+        idle()
+        val detail = org.robolectric.shadows.ShadowDialog.getLatestDialog()
+        assertTrue(detail.isShowing)
+        val said = texts(detail.window!!.decorView)
+        assertTrue(said.toString(), said.containsAll(listOf(HaText.ui("ui.dialogs.logbook_detail.title"), "Front Door")))
         assertTrue(openedNatively.isEmpty())
+        // The card goes, and its detail with it.
+        activity.setContentView(View(activity))
+        ShadowLooper.idleMainLooper(1, java.util.concurrent.TimeUnit.SECONDS)
+        assertFalse(detail.isShowing)
     }
 
     private companion object {

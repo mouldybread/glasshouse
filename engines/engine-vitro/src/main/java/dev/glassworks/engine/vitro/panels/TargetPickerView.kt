@@ -11,6 +11,7 @@ import android.graphics.Path
 import android.graphics.drawable.GradientDrawable
 import android.text.Editable
 import android.text.TextWatcher
+import android.util.TypedValue
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.View
@@ -23,7 +24,12 @@ import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ListView
+import dev.glassworks.engine.TypingField
+import dev.glassworks.engine.vitro.cards.DialogCorners
+import dev.glassworks.engine.vitro.cards.dialogSurface
+import dev.glassworks.engine.vitro.cards.HaBrandPictures
 import dev.glassworks.engine.vitro.cards.HaStateColor
+import dev.glassworks.engine.vitro.cards.ScrollableFades
 import dev.glassworks.engine.vitro.cards.borderNeutralQuiet
 import dev.glassworks.engine.vitro.cards.lineBox
 import dev.glassworks.engine.vitro.cards.stateColorBrightness
@@ -34,9 +40,11 @@ import dev.glassworks.engine.vitro.ui.MdiIconView
 import dev.glassworks.engine.vitro.ui.MdiIcons
 import dev.glassworks.engine.vitro.ui.MirrorLinearLayout
 import dev.glassworks.engine.vitro.ui.PageHorizontalScrollView
+import dev.glassworks.engine.vitro.ui.VitroAccess
 import dev.glassworks.engine.vitro.ui.VitroCardContext
 import dev.glassworks.engine.vitro.ui.VitroFonts
 import dev.glassworks.engine.vitro.ui.pageRtl
+import dev.glassworks.engine.vitro.ui.plainCardColor
 import dev.glassworks.engine.vitro.ui.rtlByHand
 import dev.glassworks.ui.Inter
 import kotlin.math.roundToInt
@@ -69,7 +77,7 @@ internal class TargetPickerView(
     /** `wa-popover` uses `--ha-box-shadow-m`, drawn behind [surface] on software and hardware canvases alike. */
     private val popoverShadow = if (!sheet) {
         dev.glassworks.engine.vitro.cards.DialogShadow(
-            theme.dark, ctx.dp, 8f * ctx.dp, color("card-background-color", theme.cardBackgroundColor), medium = true,
+            theme.dark, ctx.dp, DialogCorners.menu(theme) * ctx.dp, medium = true,
         )
     } else null
     private var handleViewRef: View? = null
@@ -77,7 +85,19 @@ internal class TargetPickerView(
     private val chipsContainerRef: View
     private val search: EditText
     private val chips = MirrorLinearLayout(ctx.context).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.TOP }
-    private val list = ListView(ctx.context)
+    private val list = object : ListView(ctx.context) {
+        private val fades = ScrollableFades(this, ctx)
+
+        override fun dispatchDraw(canvas: Canvas) {
+            super.dispatchDraw(canvas)
+            // The adapter keeps only visible rows. A whole row beyond either edge exceeds the fade threshold.
+            if (childCount == 0) return fades.draw(canvas, 0, 0)
+            val above = if (firstVisiblePosition > 0) Int.MAX_VALUE else listPaddingTop - getChildAt(0).top
+            val below = if (lastVisiblePosition < count - 1) Int.MAX_VALUE
+                else getChildAt(childCount - 1).bottom + listPaddingBottom - height
+            fades.draw(canvas, above, below)
+        }
+    }
 
     /** Chrome views exposed internally for device parity region checks (#2122). */
     internal val sheetSurface: View get() = surface
@@ -85,7 +105,7 @@ internal class TargetPickerView(
     internal val searchField: View get() = searchFieldRef
     internal val chipsRow: View get() = chipsContainerRef
     internal val rowList: ListView get() = list
-    private var brands: TargetPickerBrands? = null
+    private var brands: HaBrandPictures? = null
     private var section: TargetPickerItems.Type? = null
     private var rows: List<TargetPickerItems.Row> = emptyList()
 
@@ -93,11 +113,16 @@ internal class TargetPickerView(
         override fun getCount() = rows.size
         override fun getItem(position: Int) = rows[position]
         override fun getItemId(position: Int) = position.toLong()
-        override fun getViewTypeCount() = 2
-        override fun getItemViewType(position: Int) = if (rows[position] is TargetPickerItems.Row.Title) 0 else 1
+        override fun getViewTypeCount() = 3
+        override fun getItemViewType(position: Int) = when (rows[position]) {
+            is TargetPickerItems.Row.Title -> 0
+            is TargetPickerItems.Row.Item -> 1
+            is TargetPickerItems.Row.Nothing -> 2
+        }
         override fun isEnabled(position: Int) = rows[position] is TargetPickerItems.Row.Item
         override fun getView(position: Int, convertView: View?, parent: ViewGroup): View = when (val r = rows[position]) {
             is TargetPickerItems.Row.Title -> titleView(r.text)
+            is TargetPickerItems.Row.Nothing -> nothingView(r.term)
             is TargetPickerItems.Row.Item -> itemView(r, highlighted = position == firstItem())
         }
     }
@@ -106,18 +131,18 @@ internal class TargetPickerView(
         // A tap outside closes the picker (the popover's light dismiss, the sheet's backdrop).
         isClickable = true
         setOnClickListener { onClose() }
-        // Focusable, so Back reaches it ([dispatchKeyEvent]) before the panel's own Back.
-        isFocusable = true
-        isFocusableInTouchMode = true
+        VitroAccess.notAControl(this)
         // The sheet's scrim: `--ha-dialog-scrim-backdrop-filter: brightness(68%)`, which over the opaque page is black at
         // 32 % on top. The popover has none.
         if (sheet) setBackgroundColor(0x52000000)
         surface.isClickable = true
+        VitroAccess.notAControl(surface)
         surface.background = GradientDrawable().apply {
-            setColor(color("card-background-color", theme.cardBackgroundColor))
-            if (sheet) cornerRadii = floatArrayOf(20f, 20f, 20f, 20f, 0f, 0f, 0f, 0f).map { it * ctx.dp }.toFloatArray()
+            val fill = color("card-background-color", theme.plainCardColor)
+            setColor(if (sheet) dialogSurface(theme, wide = false, unfiltered = fill) else fill)
+            if (sheet) cornerRadii = FloatArray(8) { if (it < 4) DialogCorners.sheet(theme) * ctx.dp else 0f }
             else {
-                cornerRadius = 8f * ctx.dp
+                cornerRadius = DialogCorners.menu(theme) * ctx.dp
                 // HA 20261125.1 wa.globals.ts:62–63 maps the popover border to the quiet neutral.
                 setStroke(ctx.px(1f).coerceAtLeast(1), color("wa-color-surface-border", borderNeutralQuiet(ctx)))
             }
@@ -161,14 +186,14 @@ internal class TargetPickerView(
                 topMargin = (fieldHeight - iconSize) % 2
                 marginEnd = ctx.px(4f)
             })
-        search = EditText(ctx.context).apply {
+        search = TypingField(ctx.context).apply {
             background = null
             setPadding(0, 0, 0, 0)
             hint = HaText.ui("ui.common.search").ifEmpty { "Search" }
             setHintTextColor(theme.color("ha-color-neutral-60"))
             setTextColor(theme.primaryTextColor)
             // `ha-input-search`'s 14 px.
-            textSize = 14f
+            setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14f)
             isSingleLine = true
             // Align the editable value and hint without inserting a bidi mark into the search or IME offsets.
             if (rtlByHand(this)) gravity = Gravity.RIGHT or Gravity.CENTER_VERTICAL
@@ -235,12 +260,13 @@ internal class TargetPickerView(
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
         ensureBrands()
-        requestFocus()
+        // HA focuses the combo box. Back and Escape still pass through dispatchKeyEvent here.
+        search.requestFocus()
     }
 
     private fun ensureBrands() {
         if (brands == null && rows.any { it is TargetPickerItems.Row.Item && it.brandDomain != null }) {
-            brands = TargetPickerBrands(ctx) { adapter.notifyDataSetChanged() }.also { it.start() }
+            brands = HaBrandPictures(ctx) { adapter.notifyDataSetChanged() }.also { it.start() }
         }
     }
 
@@ -327,6 +353,9 @@ internal class TargetPickerView(
     }
 
     companion object {
+        /** Stands for the search in Home Assistant's sentence, to find where it goes. */
+        private const val TERM = "\uE000"
+
         /**
          * Where `wa-popover` puts the picker for an anchor from [top] to [bottom] in a window [h] tall (`placement`
          * bottom-start, `flip`, `auto-size="vertical"` with [pad], 16 px): its body is as tall as its cap (`max-height:
@@ -410,6 +439,37 @@ internal class TargetPickerView(
         layoutParams = android.widget.AbsListView.LayoutParams(MATCH_PARENT, WRAP_CONTENT)
     }
 
+    /** `_renderRow` of nothing to pick: a row like the others that takes no tap, with "No target found for" and the search in bold (`_noTargetFoundLabel`). */
+    private fun nothingView(term: String): View = MirrorLinearLayout(ctx.context).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        setPaddingRelative(ctx.px(16f), ctx.px(12f), ctx.px(16f), ctx.px(12f))
+        minimumHeight = ctx.px(48f)
+        layoutParams = android.widget.AbsListView.LayoutParams(MATCH_PARENT, WRAP_CONTENT)
+        val icon = MdiIconView(ctx.context).apply { setIcon(if (term.isEmpty()) "mdi:minus-box-outline" else "mdi:magnify", theme.secondaryTextColor) }
+        // In a box of its own, as [itemView]'s.
+        addView(FrameLayout(ctx.context).apply { addView(icon, LayoutParams(ctx.px(24f), ctx.px(24f), Gravity.CENTER)) },
+            LinearLayout.LayoutParams(ctx.px(24f), ctx.px(24f)).apply { marginEnd = ctx.px(16f) })
+        val words = if (term.isEmpty()) HaText.ui("ui.components.target-picker.no_targets") else notFound(term)
+        contentDescription = words.toString()
+        addView(recorderText(ctx, 14f, theme.primaryTextColor).apply {
+            text = words
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            lineBox(ctx, this, 14f, 1.6f)
+        }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+    }
+
+    private fun notFound(term: String): CharSequence {
+        val words = HaText.ui("ui.components.target-picker.no_target_found", "term" to TERM)
+        val at = words.indexOf(TERM)
+        if (at < 0) return words
+        val quoted = "\u2018$term\u2019"
+        return android.text.SpannableString(words.replaceRange(at, at + TERM.length, quoted)).apply {
+            setSpan(dev.glassworks.engine.vitro.cards.MdTypefaceSpan(dev.glassworks.engine.vitro.ui.VitroFonts.typeface(ctx.context, 700, 14f)), at, at + quoted.length, 0)
+        }
+    }
+
     /**
      * `ha-combo-box-item` as `_renderRow` draws a target: 12 px over and under, 16 px sides, 16 px between its icon
      * (an entity's state icon, colored by state; an area's or floor's; a label's), its name over its context, and its
@@ -442,19 +502,18 @@ internal class TargetPickerView(
             }, LinearLayout.LayoutParams(size, size).apply { marginEnd = ctx.px(16f) })
         }
         val texts = LinearLayout(ctx.context).apply { orientation = LinearLayout.VERTICAL }
+        val primaryH = 14f * 1.6f * ctx.dp * theme.fontScale
         texts.addView(recorderText(ctx, 14f, theme.primaryTextColor).apply {
             text = r.primary
             maxLines = 1
-            lineBox(ctx, this, 14f, 1.6f)
+            lineBox(ctx, this, 14f, 1.6f, gecko = true)
         })
         r.secondary?.takeIf { it.isNotEmpty() }?.let { s ->
             texts.addView(recorderText(ctx, 12f, theme.secondaryTextColor).apply {
                 text = s
                 maxLines = 1
-                lineBox(ctx, this, 12f, 1.6f)
-                // Snap the two lines together. Rounding both separately adds a pixel on hdpi.
-                val scale = 1.6f * ctx.dp * theme.fontScale
-                height = ((14f + 12f) * scale).roundToInt() - (14f * scale).roundToInt()
+                // Stack from primary's exact bottom (22.4 px at 1x, 33.6 at 1.5x) so both baseline and combined height match GeckoView (#4908).
+                lineBox(ctx, this, 12f, 1.6f, gecko = true, origin = primaryH - primaryH.roundToInt())
             })
         }
         row.addView(texts, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))

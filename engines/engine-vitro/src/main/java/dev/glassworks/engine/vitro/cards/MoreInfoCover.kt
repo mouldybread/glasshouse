@@ -23,6 +23,7 @@ import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.LinearLayout
 import android.widget.TextView
+import dev.glassworks.engine.vitro.MoreInfoKind
 import dev.glassworks.engine.vitro.data.EntityState
 import dev.glassworks.engine.vitro.data.HaFormat
 import dev.glassworks.engine.vitro.data.HaLocale
@@ -40,6 +41,9 @@ import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.min
 import dev.glassworks.engine.vitro.ui.guardedRunnable
+import dev.glassworks.engine.vitro.ui.displayHeightDp
+import dev.glassworks.engine.vitro.ui.displayHeightPx
+import dev.glassworks.engine.vitro.ui.displayWidthDp
 
 /**
  * A cover's More Info: HA 2026.12's dialog ([MoreInfoCoverView]) on that release and later, in HA's `.content`, and
@@ -60,10 +64,10 @@ internal object MoreInfoCoverPresenter : MoreInfoPresenter {
             host.pad(MoreInfoPadding.CONTROL)
             return MoreInfoSheet.Presenters.COVER.mount(host, entityId, initial)
         }
-        val view = MoreInfoCoverView(ctx, entityId) { host.inFrontend(entityId, "info", "a cover's favorite positions (edit mode)") }
+        val view = MoreInfoCoverView(ctx, entityId, wide = !host.bottomSheet) { host.inFrontend(entityId, MoreInfoKind.EDIT_POSITIONS.key, EDITS_FAVORITES) }
         MoreInfoFlex.mount(host, view)
         host.onResize { view.resize(host.contentWidthPx, host.controlHeightPx) }
-        return MoreInfoBinding(view::update)
+        return LateStateBinding(view::update)
     }
 }
 
@@ -73,17 +77,17 @@ internal object MoreInfoCoverPresenter : MoreInfoPresenter {
  * position/tilt toggle for a cover that has both, `ha-more-info-cover-buttons` (Open, Stop and Close as the cover
  * supports them) and, for an entity with a registry entry that can be set to a value, its favorite positions.
  *
- * Editing the favorites (HA's edit mode: a hold for an admin, or the dialog's menu) is HA's own: a hold opens HA's
- * dialog, where the same hold starts it. Before HA 2026.12 the sheet draws the older cover dialog ([redesigned]).
+ * An administrator edits favorites in HA's own dialog. Before HA 2026.12 the sheet draws the older cover dialog ([redesigned]).
  */
 internal class MoreInfoCoverView(
     private val ctx: VitroCardContext,
     private val entityId: String,
+    wide: Boolean,
     /** Opens HA's own dialog for this entity (its favorites' edit mode). */
     private val openInFrontend: () -> Unit = {},
 ) : LinearLayout(ctx.context) {
     private val header = MoreInfoStateHeader(ctx)
-    private val control = CoverControlView(ctx)
+    private val control = CoverControlView(ctx, wide)
     private val modes = CoverModeGroup(ctx)
     private val mainControl = LinearLayout(ctx.context).apply {
         orientation = VERTICAL
@@ -150,7 +154,6 @@ internal class MoreInfoCoverView(
         closeButton.setOnGuardedClick { send(CoverCommand(mode ?: CoverMode.POSITION, "close")) }
         favorites.onApply = { v -> send(CoverCommand(mode ?: CoverMode.POSITION, "set", v)) }
         favorites.onHold = {
-            // Editing the favorites is HA's: an admin's hold opens HA's dialog, where it's a hold away.
             if (ctx.haUser().optBoolean("is_admin", false)) openInFrontend() else null
         }
 
@@ -165,9 +168,9 @@ internal class MoreInfoCoverView(
 
     /** The content's width: the sheet's less its 24 px sides. */
     private fun maxWidth(): Int {
-        val cfg = ctx.context.resources.configuration
-        val window = ctx.px(cfg.screenWidthDp.toFloat())
-        val wide = cfg.screenWidthDp > 870 && cfg.screenHeightDp > 500
+        val screen = ctx.context.resources
+        val window = ctx.px(screen.displayWidthDp.toFloat())
+        val wide = screen.displayWidthDp > 870 && screen.displayHeightDp > 500
         val sheet = if (wide) min(ctx.px(580f), (window * 0.95f).toInt()) else window
         return (sheet - ctx.px(48f)).coerceAtLeast(0)
     }
@@ -181,7 +184,7 @@ internal class MoreInfoCoverView(
 
     /** `.control`'s `width: clamp(200px, 45vh, 300px)`, at most the content's width. */
     private fun controlSizePx(): Int {
-        val vh = ctx.context.resources.displayMetrics.heightPixels / ctx.dp
+        val vh = ctx.context.resources.displayHeightPx / ctx.dp
         val css = (vh * 0.45f).coerceIn(200f, 300f)
         return min(ctx.px(css), maxWidth())
     }
@@ -200,8 +203,8 @@ internal class MoreInfoCoverView(
         command.value?.let { data.put(if (command.mode == CoverMode.TILT) "tilt_position" else "position", jsNumber(it)) }
         val sequence = ++commandSequence
         ctx.callServiceThen("cover", CoverLogic.service(command), data, null) { ok ->
-            // A newer command can arrive before the failure or while it waits on the main thread.
-            if (!ok) ctx.main.post { if (sequence == commandSequence) requests.clear() }
+            // A newer command can arrive before the failure.
+            if (!ok && sequence == commandSequence) requests.clear()
         }
         requests.commandSent(command, s)
     }
@@ -314,7 +317,7 @@ internal class MoreInfoCoverView(
             if (tilt) "mdi:arrow-top-right" else CoverLogic.openIcon(s),
             HaText.ui("ui.dialogs.more_info_control.cover.open"),
             HaText.ui(if (tilt) "ui.card.cover.open_tilt_cover" else "ui.card.cover.open_cover"),
-            if (tilt) CoverLogic.canOpenTilt(s) else CoverLogic.canOpen(s),
+            if (tilt) CoverLogic.canOpenTilt(s) else CoverLogic.canOpen(s, HaRelease.has(HaChange.COVER_OPEN_NO_STOP, ctx.haConfig())),
         )
         stopButton.bind(
             "mdi:stop",
@@ -387,7 +390,7 @@ internal class MoreInfoCoverView(
  */
 private const val COVER_OVERFLOW = 8.0
 
-internal class CoverControlView(private val ctx: VitroCardContext) : View(ctx.context) {
+internal class CoverControlView(private val ctx: VitroCardContext, wide: Boolean) : View(ctx.context) {
     var onCommand: ((CoverCommand) -> Unit)? = null
     var onDragChanged: ((CoverDrag?) -> Unit)? = null
 
@@ -411,7 +414,7 @@ internal class CoverControlView(private val ctx: VitroCardContext) : View(ctx.co
     private var lastFrameMs = 0L
     private var hintStartMs = SystemClock.uptimeMillis()
 
-    private val palette = CoverPalette(ctx.theme.dark, frameColor())
+    private val palette = CoverPalette(ctx.theme.dark, frameColor(wide))
     private val ring = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         color = ctx.theme.primaryColor
@@ -435,6 +438,7 @@ internal class CoverControlView(private val ctx: VitroCardContext) : View(ctx.co
     init {
         // The drop shadows are blurred masks, which only a software canvas draws.
         setLayerType(LAYER_TYPE_SOFTWARE, null)
+        SliderAccess.lockSheet(this)
     }
 
     /**
@@ -454,9 +458,9 @@ internal class CoverControlView(private val ctx: VitroCardContext) : View(ctx.co
     internal val drawingSize: Int get() = width - 2 * inset
 
     /** `--cover-drawing-frame`: the disabled color mixed 20 % into the dialog's surface. */
-    private fun frameColor(): Int {
+    private fun frameColor(wide: Boolean): Int {
         val a = disabledColor(ctx)
-        val b = dialogSurface(ctx.theme)
+        val b = dialogSurface(ctx.theme, wide)
         fun mix(sa: Int, sb: Int) = Math.round(sa * 0.2f + sb * 0.8f)
         return Color.argb(mix(Color.alpha(a), Color.alpha(b)), mix(Color.red(a), Color.red(b)), mix(Color.green(a), Color.green(b)), mix(Color.blue(a), Color.blue(b)))
     }
@@ -1029,9 +1033,11 @@ internal class CoverFavoritesView(private val ctx: VitroCardContext) : ViewGroup
             val v = values[i]
             val pill = getChildAt(i) as TextView
             val on = current != null && current == v
-            (pill.background as GradientDrawable).setColor(CardSurface.withAlpha(if (on) active else disabledColor(ctx), 0.2f))
+            // Its fill, a positioned `::before`, paints over the bare text too (#4466).
+            val tint = if (on && !disabled) active else disabledColor(ctx)
+            (pill.background as GradientDrawable).setColor(CardSurface.withAlpha(tint, 0.2f))
             pill.isEnabled = !disabled
-            pill.setTextColor(if (disabled) ctx.theme.disabledTextColor else ctx.theme.primaryTextColor)
+            pill.setTextColor(ButtonCardColors.mixColors(if (disabled) ctx.theme.disabledTextColor else ctx.theme.primaryTextColor, tint, 20f))
             pill.contentDescription = HaText.ui(
                 if (mode == CoverMode.TILT) "ui.dialogs.more_info_control.cover.favorite_tilt_position.set"
                 else "ui.dialogs.more_info_control.cover.favorite_position.set",

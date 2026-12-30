@@ -24,6 +24,8 @@ import dev.glassworks.engine.vitro.ui.CardSurface
 import dev.glassworks.engine.vitro.ui.VitroCardContext
 import dev.glassworks.engine.vitro.ui.LayerPool
 import dev.glassworks.engine.vitro.ui.VitroView
+import dev.glassworks.engine.vitro.ui.pinnedLayoutParams
+import dev.glassworks.engine.vitro.ui.orientationFor
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
@@ -381,12 +383,12 @@ class CardModAndOverlayTest {
         val vv = VitroView(activity, EntityStore(), 0xFF000000.toInt())
         vv.useTestSession(accessToken = { FakeHaServer.TOKEN })
         val css = ":host(.hero) ha-card { position: fixed; top: 0; left: 0; width: 132px }"
-        vv.setThemes(ThemeCatalog(themes = mapOf("pinned" to ThemeCatalog.ThemeDefinition(mapOf("card-mod-card" to css)))))
+        vv.setThemes(ThemeCatalog(themes = mapOf("pinned" to ThemeCatalog.ThemeDefinition(mapOf("card-mod-theme" to "pinned", "card-mod-card" to css)))))
         val dashboard = """{"views":[{"type":"sections","sections":[{"type":"grid","cards":[
-            {"type":"tile","theme":"pinned","entity":"light.room","card_mod":{"class":"hero"}}
+            {"type":"button","theme":"pinned","entity":"light.room","card_mod":{"class":"hero"}}
         ]}]}]}"""
         vv.setDashboard(LovelaceParser.parseDashboard(JSONObject(dashboard)), null)
-        assertEquals(1, vv.overlayLayer.all().filterIsInstance<TileCardView>().size)
+        assertEquals(1, vv.overlayLayer.all().filterIsInstance<dev.glassworks.engine.vitro.cards.ButtonCardView>().size)
     }
 
     @Test
@@ -450,7 +452,7 @@ class CardModAndOverlayTest {
     fun cardModClassThemeAppliesWhileTheTemplateIsPendingAndAfterEachUpdate() {
         val sheet = ":host(.hero) ha-card { opacity: 0.4 }"
         val catalog = ThemeCatalog(defaultTheme = "test", themes = mapOf(
-            "test" to ThemeCatalog.ThemeDefinition(base = mapOf("card-mod-card" to sheet)),
+            "test" to ThemeCatalog.ThemeDefinition(base = mapOf("card-mod-theme" to "test", "card-mod-card" to sheet)),
         ))
         val templates = Templates()
         val ctx = context(EntityStore(), templates, catalog)
@@ -605,29 +607,29 @@ class CardModAndOverlayTest {
         val templates = Templates()
         val config = card(
             """{"type": "tile", "entity": "light.lounge", "card_mod": {"style":
-               "ha-card { background: {{ '#ffb300' if is_state(entity, 'on') else '#202020' }}; }"}}""",
+               "ha-card { background: {{ '#ffb300' if is_state('light.lounge', 'on') else '#202020' }}; }"}}""",
         )
         val tile = TileCardView(context(store, templates), config)
         tile.applyCardMod(config)
 
-        val tpl = templates.live.keys.single { "is_state(entity" in it }
-        assertTrue("entity is set Mushroom-style", tpl.startsWith("{% set entity = 'light.lounge' %}"))
+        // Sent as it is: card-mod has no `entity` variable, only the card's `config`.
+        assertTrue(templates.live.keys.single { "is_state(" in it }.startsWith("ha-card {"))
 
-        templates.push("is_state(entity", "ha-card { background: #202020; }")
+        templates.push("is_state(", "ha-card { background: #202020; }")
         assertEquals(0xFF202020.toInt(), (tile.background as GradientDrawable).color?.defaultColor)
 
         // The room lights up: HA re-renders and the tile turns amber.
-        templates.push("is_state(entity", "ha-card { background: #ffb300; }")
+        templates.push("is_state(", "ha-card { background: #ffb300; }")
         assertEquals(0xFFFFB300.toInt(), (tile.background as GradientDrawable).color?.defaultColor)
         assertEquals(0xFFFFB300.toInt(), tile.activeCardMod.backgroundColor)
     }
 
     @Test
     fun orientationSnapsToNearestEighth() {
-        assertEquals(GradientDrawable.Orientation.BOTTOM_TOP, CardSurface.orientationFor(0f))
-        assertEquals(GradientDrawable.Orientation.TL_BR, CardSurface.orientationFor(140f))
-        assertEquals(GradientDrawable.Orientation.TOP_BOTTOM, CardSurface.orientationFor(180f))
-        assertEquals(GradientDrawable.Orientation.BR_TL, CardSurface.orientationFor(-45f))
+        assertEquals(GradientDrawable.Orientation.BOTTOM_TOP, orientationFor(0f))
+        assertEquals(GradientDrawable.Orientation.TL_BR, orientationFor(140f))
+        assertEquals(GradientDrawable.Orientation.TOP_BOTTOM, orientationFor(180f))
+        assertEquals(GradientDrawable.Orientation.BR_TL, orientationFor(-45f))
     }
 
     // ---- VitroView: pinned overlay and visibility ----
@@ -757,8 +759,8 @@ class CardModAndOverlayTest {
     }
 
     @Test
-    fun aConditionalAroundAnIslandKeepsItsOwnCardMod() {
-        // The island receives only the child's config, so the conditional's own opacity is drawn natively.
+    fun aConditionalsOwnCardModDoesNothingToItsCard() {
+        // card-mod leaves a conditional alone (EXCLUDED_CARDS), also where Vitro draws its card in its place.
         val vv = vitroView(
             EntityStore(),
             """{"views": [{"cards": [{"type": "conditional", "conditions": [], "card_mod": {"style": "ha-card { opacity: 0.5 }"},
@@ -772,7 +774,13 @@ class CardModAndOverlayTest {
         }
         val island = find(vv)
         assertNotNull(island)
-        assertEquals(0.5f, island!!.alpha, 0.001f)
+        assertEquals(1f, island!!.alpha, 0.001f)
+        fun tile(own: String) = vitroView(EntityStore(), """{"views": [{"cards": [{"type": "conditional", "conditions": [], "card_mod": {"style": "ha-card { opacity: 0.5 }"},
+            "card": {"type": "tile", "entity": "light.a"$own}}]}]}""", emptyList())
+        fun card(v: View): dev.glassworks.engine.vitro.cards.TileCardView? = v as? dev.glassworks.engine.vitro.cards.TileCardView
+            ?: (v as? ViewGroup)?.let { g -> (0 until g.childCount).firstNotNullOfOrNull { card(g.getChildAt(it)) } }
+        assertEquals(1f, card(tile(""))!!.alpha, 0.001f)
+        assertEquals("its card's own", 0.25f, card(tile(""", "card_mod": {"style": "ha-card { opacity: 0.25 }"}"""))!!.alpha, 0.001f)
     }
 
     @Test
@@ -805,7 +813,7 @@ class CardModAndOverlayTest {
         // is rebuilt and the card goes to its island.
         val vv = vitroView(
             EntityStore(),
-            """{"views": [{"cards": [{"type": "custom:mushroom-template-card", "card_mod": {"style": {"mushroom-shape-icon$": ".shape { color: red }"}}}]}]}""",
+            """{"views": [{"cards": [{"type": "custom:mushroom-template-card", "card_mod": {"style": {"ha-tile-icon$": ".shape { color: red }"}}}]}]}""",
         )
         assertEquals(0, vv.lastMetrics.webIslandCards)
         val cardMod = listOf(
@@ -929,15 +937,24 @@ class CardModAndOverlayTest {
 
     @Test
     fun pictureBackdropIsItsOwnCachedLayer() {
-        // A gradient backdrop is drawn by its own view on a hardware layer (rasterized once, composited per frame),
-        // in place of the root's color; a solid one stays the root's color.
-        val gradient = vitroView(EntityStore(), """{"views": [{"title": "Home", "type": "sections",
-            "background": "radial-gradient(circle at 20% 10%, #123456, transparent 40%), #000000",
+        // A fixed gradient backdrop is drawn by its own view on a hardware layer (rasterized once, composited per
+        // frame) in place of the root's color; a scrolling gradient paints on the view's scroll content (#4423), and
+        // a solid one stays the root's color.
+        val fixed = vitroView(EntityStore(), """{"views": [{"title": "Home", "type": "sections",
+            "background": "radial-gradient(circle at 20% 10%, #123456, transparent 40%), #000000 fixed",
             "sections": [{"type": "grid", "cards": []}]}]}""")
-        val backdrop = gradient.getChildAt(0)
+        val backdrop = fixed.getChildAt(0)
         assertTrue(backdrop.background is dev.glassworks.engine.vitro.ui.CssBackgroundDrawable)
         assertEquals(View.LAYER_TYPE_HARDWARE, backdrop.layerType)
-        assertEquals(null, gradient.background)
+        assertEquals(null, fixed.background)
+
+        val scrolling = vitroView(EntityStore(), """{"views": [{"title": "Home", "type": "sections",
+            "background": "radial-gradient(circle at 20% 10%, #123456, transparent 40%), #000000",
+            "sections": [{"type": "grid", "cards": []}]}]}""")
+        assertEquals(null, scrolling.getChildAt(0).background)
+        val scroll = (scrolling.viewCache[0] as android.widget.ScrollView).getChildAt(0)
+        assertTrue(scroll.background is dev.glassworks.engine.vitro.ui.CssBackgroundDrawable)
+
         val solid = vitroView(EntityStore(), """{"views": [{"title": "Home", "type": "sections",
             "background": "#102030", "sections": [{"type": "grid", "cards": []}]}]}""")
         assertEquals(null, solid.getChildAt(0).background)
@@ -1307,5 +1324,18 @@ class CardModAndOverlayTest {
                 {"type": "custom:mushroom-light-card", "entity": "light.dimmer", "show_brightness_control": true}]}]},
             {"title": "Other", "path": "other", "type": "sections", "sections": [{"type": "grid", "cards": [
                 {"type": "custom:mushroom-light-card", "entity": "light.other", "show_brightness_control": true}]}]}]}"""
+    }
+
+    /** `EXCLUDED_CARDS` (card-mod 4.2.1, patch/hui-card.ts). */
+    @Test
+    fun aConditionalOrEntityFilterCardsOwnCardModDoesNothing() {
+        val mod = """"card_mod": {"style": "ha-card { margin: 20px; --primary-text-color: red; }"}"""
+        fun style(json: String) = dev.glassworks.engine.vitro.ui.cardModAround(card(json), testTheme(), emptyMap(), inModCard = false)
+        for (type in listOf("conditional", "entity-filter")) {
+            val s = style("""{"type": "$type", "conditions": [], "entities": [], "card": {"type": "tile", "entity": "light.a"}, $mod}""")
+            assertNull(type, s.marginInsets)
+            assertTrue(type, s.customProperties.isEmpty())
+        }
+        assertEquals(20f, style("""{"type": "tile", "entity": "light.a", $mod}""").marginInsets!!.left)
     }
 }

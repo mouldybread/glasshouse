@@ -29,10 +29,9 @@ import dev.glassworks.engine.vitro.camera.PlannedStream
 import dev.glassworks.engine.vitro.data.HaChange
 import dev.glassworks.engine.vitro.data.HaRelease
 import dev.glassworks.engine.vitro.data.HaText
+import dev.glassworks.engine.vitro.ui.OpenWindows
 import dev.glassworks.engine.vitro.ui.VitroAccess
 import dev.glassworks.engine.vitro.ui.VitroCardContext
-import dev.glassworks.engine.vitro.ui.VitroFonts
-import dev.glassworks.engine.vitro.ui.cssTypeface
 import dev.glassworks.platform.Platform
 import dev.glassworks.ui.Inter
 
@@ -170,8 +169,10 @@ internal class CameraStreamBadge(
         addView(label, spaced())
         isFocusable = true
         setOnGuardedClick {
-            if (dialog?.isShowing != true) {
-                dialog = CameraStreamInfo(ctx, status, supported()).show()
+            if (dialog?.isShowing != true && OpenWindows.canOpen(ctx.context, this)) {
+                dialog = CameraStreamInfo(ctx, status, supported()).show().also { d ->
+                    OpenWindows.add(OpenWindows.Window(ctx.context, this, dialog = d, close = {}))
+                }
                 reveal()
             }
         }
@@ -197,11 +198,19 @@ internal class CameraStreamBadge(
         if (changed) updateOutline()
     }
 
+    /** Moves it down by [px], whole ones, and its outline with it. */
+    fun moveDown(px: Int) {
+        if (translationY == px.toFloat()) return
+        translationY = px.toFloat()
+        updateOutline()
+    }
+
     private fun updateOutline() {
         val layer = (parent as? ViewGroup)?.overlay ?: return
         if (!isFocused) return layer.remove(outline)
         val outside = ctx.px(2f) * 2 // 2px gap and 2px white outline, outside the button's clip.
-        outline.setBounds(left - outside, top - outside, right + outside, bottom + outside)
+        val down = translationY.toInt()
+        outline.setBounds(left - outside, top + down - outside, right + outside, bottom + down + outside)
         // setBounds invalidates the old area. The overlay ignores add() for a ring it already holds.
         outline.invalidateSelf()
         layer.add(outline)
@@ -243,7 +252,7 @@ internal class CameraStreamBadge(
         includeFontPadding = false
         setSingleLine()
         setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12f * ctx.theme.fontScale)
-        cssTypeface = VitroFonts.typeface(context, Inter.MEDIUM, 12f)
+        pageFont(ctx, Inter.MEDIUM)
     }
 
     fun update(value: CameraStatus) {
@@ -329,6 +338,9 @@ internal class CameraStreamBadge(
         updateVisibility()
     }
 
+    /** A case that compares the controls themselves has them held up, not hidden (#2424). Set before [captureHold]. */
+    internal var captureShows = false
+
     /**
      * A device parity capture's hold (#2930, DeviceParityRun via CameraControlsHold): the controls hidden, as the
      * capture hides HA's (`_hideControls`) and holds its `_showControls` aside until it's over (#2940), so both sides
@@ -342,7 +354,7 @@ internal class CameraStreamBadge(
             field = value
             if (!value) return
             removeCallbacks(hide)
-            controls = false
+            controls = captureShows
             updateVisibility()
         }
 
@@ -359,7 +371,7 @@ internal class CameraStreamBadge(
         onControls(controls)
         // Before 2026.12 an upgrade loading behind the stream also keeps it.
         val kept = if (streamState) status.pinned else status.connecting || status.upgrading != null
-        alpha = if (controls || kept) 1f else 0f
+        fadeControl(this, controls || kept, now = captureHold)
     }
 
     private fun updatePulse() {

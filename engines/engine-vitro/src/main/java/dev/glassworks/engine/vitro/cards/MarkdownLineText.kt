@@ -17,6 +17,7 @@ import android.widget.FrameLayout
 import android.widget.TextView
 import dev.glassworks.engine.vitro.ui.GeckoUnderlineText
 import dev.glassworks.engine.vitro.ui.directionMark
+import dev.glassworks.engine.vitro.ui.hebrewLine
 import dev.glassworks.engine.vitro.ui.pageRtl
 import kotlin.math.ceil
 
@@ -25,8 +26,7 @@ import kotlin.math.ceil
  * Android picks a fresh direction after each hard break. Set it before wrapping or cutting,
  * so an Arabic name on an English dashboard still has its °C on the right (#3188).
  */
-internal fun TextView.markdownParagraphs(text: SpannableStringBuilder, runs: List<CssLineBoxSpan.Run>, align: String) {
-    val rtl = pageRtl(this)
+internal fun TextView.markdownParagraphs(text: SpannableStringBuilder, runs: List<CssLineBoxSpan.Run>, align: String, rtl: Boolean = pageRtl(this)) {
     val endAligned = align == "end" || align == (if (rtl) "left" else "right")
     gravity = when {
         align == "center" -> Gravity.CENTER_HORIZONTAL
@@ -57,12 +57,30 @@ internal fun TextView.markdownParagraphs(text: SpannableStringBuilder, runs: Lis
     }
 }
 
+/**
+ * On normal lines, including an alert's title and body, GeckoView counts Noto Sans Hebrew's taller box.
+ * Give just those characters their box so a Latin line in the same paragraph keeps its own height.
+ */
+internal fun MutableList<CssLineBoxSpan.Run>.addHebrewBoxes(source: String, text: CharSequence, start: Int, sizePx: Float) {
+    val (above, below) = hebrewLine(source, sizePx) ?: return
+    // Whitespace has collapsed and case conversion may have changed offsets. Use the rendered range.
+    var at = start
+    while (at < text.length) {
+        if (text[at] !in '\u0590'..'\u05FF') {
+            at++
+            continue
+        }
+        val from = at
+        while (at < text.length && text[at] in '\u0590'..'\u05FF') at++
+        add(CssLineBoxSpan.Run(from, at, above.toFloat(), below.toFloat()))
+    }
+}
+
 /** Hang the outside marker in the list's inline-start padding, beyond its item's text box. */
-internal fun FrameLayout.addMarkdownMarker(marker: View, width: Int, height: Int, gap: Int = 0) {
-    val rtl = pageRtl(this)
+internal fun FrameLayout.addMarkdownMarker(marker: View, width: Int, height: Int, rtl: Boolean = pageRtl(this)) {
     val side = if (rtl) Gravity.RIGHT else Gravity.LEFT
     addView(marker, FrameLayout.LayoutParams(width, height, side).apply {
-        if (rtl) rightMargin = -width - gap else leftMargin = -width - gap
+        if (rtl) rightMargin = -width else leftMargin = -width
     })
 }
 

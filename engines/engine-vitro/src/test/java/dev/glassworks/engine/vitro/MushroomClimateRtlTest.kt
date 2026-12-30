@@ -6,6 +6,8 @@ package dev.glassworks.engine.vitro
 
 import android.app.Activity
 import android.app.Application
+import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
@@ -166,6 +168,27 @@ class MushroomClimateRtlTest {
         assertTrue("cool sits left of off in English (${x(enCool)} vs ${x(enOff)})", x(enCool) < x(enOff))
     }
 
+    /**
+     * shared/button-group.ts: in a narrow card the modes shrink beside the button that switches controls, and the last one's
+     * icon still shows whole, over the gap before that button.
+     */
+    @Test
+    fun aSqueezedModesIconReachesOverTheGapBesideIt() {
+        val card = climateCard()
+        show(card, 200)
+        all(card).first { it.contentDescription == "HVAC modes" }.performClick()
+        ShadowLooper.idleMainLooper()
+        val off = all(card).first { it.contentDescription == "off" }
+        val next = all(card).first { it.contentDescription == "Temperature" }
+        assertTrue("squeezed: ${off.width} px", off.width in 1..20)
+        val picture = Bitmap.createBitmap(card.width, card.height, Bitmap.Config.ARGB_8888).also { card.draw(Canvas(it)) }
+        val end = x(off) - x(card) + off.width
+        assertTrue("a gap before the next button", x(next) - x(card) >= end + 4)
+        val top = IntArray(2).also(off::getLocationInWindow)[1] - IntArray(2).also(card::getLocationInWindow)[1]
+        val gap = (top until top + off.height).flatMap { y -> (end until end + 4).map { picture.getPixel(it, y) } }
+        assertTrue("the icon goes on past its button", gap.toSet().size > 1)
+    }
+
     @Test
     fun nativeRtlMirrorsInputNumberOnce() {
         activity.applicationInfo.flags = activity.applicationInfo.flags or android.content.pm.ApplicationInfo.FLAG_SUPPORTS_RTL
@@ -268,5 +291,48 @@ class MushroomClimateRtlTest {
         val rtlOff = rtlViews.first { it.contentDescription == "off" }
         assertTrue("native RTL order off < cool < heat", x(rtlOff) < x(rtlCool) && x(rtlCool) < x(rtlHeat))
         assertEquals("native RTL horizontal modeRow packs flush left", 0, rtlOff.left)
+    }
+
+    /** A card with a target, or a [range], and [options] of its own. */
+    private fun controlsCard(options: String, range: Boolean = false): MushroomClimateCardView {
+        val target = if (range) mapOf("target_temp_low" to 18.0, "target_temp_high" to 24.0) else mapOf("temperature" to 22.0)
+        val store = EntityStore().apply {
+            putLocal(EntityState("climate.heat_pump", "heat_cool", mapOf<String, Any?>(
+                "hvac_modes" to listOf("off", "heat_cool"), "min_temp" to 4.5, "max_temp" to 28.0, "target_temp_step" to 0.5,
+                "current_temperature" to 19.5, "friendly_name" to "Heat Pump", "supported_features" to 395,
+            ) + target))
+        }
+        val raw = JSONObject("""{"type":"custom:mushroom-climate-card","entity":"climate.heat_pump","show_temperature_control":true$options}""")
+        return MushroomClimateCardView(ctx(store), CardConfig("custom:mushroom-climate-card", raw))
+    }
+
+    /** Mushroom's `--control-height` and `--control-spacing` beside the info: 36 and 10 px, not 42 and 12 (#3854). */
+    @Test
+    fun theControlsBesideTheInfoAreAsTallAsItsIcon() {
+        fun named(views: List<View>, name: String) = views.first { it.contentDescription == name }
+        val modes = ""","hvac_modes":["heat_cool","off"]"""
+        val beside = all(show(controlsCard(""","layout":"horizontal"$modes"""), widthPx = 750))
+        val switch = named(beside, "HVAC modes")
+        val input = named(beside, "Decrease").parent as View
+        assertEquals("36 px at 1.5", 54 to 54, switch.width to switch.height)
+        assertEquals("three buttons wide", 162 to 54, input.width to input.height)
+        assertEquals("10 px between them", 15, x(switch) - x(input) - input.width)
+
+        val under = all(show(controlsCard(modes)))
+        val below = named(under, "HVAC modes")
+        val filled = named(under, "Decrease").parent as View
+        assertEquals("42 px under the info", 63 to 63, below.width to below.height)
+        assertEquals(63, filled.height)
+        assertEquals("12 px between them", 18, x(below) - x(filled) - filled.width)
+        assertEquals("the target takes the rest of the row", (below.parent as View).width - 63 - 18, filled.width)
+
+        fun ends(width: Int) = all(show(controlsCard(""","layout":"horizontal"""", range = true), widthPx = width))
+            .let { v -> named(v, "Decrease lower target temperature").parent as View to named(v, "Decrease upper target temperature").parent as View }
+        val (low, high) = ends(1200)
+        assertEquals("a range is two of them, at the row's end", listOf(162, 162, 15), listOf(low.width, high.width, x(high) - x(low) - low.width))
+        assertEquals((high.parent as View).width, high.right)
+        val (narrowLow, narrowHigh) = ends(516)
+        assertTrue("both shrink alike where they don't fit: ${narrowLow.width}", narrowLow.width < 162 && kotlin.math.abs(narrowLow.width - narrowHigh.width) <= 1)
+        assertTrue(narrowLow.left >= 0)
     }
 }

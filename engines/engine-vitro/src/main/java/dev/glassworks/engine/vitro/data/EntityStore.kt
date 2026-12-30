@@ -12,7 +12,14 @@ import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicLong
-import java.util.concurrent.atomic.AtomicReference
+
+private typealias EntityListeners = ConcurrentHashMap<String, CopyOnWriteArrayList<(EntityState?) -> Unit>>
+
+/**
+ * A state as HA's `ValuePart`s give it: [value] (`valueFromParts`: all but the unit), [unit] (`unitFromParts`, null for
+ * none), whether the unit comes before the value (`unitPosition`), and the whole [text].
+ */
+class StateParts(val value: String, val unit: String? = null, val unitFirst: Boolean = false, val text: String = value)
 
 /** Snapshot of one Home Assistant entity. Immutable for lock-free UI reads. */
 data class EntityState(
@@ -83,33 +90,44 @@ data class EntityState(
      * HA's numeric display path (compute_state_display.ts): `isNumericFromAttributes` (a unit or a truthy state class),
      * a number domain, or a sensor of a numeric device class. A number state on it is number-formatted.
      */
-    val numericDisplay: Boolean get() = unit != null || stateClassSet || domain in NUMBER_DOMAINS ||
+    val numericDisplay: Boolean get() = numericFromAttributes || domain in NUMBER_DOMAINS ||
         (domain == "sensor" && deviceClass in SENSOR_NUMERIC_DEVICE_CLASSES)
 
-    /** `Boolean(attributes.state_class)`: an empty one is unset. */
-    private val stateClassSet: Boolean get() = when (val c = attributes["state_class"]) {
+    /** HA's isNumericFromAttributes accepts a unit or a truthy state class. */
+    internal val numericFromAttributes: Boolean get() = unit != null || when (val c = attributes["state_class"]) {
         null, "", false -> false
         is Number -> c.toDouble() != 0.0 && !c.toDouble().isNaN()
         else -> true
     }
 
+    /**
+     * HA's `formatEntityStateToParts`: the state ([plainState]'s words) with its number, its unit and their order apart,
+     * as the cards that draw the unit by itself read it.
+     */
+    fun stateParts(): StateParts = (if (isUnavailable) null else numericParts()) ?: StateParts(plainState())
+
+    /**
+     * `computeStateToParts`' numeric path, null off it ([numericDisplay]): a duration ("2h 30m"), money ("$12.50"), or
+     * the number with the registry's display precision in the user's number format, and its unit after HA's
+     * `blankBeforeUnit`. A state that isn't a number stays as it is, untranslated ("standby"). A blank one is 0, as
+     * `Number("")` is: a sensor with state "" and `display_precision: 1` shows "0.0 W".
+     */
+    private fun numericParts(): StateParts? {
+        if (!numericDisplay) return null
+        val precision = HaDisplay.displayPrecision(entityId)
+        // Before jsNumber: HA's formatDuration reads the state with parseFloat (#1761).
+        if (deviceClass == "duration") unit?.let { u -> HaDuration.format(state, u, precision) }?.let { return StateParts(it) }
+        val options = HaFormat.numberOptions(state, attributes["step"], precision)
+        if (deviceClass == "monetary") HaFormat.moneyParts(state, unit, options)?.let { return it }
+        val n = HaFormat.formatNumber(state, HaLocale.current, options)
+        val u = HaDisplay.translatedUnit(this) ?: unit ?: return StateParts(n)
+        return StateParts(n, u, text = "$n${HaFormat.blankBeforeUnit(u)}$u")
+    }
+
     fun formattedState(): String {
         // HA's computeStateDisplay: "Unavailable" and "Unknown" are the frontend's own words.
         if (isUnavailable) return HaText.ui(if (state == "unknown") "state.default.unknown" else "state.default.unavailable")
-        val u = unit
-        // Numeric states (a unit, a state class, or a number domain) go through formatNumber with the registry's
-        // display precision, in the user's number format; the unit follows with HA's blankBeforeUnit.
-        // A blank state too: `Number("")` is 0, so a sensor with state "" and display_precision: 1 shows "0.0 W".
-        if (numericDisplay) {
-            // A duration in minutes, hours or days as HA's formatDuration writes it ("2h 30m"), as one value, no unit.
-            // Checked before jsNumber: HA's computeStateToParts calls formatDuration (which uses parseFloat) directly (#1761).
-            if (deviceClass == "duration" && u != null) HaDuration.format(state, u, HaDisplay.displayPrecision(entityId))?.let { return it }
-            if (HaFormat.jsNumber(state)?.isNaN() == false) {
-                val n = HaDisplay.formatState(state, HaDisplay.displayPrecision(entityId), (attributes["step"] as? Number)?.toDouble())
-                return if (u == null) n else "$n${HaFormat.blankBeforeUnit(u)}$u"
-            }
-        }
-        if (u != null) return "$state${HaFormat.blankBeforeUnit(u)}$u"
+        numericParts()?.let { return it.text }
         dateTimeState()?.let { return it }
         if (domain != "light" && domain != "cover" && domain != "climate" && domain != "fan") HaDisplay.stateLabel(this)?.let { return it }
         // Options and text are the user's own strings: HA shows them as they are, never capitalized.
@@ -187,8 +205,7 @@ data class EntityState(
     /**
      * The state as `hui-timestamp-display` draws it where HA's cards use one (`state-display`, the sensor row, the
      * glance card), or null when they'd show [formattedState] instead: unavailable, unknown, or not a timestamp.
-     * [format] is the display's: `relative` ("In 3 hours", "5 minutes ago"), `total` (an uptime's "3 days"),
-     * `datetime`, `date` or `time`; null picks HA's default, `total` for an uptime and `relative` otherwise.
+     * [format] is the display's ([HaTimestamp.format]); null picks HA's default, `total` for an uptime and `relative` otherwise.
      * [anyDomain] is `state-display`'s test, which reads the `device_class` of any entity, not only a sensor's.
      */
     fun timestampDisplay(nowMs: Long, format: String? = null, anyDomain: Boolean = false): String? {
@@ -196,16 +213,7 @@ data class EntityState(
         val timestamp = isTimestampState || (anyDomain && deviceClass in TIMESTAMP_CLASSES)
         if (!timestamp) return null
         val ts = jsDateMs(state) ?: return HaText.ui("ui.panel.lovelace.components.timestamp-display.invalid").ifEmpty { "Invalid timestamp" }
-        val text = when (format ?: if (deviceClass == "uptime") "total" else "relative") {
-            "relative" -> HaFormat.relativeTime(ts, nowMs)
-            "total" -> HaFormat.relativeTime(nowMs, ts, includeTense = false)
-            "datetime" -> HaFormat.formatDateTime(ts)
-            "date" -> HaFormat.formatDate(ts)
-            "time" -> HaFormat.formatTime(ts)
-            else -> return HaText.ui("ui.panel.lovelace.components.timestamp-display.invalid_format").ifEmpty { "Invalid display format" }
-        }
-        // `capitalize` applies to the relative and total forms only (the formatters' own text is left alone).
-        return if (format == null || format == "relative" || format == "total") HaFormat.capitalize(text) else text
+        return HaTimestamp.text(ts, format ?: if (deviceClass == "uptime") "total" else "relative", nowMs)
     }
 
     /**
@@ -266,41 +274,6 @@ private val TIMESTAMP_CLASSES = setOf("timestamp", "uptime")
 /** Domains whose state is a local date, time or both (`computeStateDisplay`'s first date branch). */
 private val DATE_DOMAINS = setOf("date", "input_datetime", "time")
 
-private val JS_DATE = Regex("""^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d+))?)?\s*(Z|[+-]\d{2}(?::?\d{2})?)?)?$""")
-
-/**
- * What JavaScript's `new Date(text)` makes of an ISO date, in epoch ms: a date and time with an offset at that
- * instant, one without an offset in the panel's zone, and a date alone at UTC midnight. Null where JavaScript's would
- * be an Invalid Date (HA's formatters then throw and show the text as it is).
- */
-internal fun jsDateMs(text: String): Long? {
-    val m = JS_DATE.matchEntire(text.trim()) ?: return null
-    val g = m.groupValues
-    val year = g[1].toInt(); val month = g[2].toInt(); val day = g[3].toInt()
-    val hasTime = g[4].isNotEmpty()
-    val hour = if (hasTime) g[4].toInt() else 0
-    val minute = if (hasTime) g[5].toInt() else 0
-    val second = g[6].toIntOrNull() ?: 0
-    val millis = g[7].takeIf { it.isNotEmpty() }?.padEnd(3, '0')?.substring(0, 3)?.toInt() ?: 0
-    if (month !in 1..12 || day !in 1..31 || hour > 24 || minute > 59 || second > 59) return null
-    val zone = g[8]
-    val tz = when {
-        !hasTime || zone == "Z" -> java.util.TimeZone.getTimeZone("UTC")
-        zone.isEmpty() -> HaLocale.deviceTimeZone()
-        else -> {
-            val digits = zone.substring(1).replace(":", "")
-            val minutes = digits.substring(0, 2).toInt() * 60 + (if (digits.length >= 4) digits.substring(2, 4).toInt() else 0)
-            java.util.SimpleTimeZone((if (zone[0] == '-') -minutes else minutes) * 60_000, "")
-        }
-    }
-    val cal = java.util.Calendar.getInstance(tz).apply {
-        isLenient = false
-        clear()
-        set(year, month - 1, day, hour, minute, second)
-        set(java.util.Calendar.MILLISECOND, millis)
-    }
-    return runCatching { cal.timeInMillis }.getOrNull()
-}
 private val TILE_EXTRA_DOMAINS = setOf("light", "cover", "fan", "climate")
 private val VERBATIM_DOMAINS = setOf("select", "input_select", "text", "input_text")
 
@@ -314,8 +287,11 @@ class EntityStore {
      */
     private val arrival = HashMap<String, Long>()
     private var arrivals = 0L
+    @Volatile var orderVersion = 0L
+        private set
+    private var cachedOrder: List<String>? = null
     private val orderLock = OrderedLock(OrderedLock.LEAF, "EntityStore.orderLock", leaf = true)
-    private val listeners = ConcurrentHashMap<String, CopyOnWriteArrayList<(EntityState?) -> Unit>>()
+    private val listeners = EntityListeners()
     private val anyListeners = CopyOnWriteArrayList<(Set<String>) -> Unit>()
 
     /**
@@ -325,8 +301,11 @@ class EntityStore {
      * never touches it. References only: no entity is copied.
      */
     private val delivered = ConcurrentHashMap<String, EntityState>()
+    private val deliveredVersions = ConcurrentHashMap<String, Long>()
+    private var deliveredSeq = 0L
+    private val equalSnapshotListeners = EntityListeners()
 
-    /** Told after every [markSnapshot] that lands: HA has answered for more entities ([isAnswered]). */
+    /** Told when a snapshot arrives or fails. Only a successful snapshot can confirm absence. */
     private val snapshotListeners = CopyOnWriteArrayList<() -> Unit>()
 
     /**
@@ -344,25 +323,33 @@ class EntityStore {
     @Volatile var contextTap: ContextTap? = null
 
     val updatesReceived = AtomicLong(0)
+    internal val dispatchesFinished = AtomicLong(0)
     val notificationsDispatched = AtomicLong(0)
 
     operator fun get(entityId: String): EntityState? = states[entityId]
 
     /** The state HA last delivered for [entityId], whatever is shown in front of it ([putLocal]); null if none. */
     internal fun delivered(entityId: String): EntityState? = delivered[entityId]
+    internal fun deliveredVersion(entityId: String): Long = deliveredVersions[entityId] ?: 0L
+    internal fun stateWithVersion(entityId: String): Pair<EntityState?, Long> = orderLock.locked { states[entityId] to (deliveredVersions[entityId] ?: 0L) }
+    /** Notifies [listener] on equal snapshots elided by [subscribe], without redrawing cards. */
+    internal fun subscribeEqualSnapshot(entityId: String, listener: (EntityState?) -> Unit) = equalSnapshotListeners.subscribe(entityId, listener)
+
+    private fun invalidateOrder() { cachedOrder = null; orderVersion++ }
 
     /** Stores HA's [entity] as [id]'s state, shown and delivered (the same reference). Returns the shown one before. */
     private fun putDelivered(id: String, entity: EntityState): EntityState? = orderLock.locked {
         val prev = states.put(id, entity)
-        if (prev == null) arrival[id] = ++arrivals
+        if (prev == null) { arrival[id] = ++arrivals; invalidateOrder() }
         delivered[id] = entity
+        deliveredVersions[id] = ++deliveredSeq
         prev
     }
 
     /** Forgets [id], shown and delivered, as HA removed it. Returns the shown state it had. */
     private fun removeDelivered(id: String): EntityState? = orderLock.locked {
-        delivered.remove(id)
-        states.remove(id)?.also { arrival.remove(id) }
+        delivered.remove(id); deliveredVersions.remove(id)
+        states.remove(id)?.also { arrival.remove(id); invalidateOrder() }
     }
 
     /**
@@ -378,8 +365,7 @@ class EntityStore {
             if (back != null) {
                 states[id] = back
             } else {
-                states.remove(id)
-                arrival.remove(id)
+                states.remove(id); arrival.remove(id); invalidateOrder()
             }
             true
         }
@@ -389,25 +375,26 @@ class EntityStore {
     fun size(): Int = states.size
     fun all(): Map<String, EntityState> = states
 
-    /**
-     * Every entity in the order HA's frontend holds them in `hass.states`: the order they arrived in, renumbered by
-     * each every-entity snapshot ([applyCompressedEvent]). Any thread: each entity's number is copied under
-     * [orderLock] and the copy sorted, so the socket thread writing meanwhile can't change a key under the sort.
-     */
+    /** Entity ids in `hass.states` order, cached until an entity is added, removed, renumbered or cleared. */
+    fun orderedIds(): List<String> = orderLock.locked {
+        cachedOrder ?: arrival.entries.sortedWith(compareBy({ it.value }, { it.key })).map { it.key }.also { cachedOrder = it }
+    }
+
+    /** Every entity in `hass.states` arrival order (renumbered by every-entity snapshots). */
     fun ordered(): List<EntityState> {
-        val keyed = orderLock.locked { states.values.map { it to (arrival[it.entityId] ?: Long.MAX_VALUE) } }
-        return keyed.sortedWith(compareBy({ it.second }, { it.first.entityId })).map { it.first }
+        val ids = orderedIds()
+        return ArrayList<EntityState>(ids.size).apply { for (i in 0 until ids.size) states[ids[i]]?.let(::add) }
     }
 
     /** Stores [entity] as [id]'s state, noting when an entity new to the store arrived ([ordered]). */
     private fun put(id: String, entity: EntityState): EntityState? = orderLock.locked {
         val prev = states.put(id, entity)
-        if (prev == null) arrival[id] = ++arrivals
+        if (prev == null) { arrival[id] = ++arrivals; invalidateOrder() }
         prev
     }
 
     /** Forgets [id]'s state, and when it arrived: back again, it goes last. */
-    private fun remove(id: String): EntityState? = orderLock.locked { states.remove(id)?.also { arrival.remove(id) } }
+    private fun remove(id: String): EntityState? = orderLock.locked { states.remove(id)?.also { arrival.remove(id); invalidateOrder() } }
 
     /**
      * Numbers [ids] afresh, in their order, after every entity numbered before ([ordered]). HA's frontend takes its
@@ -416,6 +403,7 @@ class EntityStore {
      */
     private fun renumber(ids: Iterator<String>) = orderLock.locked {
         for (id in ids) if (states.containsKey(id)) arrival[id] = ++arrivals
+        invalidateOrder()
     }
 
     /** How many listeners follow [entityId] now ([subscribe]). Tests. */
@@ -424,43 +412,54 @@ class EntityStore {
     /** How many store-wide listeners follow every change now ([subscribeAny]). Tests. */
     internal fun anyListenerCount(): Int = anyListeners.size
 
+    internal var onSubscribeForTests: (() -> Unit)? = null
+
     /** Subscribes to changes for one [entityId]. Returns an unsubscribe handle. */
     fun subscribe(entityId: String, listener: (EntityState?) -> Unit): () -> Unit {
-        // getOrPut on a ConcurrentMap is get + putIfAbsent: computeIfAbsent needs API 24, and this module is minSdk 23.
-        val list = listeners.getOrPut(entityId) { CopyOnWriteArrayList() }
-        list += listener
-        return { list -= listener }
+        onSubscribeForTests?.invoke()
+        return listeners.subscribe(entityId, listener)
     }
 
-    /**
-     * The entity ids the current entity subscriptions asked for (empty means every entity), once their first events
-     * have arrived; null before the first. An id it covers that has no state then doesn't exist in HA.
-     */
-    private val snapshot = AtomicReference(Snapshot(null, null))
+    // Adding a listener and retiring the last one's list must exclude each other. Dispatch stays lock-free.
+    private fun EntityListeners.subscribe(id: String, listener: (EntityState?) -> Unit): () -> Unit {
+        val list = synchronized(this) { getOrPut(id) { CopyOnWriteArrayList() }.also { it += listener } }
+        return {
+            synchronized(this) {
+                list -= listener
+                if (list.isEmpty() && this[id] === list) remove(id)
+            }
+        }
+    }
 
-    /** The subscription expected to answer next ([owner], any token) and, once it has, its [filter]. */
-    private class Snapshot(val owner: Any?, val filter: Set<String>?)
+    private val answers = EntityAnswers()
+
+    /** A refusal ends the loading wait but never means "Entity not found". */
+    internal fun isFailed(id: String) = answers.failed(id)
+    internal fun isSettled(id: String) = isAnswered(id) || isFailed(id)
+    internal val settledAll get() = answers.settledAll
+    internal val anySettled get() = answers.anySettled
+    internal fun retry(ids: Set<String>, owner: Any?) = answers.retry(ids, owner)
 
     /** True when HA's answer has covered [entityId]: it has a state, or HA said it has no such entity ([isMissing]). */
     fun isAnswered(entityId: String): Boolean = states[entityId] != null || isMissing(entityId)
 
     /** True once the current subscription's answer has landed, for some entities or every one. */
-    val anyAnswered: Boolean get() = snapshot.get().filter != null
+    val anyAnswered: Boolean get() = answers.anyAnswered
 
     /** True once the current subscription's answer covers every entity (it followed them all, an empty filter). */
-    val answeredAll: Boolean get() = snapshot.get().filter?.isEmpty() == true
+    val answeredAll: Boolean get() = answers.answeredAll
 
-    /** Calls [listener] after each part of HA's answer lands ([markSnapshot]); returns its unsubscribe. */
+    /** Calls [listener] after each part settles, including a refusal. Returns its unsubscribe. */
     fun subscribeSnapshot(listener: () -> Unit): () -> Unit {
         snapshotListeners += listener
         return { snapshotListeners -= listener }
     }
 
+    /** How many listen for Home Assistant's answers ([subscribeSnapshot]; tests). */
+    internal fun snapshotListenerCount(): Int = snapshotListeners.size
+
     /** True when HA has answered for [entityId] and has no such entity: HA's cards show "Entity not found". */
-    fun isMissing(entityId: String): Boolean {
-        val f = snapshot.get().filter ?: return false
-        return (f.isEmpty() || entityId in f) && states[entityId] == null
-    }
+    fun isMissing(entityId: String): Boolean = answers.answered(entityId) && states[entityId] == null
 
     /**
      * A new subscription, [owner], is on its way: nothing counts as missing until its first event. Lock-free, so the
@@ -468,7 +467,7 @@ class EntityStore {
      * lands.
      */
     fun resetSnapshot(owner: Any? = null) {
-        snapshot.set(Snapshot(owner, null))
+        answers.reset(owner)
     }
 
     /**
@@ -479,25 +478,35 @@ class EntityStore {
      * on screen first, the rest after it, and ids a config change adds): what HA has answered for is their union.
      */
     fun markSnapshot(filter: Set<String>, owner: Any? = null): Boolean {
-        var current: Snapshot
-        do {
-            current = snapshot.get()
-            if (current.owner !== owner) return false
-            val known = current.filter
-            val answered = when {
-                known == null -> filter
-                // Empty is every entity: nothing widens it, and it covers any part.
-                known.isEmpty() || filter.isEmpty() -> emptySet()
-                else -> known + filter
-            }
-        } while (!snapshot.compareAndSet(current, Snapshot(owner, answered)))
+        if (!answers.record(filter, owner, failed = false)) return false
+        notifySnapshot(filter)
+        return true
+    }
+
+    /** Record before a retry can start. Tell listeners after leaving the subscription lock or clearing a stale reading. */
+    internal fun recordFailure(filter: Set<String>, owner: Any?): (() -> Unit)? {
+        if (!answers.record(filter, owner, failed = true)) return null
+        return { notifySnapshot(filter) }
+    }
+
+    private fun notifySnapshot(filter: Set<String>) {
         for ((id, list) in listeners) {
             if (states[id] == null && (filter.isEmpty() || id in filter)) list.forEach { notify(it, null) }
         }
         for (fn in snapshotListeners) {
             try { fn() } catch (e: Exception) { /* one listener's throw doesn't stop the others */ }
         }
-        return true
+    }
+
+    /**
+     * Nothing follows [ids] any more: their states go, and whether Home Assistant has them is unknown again. Unlike a
+     * removal, a card that asks for one later waits for it, and never says there's no such entity. Any thread.
+     */
+    fun forget(ids: Set<String>) {
+        if (ids.isEmpty()) return
+        answers.forget(ids)
+        val gone = ids.filterTo(LinkedHashSet()) { removeDelivered(it) != null }
+        if (gone.isNotEmpty()) dispatch(gone)
     }
 
     /**
@@ -547,6 +556,7 @@ class EntityStore {
      */
     fun applyCompressedEvent(ev: JSONObject, snapshotScope: Set<String>? = null): Set<String> {
         val changed = LinkedHashSet<String>()
+        var equal: ArrayList<String>? = null
 
         ev.optJSONObject("a")?.let { added ->
             val keys = added.keys()
@@ -568,6 +578,7 @@ class EntityStore {
                 // Both references, even when it equals what is shown: the fresh one confirms a matching proposal.
                 val prev = putDelivered(id, entity)
                 if (prev != entity) changed += id
+                else if (equalSnapshotListeners[id]?.isNotEmpty() == true) (equal ?: ArrayList<String>().also { equal = it }) += id
             }
             if (snapshotScope != null) {
                 // Copied through toArray: toList() of a one-entry key set throws when that entry goes between its size
@@ -636,6 +647,7 @@ class EntityStore {
         }
 
         if (changed.isNotEmpty()) dispatch(changed)
+        equal?.forEach { id -> val st = states[id]; equalSnapshotListeners[id]?.forEach { notify(it, st) } }
         if (tap != null) tapped?.forEach { (id, ctx) -> tap.delivered(id, ctx) }
         return changed
     }
@@ -657,16 +669,14 @@ class EntityStore {
     fun clear() {
         // The old server's snapshot says nothing about which entities the next one lacks (the subscription on its
         // way, if any, still marks its own).
-        while (true) {
-            val current = snapshot.get()
-            if (snapshot.compareAndSet(current, Snapshot(current.owner, null))) break
-        }
+        answers.clear()
         // Delivered first: a revertLocal in between finds nothing to go back to, so nothing comes back.
-        orderLock.locked { delivered.clear() }
+        orderLock.locked { delivered.clear(); deliveredVersions.clear() }
         val gone = LinkedHashSet(states.keys)
         orderLock.locked {
             states.clear()
             arrival.clear()
+            invalidateOrder()
         }
         if (gone.isNotEmpty()) dispatch(gone)
     }
@@ -680,11 +690,8 @@ class EntityStore {
         dispatch(setOf(entity.entityId))
     }
 
-    /**
-     * Calls one listener: one that throws (a card's) doesn't stop the others, or the socket reader that dispatches.
-     * Every way the store tells its listeners goes through here ([dispatch], [markSnapshot], [renotifyAll]).
-     */
-    private fun notify(fn: (EntityState?) -> Unit, value: EntityState?) {
+    /** Calls one listener without letting one throw stop the rest ([dispatch], [markSnapshot], [renotifyAll]). */
+    private fun <T> notify(fn: (T) -> Unit, value: T) {
         try {
             fn(value)
         } catch (e: Exception) {
@@ -702,16 +709,15 @@ class EntityStore {
                 notify(fn, value)
             }
         }
-        for (fn in anyListeners) {
-            try {
-                fn(changed)
-            } catch (e: Exception) {
-                VitroFailures.report("update", null, e)
-            }
-        }
+        for (fn in anyListeners) notify(fn, changed)
+        // If a listener aborts dispatch with an Error, leave this behind so islands reseed on their next attach.
+        dispatchesFinished.addAndGet(changed.size.toLong())
     }
 
     companion object {
+        /** [markSnapshot] for a page that follows no entity: its wait is over, and HA has said nothing of any ("" is no entity's id). */
+        val NOTHING: Set<String> = setOf("")
+
         /**
          * Not an entity id (no dot): [subscribe] to it to hear when HA's display data (registries, icons, labels)
          * lands, through [renotifyAll]. For cards that read the registries but follow no entity, like the area card.

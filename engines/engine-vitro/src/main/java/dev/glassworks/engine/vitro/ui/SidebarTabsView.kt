@@ -9,10 +9,13 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.drawable.GradientDrawable
 import android.text.TextUtils
+import android.util.TypedValue
 import android.view.Gravity
+import android.view.View
 import android.view.ViewGroup
 import android.widget.TextView
 import dev.glassworks.engine.vitro.cards.applyHaRipple
@@ -50,7 +53,7 @@ class SidebarTabsView internal constructor(
     var sidebarChosen: Boolean = sidebarChosen
         private set
 
-    private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = ctx.theme.cardBackgroundColor }
+    private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = ctx.theme.plainCardColor }
     private val shadow = Paint(Paint.ANTI_ALIAS_FLAG)
     private val rect = RectF()
     private val outside = Path()
@@ -64,7 +67,7 @@ class SidebarTabsView internal constructor(
     private fun option(label: String, sidebar: Boolean) = TextView(ctx.context).apply {
         text = label
         contentDescription = label
-        textSize = ctx.scaledSp(14f)
+        setTextSize(TypedValue.COMPLEX_UNIT_DIP, ctx.scaledSp(14f))
         cssTypeface = VitroFonts.typeface(ctx.context, Inter.MEDIUM, ctx.scaledSp(14f))
         includeFontPadding = false
         gravity = Gravity.CENTER
@@ -96,6 +99,9 @@ class SidebarTabsView internal constructor(
         }
     }
 
+    /** Pinned at the bottom of the viewport: never ask a parent ScrollView to scroll to its layout position. */
+    override fun requestChildRectangleOnScreen(child: View, rectangle: Rect, immediate: Boolean): Boolean = false
+
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val avail = MeasureSpec.getSize(widthMeasureSpec)
         val height = (56f * dp).roundToInt()
@@ -119,6 +125,8 @@ class SidebarTabsView internal constructor(
             o.layout(left, pad.roundToInt(), left + o.measuredWidth, pad.roundToInt() + o.measuredHeight)
             x += o.measuredWidth + pad
         }
+        // ha-control-select's `display: flex` row: from the right in a right-to-left page.
+        mirrorChildren(this)
     }
 
     override fun onAttachedToWindow() {
@@ -139,7 +147,7 @@ class SidebarTabsView internal constructor(
             outside.fillType = Path.FillType.INVERSE_WINDING
             canvas.clipPath(outside)
             val sigma = 10f / 2f * dp
-            shadow.color = ctx.theme.cardBackgroundColor
+            shadow.color = ctx.theme.plainCardColor
             shadow.setShadowLayer(((sigma - 0.5f) / 0.57735f).coerceAtLeast(0.1f), 0f, 4f * dp, Color.argb(77, 0, 0, 0))
             canvas.drawRoundRect(rect, radius, radius, shadow)
             canvas.restore()

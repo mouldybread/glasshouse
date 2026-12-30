@@ -11,16 +11,40 @@ import android.view.ViewGroup
 import android.widget.LinearLayout
 import android.widget.TextView
 import dev.glassworks.engine.vitro.ui.CardSurface
+import dev.glassworks.engine.vitro.ui.ExactOrigin
+import dev.glassworks.engine.vitro.ui.LaysOutFromOriginY
 import dev.glassworks.engine.vitro.ui.MdiIconView
+import dev.glassworks.engine.vitro.ui.VitroAccess
 import dev.glassworks.engine.vitro.ui.VitroCardContext
+import dev.glassworks.engine.vitro.ui.cssNoOptionalLigatures
 import dev.glassworks.engine.vitro.ui.setGuardedClickListener
+import dev.glassworks.engine.vitro.ui.A11yRole
 import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
 
-/** One legend entry: its color, name and (history graph) current value. */
-class LegendItem(val id: String, val name: String, val color: Int, val value: String?)
+/**
+ * One legend entry: its color, name and (history graph) current value, and whether a tap on its name opens it, or the
+ * [entity] it's one series of (a climate has several).
+ */
+class LegendItem(val id: String, val name: String, val color: Int, val value: String?, val opens: Boolean = true, val entity: String = id)
+
+/** `ha-chart-base`'s `_hiddenDatasets`: which of a chart's legend entries are hidden. A chart that gets new data keeps them. */
+internal class HiddenSeries {
+    var ids: Set<String> = emptySet()
+        private set
+
+    /** `_handleDatasetToggle`; [solo] `_soloLegend`: hides every other of [all], or shows them all again if they are already. */
+    fun toggle(id: String, solo: Boolean, all: List<LegendItem>) {
+        val others = all.map { it.id }.filter { it != id }
+        ids = when {
+            !solo -> if (id in ids) ids - id else ids + id
+            id !in ids && others.all { it in ids } -> emptySet()
+            else -> others.toSet()
+        }
+    }
+}
 
 /**
  * `ha-chart-base`'s HTML legend: centered rows (8 px apart) of 24 px items, each a check-circle in the series color
@@ -32,13 +56,28 @@ class LegendItem(val id: String, val name: String, val color: Int, val value: St
  * entry and a "Less" chip. [expanded] starts from the card's `expand_legend`. Expanding or collapsing only lays the
  * legend out again: the chart keeps its paths, unless a fixed slot gives it a new height.
  */
-class ChartLegendView(private val ctx: VitroCardContext) : ViewGroup(ctx.context) {
+class ChartLegendView(private val ctx: VitroCardContext) : ViewGroup(ctx.context), LaysOutFromOriginY {
     private val gap = 8f * ctx.dp
     private val touch = ctx.touch
 
     /** `row-gap`: none on a touch screen, else the 8 px gap. */
     private val rowGap = if (touch) 0f else gap
     var onLabel: ((String) -> Unit)? = null
+
+    /**
+     * How far the legend's exact top is from where the view is, device px, read as it lays out: a chart above it is
+     * 348.35 px tall, say. Its rows, their check icons and the chip snap from there (#3508).
+     */
+    var origin: () -> Float = { 0f }
+
+    /**
+     * Shows or hides an entry's series: a tap on its toggle, or on a name that opens nothing. `solo`: a long press, which
+     * hides every other one. Null for a chart whose series always show. Set before [setItems], as [hidden] is.
+     */
+    var onToggle: ((id: String, solo: Boolean) -> Unit)? = null
+
+    /** The entries whose series are hidden: an empty circle and a paler name. */
+    var hidden: Set<String> = emptySet()
 
     /** Whether every entry shows (`expandLegend`). */
     var expanded: Boolean = false
@@ -60,7 +99,10 @@ class ChartLegendView(private val ctx: VitroCardContext) : ViewGroup(ctx.context
      * kept fractional, as the browser's flex layout has it, and floored once: rounding each part on its own (the value
      * up to its whole pixels) took up to a pixel from the name, and cut "Livin…" to "Livi…" where GeckoView kept it.
      */
-    private class Shrink(val label: TextView, val max: Float, val around: Float)
+    private class Shrink(val label: TextView, val value: TextView?) {
+        var max = Float.MAX_VALUE
+        var around = 0f
+    }
     private val shrinks = ArrayList<Shrink>()
 
     /** The entries that fit in two rows with the chip after them, as the last measure found. */
@@ -72,6 +114,7 @@ class ChartLegendView(private val ctx: VitroCardContext) : ViewGroup(ctx.context
         (this as? dev.glassworks.engine.vitro.ui.GeckoCutText)?.pageParagraph = true
         maxLines = 1
         ellipsize = TextUtils.TruncateAt.END
+        ownFontLineHeight() // `line-height: 1.25rem`
     }
     private val chipIcon = MdiIconView(ctx.context)
 
@@ -101,6 +144,36 @@ class ChartLegendView(private val ctx: VitroCardContext) : ViewGroup(ctx.context
         addView(pill, android.widget.FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT))
     }
 
+    /**
+     * An entry's `li`. HA's toggle is a button as high as the row, up to the name, and the name one as high as its letters,
+     * 2 mm on an S1: a finger just above or below it, or on the value, means the name too, not the toggle ([pastToggle]).
+     */
+    private class Entry(ctx: VitroCardContext) : dev.glassworks.engine.vitro.ui.MirrorLinearLayout(ctx.context) {
+        private var downX = Float.NaN
+
+        init {
+            orientation = HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            // CSS `overflow: hidden` clips at the padding box, not the content box (keeps "1," at 1x w150, #4908).
+            clipToPadding = false
+        }
+
+        override fun dispatchTouchEvent(e: android.view.MotionEvent): Boolean {
+            val action = e.actionMasked
+            if (action == android.view.MotionEvent.ACTION_DOWN) downX = e.x
+            // A click is posted as the finger goes: it still knows where that was, and whatever comes later doesn't.
+            return super.dispatchTouchEvent(e).also { if (action == android.view.MotionEvent.ACTION_UP || action == android.view.MotionEvent.ACTION_CANCEL) post { downX = Float.NaN } }
+        }
+
+        /** Whether the click now came from a finger past the toggle; TalkBack's and a key's have none. */
+        fun pastToggle(): Boolean {
+            val x = downX
+            val icon = getChildAt(0)
+            val name = getChildAt(1)
+            return if (name.left >= icon.right) x >= name.left else x <= name.right
+        }
+    }
+
     /** The items drawn now ([setItems]). */
     private var items: List<LegendItem> = emptyList()
 
@@ -111,32 +184,86 @@ class ChartLegendView(private val ctx: VitroCardContext) : ViewGroup(ctx.context
         a.id == b.id && a.name == b.name && a.color == b.color && a.value == b.value
     }
 
+    private var drawnHidden: Set<String> = emptySet()
+
+    /** What TalkBack reads of an entry that hides its series: its name and value. */
+    private fun said(it: LegendItem) = listOfNotNull(it.name, it.value?.ifEmpty { null }).joinToString(", ")
+
+    /**
+     * Shows [items] by changing only their values, where they're the entries drawn now: a sensor's report builds no
+     * views. False when it takes [setItems].
+     */
+    fun update(items: List<LegendItem>): Boolean {
+        val same = hidden == drawnHidden && this.items.size == items.size && items.indices.all { i ->
+            val a = this.items[i]
+            val b = items[i]
+            a.id == b.id && a.name == b.name && a.color == b.color && a.opens == b.opens && a.value.isNullOrEmpty() == b.value.isNullOrEmpty()
+        }
+        if (!same) return false
+        val before = this.items
+        this.items = items
+        for ((i, it) in items.withIndex()) if (before[i].value != it.value) {
+            shrinks[i].value?.text = it.value
+            room(shrinks[i], it)
+            if (onToggle != null) entries[i].contentDescription = said(it)
+        }
+        return true
+    }
+
+    /**
+     * `li { max-width }` (300 px with a value, else 220, with more than one entry) holds the whole entry: its 2 px
+     * sides, the 18 px toggle and 4 px (on touch, no sides and an 11 + 18 + 4 px toggle), and the value
+     * (`flex-shrink: 0`), so the name shrinks to what they leave.
+     */
+    private fun room(sh: Shrink, item: LegendItem) {
+        val multiple = items.size > 1
+        val valueText = sh.value?.let { v -> v.paint.measureText(v.text.toString()) } ?: 0f
+        val valuePx = if (sh.value != null) 4f * ctx.dp + valueText else 0f
+        val aroundCss = if (touch) 33f else 26f
+        sh.around = aroundCss * ctx.dp + valuePx
+        sh.max = if (multiple) max(0f, ((if (item.value != null) 300f else 220f) - aroundCss) * ctx.dp - valuePx) else Float.MAX_VALUE
+        sh.label.maxWidth = if (multiple) floor(sh.max).toInt() else Int.MAX_VALUE
+        // Its own whole pixels, whatever the name left: a value measured a pixel short would wrap onto a line the
+        // legend doesn't show.
+        sh.value?.layoutParams = LinearLayout.LayoutParams(ceil(valueText.toDouble()).toInt(), ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginStart = Math.round(4f * ctx.dp) }
+    }
+
     fun setItems(items: List<LegendItem>) {
         this.items = items
+        drawnHidden = hidden
         removeAllViews()
         entries.clear()
         shrinks.clear()
-        val multiple = items.size > 1
         for (it in items) {
             // `li` is a flex row: its toggle on the right of the name in a right-to-left page (#3027).
-            val li = dev.glassworks.engine.vitro.ui.MirrorLinearLayout(ctx.context).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
+            val li = Entry(ctx).apply {
                 // Touch: `li { padding: 0 }` and the toggle's own 11 px before the icon.
                 if (!touch) setPadding(ctx.px(2f), 0, ctx.px(2f), 0)
             }
-            li.addView(MdiIconView(ctx.context).apply { setIcon("mdi:check-circle", it.color) },
+            val off = it.id in hidden
+            val opens = it.opens && onLabel != null
+            onToggle?.let { toggle ->
+                li.setGuardedClickListener { _ -> if (li.pastToggle() && opens) onLabel?.invoke(it.entity) else toggle(it.id, false) }
+                li.setOnLongClickListener { _ -> toggle(it.id, true); true }
+                VitroAccess.role(li, A11yRole.TOGGLE_BUTTON, said(it), checked = { !off })
+            }
+            li.addView(MdiIconView(ctx.context).apply { if (off) setIcon("mdi:circle-outline", ctx.theme.secondaryTextColor) else setIcon("mdi:check-circle", it.color) },
                 LinearLayout.LayoutParams(Math.round(18f * ctx.dp), Math.round(18f * ctx.dp)).apply {
                     if (touch) marginStart = Math.round(11f * ctx.dp)
                     marginEnd = Math.round(4f * ctx.dp)
                 })
-            val label = cssText(ctx, 12f, ctx.theme.primaryTextColor).apply {
+            val label = cssText(ctx, 12f, if (off) ctx.theme.secondaryTextColor else ctx.theme.primaryTextColor).apply {
                 (this as? dev.glassworks.engine.vitro.ui.GeckoCutText)?.pageParagraph = true
+                cssNoOptionalLigatures()
                 text = it.name
                 maxLines = 1
                 ellipsize = TextUtils.TruncateAt.END
-                isClickable = true
-                setGuardedClickListener { _ -> onLabel?.invoke(it.id) }
+                val toggle = onToggle
+                if (toggle == null || opens) {
+                    isClickable = true
+                    setGuardedClickListener { _ -> onLabel?.invoke(it.entity) }
+                    if (toggle != null) setOnLongClickListener { _ -> toggle(it.id, true); true }
+                }
             }
             lineBox(ctx, label, 12f, 1.2f)
             val value = it.value?.takeIf { v -> v.isNotEmpty() }?.let { v ->
@@ -146,22 +273,9 @@ class ChartLegendView(private val ctx: VitroCardContext) : ViewGroup(ctx.context
                     maxLines = 1
                 }
             }
-            // `li { max-width }` (300 px with a value, else 220, with more than one entry) holds the whole entry: its
-            // 2 px sides, the 18 px toggle and 4 px (on touch, no sides and an 11 + 18 + 4 px toggle), and the value
-            // (`flex-shrink: 0`), so the name shrinks to what they leave.
-            val valueText = value?.let { v -> v.paint.measureText(v.text.toString()) } ?: 0f
-            val valuePx = if (value != null) 4f * ctx.dp + valueText else 0f
-            val aroundCss = if (touch) 33f else 26f
-            val around = aroundCss * ctx.dp + valuePx
-            val maxName = if (multiple) max(0f, ((if (it.value != null) 300f else 220f) - aroundCss) * ctx.dp - valuePx) else Float.MAX_VALUE
-            label.maxWidth = if (multiple) floor(maxName).toInt() else Int.MAX_VALUE
-            shrinks += Shrink(label, maxName, around)
             li.addView(label, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-            if (value != null) {
-                // Its own whole pixels, whatever the name left: a value measured a pixel short would wrap onto a line
-                // the legend doesn't show.
-                li.addView(value, LinearLayout.LayoutParams(ceil(valueText.toDouble()).toInt(), ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginStart = Math.round(4f * ctx.dp) })
-            }
+            if (value != null) li.addView(value)
+            shrinks += Shrink(label, value).also { sh -> room(sh, it) }
             entries += li
             addView(li)
         }
@@ -253,6 +367,24 @@ class ChartLegendView(private val ctx: VitroCardContext) : ViewGroup(ctx.context
         setMeasuredDimension(w, if (MeasureSpec.getMode(heightMeasureSpec) == MeasureSpec.EXACTLY) MeasureSpec.getSize(heightMeasureSpec) else natural)
     }
 
+    /** How far the finger that's down is moved, so the space between two entries is half the one's and half the other's. */
+    private var toEntry = 0f
+
+    override fun dispatchTouchEvent(e: android.view.MotionEvent): Boolean {
+        if (e.actionMasked == android.view.MotionEvent.ACTION_DOWN) {
+            toEntry = 0f
+            for (c in entries) if (c.visibility == VISIBLE && e.y >= c.top && e.y < c.bottom) {
+                if (e.x >= c.right && e.x < c.right + gap / 2) toEntry = c.right - 0.5f - e.x
+                if (e.x < c.left && e.x >= c.left - gap / 2) toEntry = c.left + 0.5f - e.x
+            }
+        }
+        val by = toEntry
+        e.offsetLocation(by, 0f)
+        return super.dispatchTouchEvent(e).also { e.offsetLocation(-by, 0f) }
+    }
+
+    override fun layOutFromOriginY() = onLayout(false, left, top, right, bottom)
+
     override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
         val shown = shown().toSet()
         // Entries past the fit stay children (they're measured for it), out of the flow and hidden, as HA's
@@ -271,16 +403,60 @@ class ChartLegendView(private val ctx: VitroCardContext) : ViewGroup(ctx.context
         // The `ul` wraps from the inline start: from the right in a right-to-left page (#3027). The rows are placed by hand,
         // which Android's own direction doesn't flip, so a page laid out right to left by Android reads so too (#3222 review).
         val rtl = dev.glassworks.engine.vitro.ui.pageRtl(this)
+        val from = origin()
         for (row in rows(w)) {
-            val total = row.sumOf { it.measuredWidth } + gap * (row.size - 1)
+            val total = row.sumOf { exactWidth(it).toDouble() }.toFloat() + gap * (row.size - 1)
             val rowH = row.maxOf { it.measuredHeight }
             var x = (w - total) / 2f
             for (c in if (rtl) row.asReversed() else row) {
-                val top = Math.round(y + (rowH - c.measuredHeight) / 2f)
+                val exact = from + y + (rowH - c.measuredHeight) / 2f
+                val top = ExactOrigin.roundHalfUp(exact.toDouble())
                 c.layout(Math.round(x), top, Math.round(x) + c.measuredWidth, top + c.measuredHeight)
-                x += c.measuredWidth + gap
+                centerIn(c as ViewGroup, exact, top)
+                placeTexts(c, x)
+                x += exactWidth(c) + gap
             }
             y += rowH + rowGap
+        }
+    }
+
+    /** A text's own width, unless it's cut: its view is that rounded up to whole px. */
+    private fun textWidth(v: View): Float = if (v is TextView) min(CssFlex.width(v), v.measuredWidth.toFloat()) else v.measuredWidth.toFloat()
+
+    /**
+     * What an [entry] takes in its row, px: the browser adds up its name's and its value's own widths, and with
+     * each rounded up the entries after it stood a px further on, and a centered row started too far out.
+     */
+    private fun exactWidth(entry: View): Float {
+        if (entry !is ViewGroup) return entry.measuredWidth.toFloat()
+        return entry.measuredWidth - (0 until entry.childCount).sumOf { entry.getChildAt(it).let { v -> (v.measuredWidth - textWidth(v)).toDouble() } }.toFloat()
+    }
+
+    /** The texts of an [entry] where their own widths put them, in an entry that starts at [x]. */
+    private fun placeTexts(entry: ViewGroup, x: Float) {
+        if (entry.childCount == 0) return
+        val rtl = dev.glassworks.engine.vitro.ui.pageRtl(this)
+        val views = (0 until entry.childCount).map(entry::getChildAt).sortedBy { it.left }
+        var at = x + views[0].left
+        for ((i, v) in views.withIndex()) {
+            // A text hugs the start of its view, which is up to a px wider: the right in a right-to-left page.
+            if (v is TextView) v.translationX = at - (entry.left + v.left) - if (rtl) v.measuredWidth - textWidth(v) else 0f
+            at += textWidth(v) + ((views.getOrNull(i + 1)?.left ?: 0) - v.right)
+        }
+    }
+
+    /**
+     * The icons and the chip's label in [item], centered in it from its [exact] top, not the [top] it's laid out at: a
+     * 27 px icon is 4.5 px down a 36 px row, where a view's gravity drops the half.
+     */
+    private fun centerIn(item: ViewGroup, exact: Float, top: Int) {
+        for (i in 0 until item.childCount) {
+            val v = item.getChildAt(i)
+            if (v is ViewGroup) {
+                centerIn(v, exact, top)
+            } else if (v is MdiIconView || v === chipLabel) {
+                v.offsetTopAndBottom(ExactOrigin.roundHalfUp((exact + (item.height - v.height) / 2f).toDouble()) - top - v.top)
+            }
         }
     }
 

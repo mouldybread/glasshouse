@@ -20,16 +20,24 @@ internal class HaPanels private constructor(
     val titles: Map<String, String>,
     val yaml: Set<String>,
     val sidebar: List<SidebarPanel>,
+    private val answer: JSONObject,
 ) {
+    /** What Home Assistant says of the panel at [path]. */
+    fun panel(path: String): JSONObject? = answer.optJSONObject(path)
+
     private fun key(path: String?) = path.orEmpty().ifEmpty { HaDashboardClient.DEFAULT_DASHBOARD_PANEL }
     fun yamlDashboard(path: String?) = key(path) in yaml
     fun panelTitle(path: String?) = titles[key(path)]
+
+    fun allowsTodo(admin: Boolean) = components["todo"] == "todo" &&
+        (admin || panel("todo")?.optBoolean("require_admin") != true)
 
     /** Only dashboards have lovelace/config. Home and its summaries have their own strategy routes. */
     fun frontendPanel(url: String): Boolean {
         val path = LovelaceParser.parseRoute(url).first ?: return false
         if (path == HomeDashboardStrategy.PANEL || path in StrategyPanels.ALL || path == "history" || path == "logbook") return false
         val component = components[path] ?: return false
+        if (path == "todo" && component == "todo") return false
         return component.isNotEmpty() && component != "lovelace"
     }
 
@@ -50,7 +58,14 @@ internal class HaPanels private constructor(
                     panel.optString("title").takeIf { it.isNotEmpty() }?.let { titles[path] = it }
                 }
             }
-            return HaPanels(components, titles, yaml, sidebar)
+            return HaPanels(components, titles, yaml, sidebar, result)
         }
     }
+}
+
+/** A panel must belong to this user on the current connection. */
+internal fun HaDashboardClient?.panelListed(path: String): Boolean {
+    if (this == null || !accessKnown()) return false
+    if (path == "todo") return panels()?.allowsTodo(currentUser.optBoolean("is_admin")) == true
+    return !StrategyPanels.unlisted(path, panels()?.components)
 }

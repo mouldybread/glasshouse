@@ -34,7 +34,7 @@ class MoreInfoHandoffParityTest {
     private fun run(case: ParityCase, frame: ParityFrame): ParityResult {
         RuntimeEnvironment.setQualifiers(frame.qualifiers)
         return ParityActivity.use(frame) { activity ->
-            ParityHarnessCase.run("committed", root, frame, case, ParityRenderer(activity, frame, root, shared)::render,
+            ParityHarnessCase.run("committed", root, frame, case, ParityRenderer(activity, frame, root, shared)::renderForHarness,
                 ParityBaseline(File(root, "baseline.json")), ParityOpen(File(root, "open.json")), out, LinkedHashMap())
         }
     }
@@ -44,7 +44,7 @@ class MoreInfoHandoffParityTest {
         // The Talk cases (#2880) are two-way cameras whose sheet Vitro draws itself, as a panel that can talk does; every
         // other camera dialog hands off.
         val (talk, cases) = ParityCase.loadAll(root).filter { it.id.startsWith("more-info-camera-") }.partition { it.id.startsWith("more-info-camera-talk-") }
-        assertEquals(8, talk.size)
+        assertEquals(9, talk.size)
         assertTrue(talk.none { it.moreInfoHandoff })
         assertEquals(listOf("more-info-camera-still", "more-info-camera-stream", "more-info-camera-unavailable"), cases.map { it.id }.sorted())
         for (case in cases) for (frame in ParityFrame.load().filter { case.runsOn(it) }) {
@@ -72,7 +72,7 @@ class MoreInfoHandoffParityTest {
         val frame = ParityFrame.load().first { it.id == "s1" }
         val case = ParityCase.loadAll(root).first { it.id == "more-info-update-backup" }
         RuntimeEnvironment.setQualifiers(frame.qualifiers)
-        ParityActivity.use(frame) { activity -> ParityRenderer(activity, frame, root, shared).render(case, null) }
+        ParityActivity.use(frame) { activity -> ParityRenderer(activity, frame, root, shared).render(case, null, bare = true) }
     }
 
     @Test

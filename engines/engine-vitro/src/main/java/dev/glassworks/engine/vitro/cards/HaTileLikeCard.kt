@@ -4,7 +4,6 @@
 
 package dev.glassworks.engine.vitro.cards
 
-import android.graphics.drawable.GradientDrawable
 import android.view.Gravity
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
@@ -12,9 +11,11 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
 import dev.glassworks.engine.vitro.ui.CardSurface
+import dev.glassworks.engine.vitro.ui.ExactHeight
 import dev.glassworks.engine.vitro.ui.GeckoCutText
 import dev.glassworks.engine.vitro.ui.HaGridLayout
 import dev.glassworks.engine.vitro.ui.MdiIconView
+import dev.glassworks.engine.vitro.ui.MirrorLinearLayout
 import dev.glassworks.engine.vitro.ui.VitroCardContext
 import dev.glassworks.ui.Inter
 import kotlin.math.roundToInt
@@ -27,24 +28,26 @@ import dev.glassworks.engine.vitro.ui.pageRtl
  * 24 px glyph, on a 20% disc of `--tile-color` when the icon has its own action) and the 14 px primary line over the
  * 12 px secondary one. The same geometry as Vitro's tile card ([TileCardView]).
  */
-abstract class HaTileLikeCardView(ctx: VitroCardContext, protected val vertical: Boolean) : CardSurface(ctx) {
+abstract class HaTileLikeCardView(ctx: VitroCardContext, protected val vertical: Boolean) : CardSurface(ctx), ExactHeight {
     override val contentInsideBorder: Boolean get() = false
 
     protected val iconView = MdiIconView(ctx.context)
     protected val iconFrame = FrameLayout(ctx.context)
-    protected val primary: TextView = smallText(ctx, 14f, ctx.theme.primaryTextColor, Inter.MEDIUM)
-    protected val secondary: TextView = smallText(ctx, 12f, ctx.theme.primaryTextColor)
-    private val disc = GradientDrawable().apply { shape = GradientDrawable.OVAL }
-    protected val row = LinearLayout(ctx.context)
+    internal val style = TileInfoStyle(ctx)
+    protected val primary: TextView = style.primary.let { smallText(ctx, it.size, it.color, it.weight) }
+    protected val secondary: TextView = style.secondary.let { smallText(ctx, it.size, it.color, it.weight) }
+    private val disc = CornerShape(ctx.dp) { ctx.tileIconCorners() }
+    protected val row: LinearLayout = MirrorLinearLayout(ctx.context)
     private val info = LinearLayout(ctx.context)
 
     /** ha-tile-info's lines, CSS px: the primary's 14 px on `--ha-line-height-normal` (1.6), the secondary's 12 px on
      *  `--ha-line-height-condensed` (1.2), both at the dashboard's font scale as the text is. */
-    private val primaryLine: Float get() = 22.4f * ctx.theme.fontScale
-    private val secondaryLine: Float get() = 14.4f * ctx.theme.fontScale
+    private val primaryLine: Float get() = style.primary.line * ctx.theme.fontScale
+    private val secondaryLine: Float get() = style.secondary.line * ctx.theme.fontScale
     private var fixedInfoApplied = false
 
     init {
+        style.follow(primary, secondary)
         val pad = ctx.px(10f)
         row.apply {
             orientation = if (vertical) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
@@ -61,11 +64,18 @@ abstract class HaTileLikeCardView(ctx: VitroCardContext, protected val vertical:
         })
         info.apply {
             orientation = LinearLayout.VERTICAL
+            // The snapped baselines can put the last descender past LinearLayout's whole-pixel box.
+            if (ctx.dp == 1f) clipChildren = false
             gravity = if (vertical) Gravity.CENTER_HORIZONTAL else Gravity.START
             primary.gravity = Gravity.CENTER_VERTICAL or (if (vertical) Gravity.CENTER_HORIZONTAL else Gravity.START)
             secondary.gravity = primary.gravity
-            primary.setCssLetterSpacing(0.1f / 14f)
-            secondary.setCssLetterSpacing(0.4f / 12f)
+            for (line in listOf(primary, secondary)) {
+                (line as? GeckoCutText)?.pageParagraph = true
+                // A Hebrew title stands on the same baseline as a Latin one: its line box is `line-height` (#4232).
+                line.ownFontLineHeight()
+            }
+            primary.setCssLetterSpacing(style.primary.spacingEm)
+            secondary.setCssLetterSpacing(style.secondary.spacingEm)
             // Each line as wide as the info, its text centered in it when vertical: Android lays a centered line out at a
             // fraction of a px, where GeckoView centers HA's (`text-align: center`), not at the whole px a view lands on.
             // Their lines grow with the text: 14 px on 1.6 and 12 px on 1.2, at the dashboard's font scale.
@@ -82,10 +92,59 @@ abstract class HaTileLikeCardView(ctx: VitroCardContext, protected val vertical:
      */
     protected open val containerLinesExact: Boolean get() = true
 
+    /**
+     * How far ha-tile-container's `margin: calc(-1 * var(--ha-card-border-width, 1px))` falls short of the border drawn, px:
+     * GeckoView floors that (1.5 to 1 at 1.5x), so the container runs half a px past each edge, and the card is 83 px tall
+     * around its 84, as a tile is ([TileCardView]). At 84 every such card in a stack pushed the next one a px down (#4141).
+     */
+    private val containerOver: Float get() = laidBorderPx - cardTheme.cardBorderWidthDp * ctx.dp
+
+    /** Where that container starts, px from the row's own top: half a px over it at 1.5x. For a text placed by the container's middle. */
+    protected val containerStart: Float get() = if (containerLinesExact) containerOver - (row.layoutParams as MarginLayoutParams).topMargin else 0f
+
+    /** Whether the row runs over an ordinary border at its end, as GeckoView's container does: the alert card's text needs the px. */
+    protected open val runsOverEnd: Boolean get() = false
+
+    /** Places the row where ha-tile-container's `.container` is: also in by what a side of the border has more than the top's (#4013). */
+    protected fun placeContainer() {
+        val (moreLeft, moreRight) = borderEndsPastTopPx
+        val moreBottom = borderPastTopPx(BORDER_BOTTOM)
+        val lp = row.layoutParams as MarginLayoutParams
+        val near = kotlin.math.floor(containerOver + 0.5f).toInt()
+        val far = -kotlin.math.floor(-containerOver + 0.5f).toInt()
+        // In an ordinary border the row keeps the card's own sides, but for the end of a card that [runsOverEnd]. In one thicker or
+        // thinner than the variable's, it starts and ends where the container does (#4125).
+        val moved = near > 0 || containerOver <= -1f
+        val start = (if (moved) near else 0) + moreLeft
+        val end = (if (moved || runsOverEnd) far else 0) + moreRight
+        val under = far + moreBottom
+        if (lp.leftMargin != start || lp.topMargin != near || lp.rightMargin != end || lp.bottomMargin != under) lp.setMargins(start, near, end, under)
+    }
+
+    /** The card's exact height at its own: the row's 56 px, or a vertical card's icon and lines. NaN where something else sizes it. */
+    override val exactHeightPx: Float
+        get() {
+            val mod = activeCardMod
+            if (!containerLinesExact || fixedInfoApplied || mod.positionFixed || mod.fixedHeight != null || mod.minHeight != null || mod.maxHeight != null) return Float.NaN
+            val lines = listOf(primary to primaryLine, secondary to secondaryLine).filter { it.first.visibility != GONE }
+            val icon = iconFrame.layoutParams as LinearLayout.LayoutParams
+            val laid = if (vertical) row.paddingTop + row.paddingBottom + icon.height + icon.bottomMargin + lines.sumOf { it.first.layoutParams.height } else row.minimumHeight
+            if (row.measuredHeight != maxOf(laid, row.minimumHeight)) return Float.NaN
+            val content = if (vertical) maxOf(66f + lines.sumOf { it.second.toDouble() }.toFloat(), 56f) else 56f
+            // In a slot too low for a thick border the content runs out of the card ([keepMinimumHeight]): the slot sizes it.
+            return (paddingTop + paddingBottom + content * ctx.dp + 2 * containerOver + borderPastTopPx(BORDER_BOTTOM)).takeIf { it < measuredHeight + 1.5f } ?: Float.NaN
+        }
+
+    // ha-tile-container's .content keeps its own padding inside a padded ha-card.
+    override fun clearDefaultInnerPadding() = Unit
+
     override fun measureCard(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        placeContainer()
         super.measureCard(widthMeasureSpec, heightMeasureSpec)
         // A box that changed asks for a layout of the lines: they measure again with it.
         if (exactLineBoxes(widthMeasureSpec)) super.measureCard(widthMeasureSpec, heightMeasureSpec)
+        // As [FeatureColumn]'s info.
+        row.keepMinimumHeight()
     }
 
     /**
@@ -104,7 +163,7 @@ abstract class HaTileLikeCardView(ctx: VitroCardContext, protected val vertical:
         if (row.measuredWidth <= 0) return false
         val w = MeasureSpec.getSize(widthMeasureSpec)
         val card = dev.glassworks.engine.vitro.ui.GridCardLayout.exactWidth(this)?.takeIf { kotlin.math.abs(it - w) < 1f } ?: w.toFloat()
-        val container = card - paddingLeft - paddingRight - 2 * drawnBorderPx + 2 * ctx.theme.cardBorderWidthDp * ctx.dp
+        val container = card - paddingLeft - paddingRight - 2 * laidBorderPx - borderAcrossPastTopPx() + 2 * cardTheme.cardBorderWidthDp * ctx.dp
         val delta = container - row.measuredWidth
         var changed = false
         for (t in listOf(primary, secondary)) {
@@ -116,6 +175,22 @@ abstract class HaTileLikeCardView(ctx: VitroCardContext, protected val vertical:
             }
         }
         return changed
+    }
+
+    override fun layoutCard(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
+        super.layoutCard(changed, left, top, right, bottom)
+        val dp = ctx.dp
+        if (dp != 1f || !containerLinesExact || fixedInfoApplied || secondaryLoading ||
+            primary.visibility != VISIBLE || secondary.visibility != VISIBLE) return
+        // Center ha-tile-info as one block. At 1x rounding its 22.4 and 14.4 px lines separately and
+        // letting LinearLayout floor the remaining half pixel puts the baselines too close together.
+        val first = style.primary.boxAu(primary, 1.6f, dp)
+        val second = style.secondary.boxAu(secondary, 1.2f, dp)
+        val before = if (vertical) iconFrame.height + (iconFrame.layoutParams as LinearLayout.LayoutParams).bottomMargin else 0
+        val room = GeckoSnap.au((row.height - row.paddingTop - row.paddingBottom - before).toFloat(), dp)
+        val start = GeckoSnap.au(row.paddingTop + before - info.top + containerStart, dp) + (room - first - second) / 2
+        primary.baselineAt(GeckoSnap.snap(start + GeckoSnap.baselineInLine(primary.paint, first, dp), dp))
+        secondary.baselineAt(GeckoSnap.snap(start + first + GeckoSnap.baselineInLine(secondary.paint, second, dp), dp))
     }
 
     protected fun snapVerticalIcon() {
@@ -177,8 +252,8 @@ abstract class HaTileLikeCardView(ctx: VitroCardContext, protected val vertical:
             // `--ha-skeleton-border-radius`, `var(--ha-border-radius-sm)`.
             radius = (vars["ha-border-radius-sm"]?.trim()?.removeSuffix("px")?.toFloatOrNull() ?: 4f) * ctx.dp,
             maxWidth = 140f * ctx.dp,
-            // `.indicator { height: 0.75em }` of the 12 px line.
-            barHeight = 0.75f * 12f * ctx.theme.fontScale * ctx.dp,
+            // `.indicator { height: 0.75em }` of the secondary line's text.
+            barHeight = 0.75f * style.secondary.size * ctx.theme.fontScale * ctx.dp,
             waveWidth = 400f * ctx.dp,
             rtl = { pageRtl(secondary) },
             animating = { AnimatorScale.animating(context) },
@@ -199,7 +274,8 @@ abstract class HaTileLikeCardView(ctx: VitroCardContext, protected val vertical:
         secondaryLoading = loading
         secondary.foreground = if (loading) skeleton else null
         secondary.text = if (loading) "" else second.orEmpty()
-        secondary.visibility = if (second == null && !loading) GONE else VISIBLE
+        // With a fixed info height ha-tile-info's empty second line keeps its 2 px gap, as the tile card's does.
+        secondary.visibility = if (second != null || loading) VISIBLE else if (fixedInfoApplied) INVISIBLE else GONE
         if (vertical) snapSecondaryLine()
     }
 
@@ -217,7 +293,7 @@ abstract class HaTileLikeCardView(ctx: VitroCardContext, protected val vertical:
         }
         val startPx = if (primary.visibility == GONE) 0 else (primary.layoutParams.height + lp.topMargin)
         val startCss = firstCss + if (primary.visibility == GONE) 0f else lp.topMargin / ctx.dp
-        val height = ((startCss + secondaryLine) * ctx.dp).roundToInt() - startPx
+        val height = if (secondary.visibility == INVISIBLE) 0 else ((startCss + secondaryLine) * ctx.dp).roundToInt() - startPx
         if (lp.height != height) {
             lp.height = height
             secondary.layoutParams = lp

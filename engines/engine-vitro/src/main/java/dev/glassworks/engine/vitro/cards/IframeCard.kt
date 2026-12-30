@@ -4,8 +4,13 @@
 
 package dev.glassworks.engine.vitro.cards
 
+import android.graphics.Canvas
 import android.text.TextUtils
+import android.util.TypedValue
 import android.view.Gravity
+import android.view.KeyEvent
+import android.view.MotionEvent
+import android.view.View
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -39,40 +44,42 @@ object SmallCardConfigs {
     private val VALID_ENTITY_ID = Regex("""^\w+\.\w+$""")
 
     /** `hui-date-card`: a `time_zone` must be a zone Intl knows (an IANA name); none is the user's or HA's. */
-    fun dateError(card: CardConfig): String? {
-        val tz = card.raw.truthyText("time_zone") ?: return null
+    fun dateError(card: CardConfig): String? = dateError(card.raw)
+    fun dateError(raw: JSONObject): String? {
+        val tz = raw.truthyText("time_zone") ?: return null
         return if (tz in java.util.TimeZone.getAvailableIDs()) null else "Invalid time zone: $tz"
     }
 
     /** `hui-statistic-card`: an entity (or external statistic), a `stat_type` and a `period`. */
-    fun statisticError(card: CardConfig): String? {
-        val raw = card.raw
-        val entity = card.entity ?: return "Entity must be specified"
+    fun statisticError(card: CardConfig): String? = statisticError(card.raw, card.entity)
+    fun statisticError(raw: JSONObject, entity: String?): String? {
+        val id = entity ?: return "Entity must be specified"
         if (raw.truthyText("stat_type") == null) return "Statistic type must be specified"
         if (!raw.has("period") || raw.isNull("period") || raw.opt("period") == "") return "Period must be specified"
-        if (':' !in entity && !VALID_ENTITY_ID.matches(entity)) return "Invalid entity"
+        if (':' !in id && !VALID_ENTITY_ID.matches(id)) return "Invalid entity"
         return null
     }
 
     /** `hui-alert-card`: an entity of [AlertCardView.ALERT_DOMAINS], string colors and a boolean `pulse`. */
-    fun alertError(card: CardConfig): String? {
-        val raw = card.raw
-        val entity = card.entity.orEmpty()
+    fun alertError(card: CardConfig): String? = alertError(card.raw, card.entity)
+    fun alertError(raw: JSONObject, entity: String?): String? {
+        val id = entity.orEmpty()
         val badType = { key: String -> raw.has(key) && raw.opt(key) !is String }
-        if (!VALID_ENTITY_ID.matches(entity) || badType("alert_color") || badType("clear_color") ||
+        if (!VALID_ENTITY_ID.matches(id) || badType("alert_color") || badType("clear_color") ||
             (raw.has("pulse") && raw.opt("pulse") !is Boolean)
         ) {
             return "Invalid configuration"
         }
-        if (entity.substringBefore('.') !in AlertCardView.ALERT_DOMAINS) {
+        if (id.substringBefore('.') !in AlertCardView.ALERT_DOMAINS) {
             return "Specify an entity from within the ${AlertCardView.ALERT_DOMAINS.joinToString(", ")} domains"
         }
         return null
     }
 
     /** `hui-iframe-card`: a `url`, and none that would run script (`javascript:` and the like). */
-    fun iframeError(card: CardConfig): String? {
-        val url = card.raw.truthyText("url") ?: return "URL required"
+    fun iframeError(card: CardConfig): String? = iframeError(card.raw)
+    fun iframeError(raw: JSONObject): String? {
+        val url = raw.truthyText("url") ?: return "URL required"
         if (EntityRowConfig.unsafeUrl(url)) return "Invalid URL"
         return null
     }
@@ -99,7 +106,7 @@ class IframeCardView(
     private val fillViewport: Boolean = false,
     /** The page an earlier build of this very card gave up ([handOff]), taken instead of opening a new one. */
     private val adopted: WebIslandCardView.Island? = null,
-) : CardSurface(ctx), IslandCard {
+) : CardSurface(ctx), IslandCard, IslandCoverHost {
     override val islandConfig: CardConfig get() = config
     private val raw = config.raw
     /** The frame's address, resolved as HA's page resolves it: against the dashboard's own URL (else HA's origin). */
@@ -110,7 +117,12 @@ class IframeCardView(
 
     private var slotId: String? = null
     private var page: Page? = null
-    private val frame = FrameLayout(ctx.context)
+    internal val islandPageView get() = page?.view
+    private var loading: IslandLoad? = null
+    private val frame = object : FrameLayout(ctx.context) {
+        override fun drawChild(canvas: Canvas, child: View, drawingTime: Long): Boolean =
+            if (loading?.hides(child) == true) false else super.drawChild(canvas, child, drawingTime)
+    }
 
     /** True once the page left this card, for good ([release]) or for its next build ([handOff]). */
     private var pageGone = false
@@ -124,8 +136,20 @@ class IframeCardView(
     /** A release queued by a detach, which an attach before it runs takes back (a layout that moves its cards). */
     private val releaseIfDetached = Runnable { if (!isAttachedToWindow) release() }
 
+    private var backdrop: Backdrop = Backdrop(WebIslandPage.viewBackdrop(ctx), emptyList())
+
+    internal val surfaceColor: Int?
+        get() {
+            if (fillViewport) return cardTheme.backgroundColor
+            val fill = surfaceFill() ?: return null
+            if (android.graphics.Color.alpha(fill) == 0xFF) return fill
+            val under = backdrop.color ?: return null
+            return if (fill == 0) under else WebIslandPage.over(fill, under)
+        }
+
     /** The island page's HTML (tests read it). */
-    internal val html: String = islandHtml(url, sandboxOf(raw), raw.nullishText("allow") ?: "fullscreen")
+    internal val html: String
+        get() = islandHtml(url, sandboxOf(raw), raw.nullishText("allow") ?: "fullscreen", surfaceColor)
 
     init {
         if (fillViewport || raw.optBoolean("hide_background", false)) {
@@ -134,19 +158,20 @@ class IframeCardView(
         }
         val col = LinearLayout(ctx.context).apply { orientation = LinearLayout.VERTICAL }
         raw.text("title")?.let { title ->
-            col.addView(TextView(ctx.context).apply {
-                val sp = ctx.scaledSp(24f)
-                textSize = sp
-                cssTypeface = VitroFonts.typeface(ctx.context, Inter.REGULAR, sp)
-                setTextColor(ctx.theme.primaryTextColor)
+            col.addView(TextView(ctx.headerText().context).apply {
+                tag = CARD_TITLE
+                val sp = ctx.scaledSp(ctx.titleSize())
+                setTextSize(TypedValue.COMPLEX_UNIT_DIP, sp)
+                cssTypeface = VitroFonts.typeface(context, Inter.REGULAR, sp)
+                setTextColor(ctx.titleColor())
                 includeFontPadding = false
                 maxLines = 1
                 ellipsize = TextUtils.TruncateAt.END
                 setCssLetterSpacing(-0.012f)
-                gravity = Gravity.CENTER_VERTICAL
                 text = title
+                lineBox(ctx, this, ctx.titleSize(), 1.2f, gecko = true)
                 setPadding(ctx.px(16f), ctx.px(20f), ctx.px(16f), ctx.px(24f))
-            }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, (24f * 1.2f * ctx.dp).roundToInt() + ctx.px(44f)))
+            }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
         }
         val fill = ratio == null
         col.addView(frame, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, if (fill) 0 else LinearLayout.LayoutParams.WRAP_CONTENT, if (fill) 1f else 0f))
@@ -173,6 +198,17 @@ class IframeCardView(
         return "Unable to load iframes pointing at websites using $target: if Home Assistant is served over $context:."
     }
 
+    private class FrameSlot(
+        private val wrapper: () -> String,
+        private val visible: () -> Unit = {},
+    ) : VitroIslandServer.IframeSlot {
+        override val html get() = wrapper()
+        override fun onPageVisible() = visible()
+        override fun onConnected(send: (JSONObject) -> Unit) = Unit
+        override fun onMessage(msg: JSONObject, send: (JSONObject) -> Unit) = Unit
+        override fun onDisconnected(send: (JSONObject) -> Unit) = Unit
+    }
+
     private fun open() {
         val server = ctx.islandServer
         val opener = ctx.openIslandPage
@@ -185,19 +221,13 @@ class IframeCardView(
             })
             return
         }
-        val handler = object : VitroIslandServer.IframeSlot {
-            override val html: String get() = this@IframeCardView.html
-            override fun onPageVisible() {
-                // Gecko can drop a pause while loading, or activate the session when its surface
-                // returns. Check again on main in case the card came back or gave up its page.
-                ctx.main.post { if (!pageActive) page?.setActive(false) }
-            }
-            override fun onConnected(send: (JSONObject) -> Unit) = Unit
-            override fun onMessage(msg: JSONObject, send: (JSONObject) -> Unit) = Unit
-            override fun onDisconnected(send: (JSONObject) -> Unit) = Unit
+        val handler = FrameSlot({ html }) {
+            // Gecko can drop a pause while loading, or activate the session when its surface
+            // returns. Check again on main in case the card came back or gave up its page.
+            ctx.main.post { if (!pageActive) page?.setActive(false) }
         }
         // The earlier build's page, if its slot is still there: it already shows this very frame.
-        val kept = adopted?.takeIf { server.replaceSlot(it.slotId, handler) }
+        val kept = adopted?.takeIf { it.page.canReuseDocument && server.replaceSlot(it.slotId, handler) }
         if (adopted != null && kept == null) adopted.close()
         val (id, slotUrl) = if (kept != null) kept.slotId to "" else server.registerSlot(handler)
         slotId = id
@@ -211,7 +241,39 @@ class IframeCardView(
         // A page handed over paused stays paused until this card is shown ([setShown] compares with it).
         if (kept != null) pageActive = kept.active
         frame.addView(p.view, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
-        if (kept == null) p.load(slotUrl)
+        val load = IslandLoad.bind(p, reload = false, cold = true)
+        loading = load
+        if (kept == null) load.load(slotUrl)
+    }
+
+    override val pageShown get() = pageActive && isAttachedToWindow && isShown && windowVisibility == VISIBLE
+    override val coverSurfaceColor: Int? get() = surfaceColor
+    override val coverHostView get() = this
+    override fun invalidateCover() { frame.invalidate(); invalidate() }
+    override fun cancelPageGesture(cancel: MotionEvent) { super.dispatchTouchEvent(cancel) }
+    override fun onCardModApplied(mod: dev.glassworks.engine.vitro.theme.CardModStyle) { if (isAttachedToWindow) loading?.surface() }
+
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean =
+        if (loading?.interceptTouch(ev) == true) true
+        else super.dispatchTouchEvent(ev).also { if (it) loading?.touchConsumed(ev) }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean =
+        loading?.interceptKey(event) != true && super.dispatchKeyEvent(event)
+
+    override fun dispatchHoverEvent(event: MotionEvent): Boolean =
+        loading?.blocksInput != true && super.dispatchHoverEvent(event)
+
+    override fun dispatchGenericMotionEvent(ev: MotionEvent): Boolean =
+        loading?.blocksInput != true && super.dispatchGenericMotionEvent(ev)
+
+    override fun onVisibilityChanged(changedView: View, visibility: Int) {
+        super.onVisibilityChanged(changedView, visibility)
+        loading?.visibility()
+    }
+
+    override fun onWindowVisibilityChanged(visibility: Int) {
+        super.onWindowVisibilityChanged(visibility)
+        loading?.visibility()
     }
 
     override fun holds(pages: Set<Page>): Boolean = page?.let { it in pages } == true
@@ -222,6 +284,7 @@ class IframeCardView(
         if (shown == pageActive) return
         pageActive = shown
         ctx.main.removeCallbacks(retryShow)
+        loading?.visibility()
         page?.setActive(shown)
         if (shown) ctx.main.postDelayed(retryShow, WebIslandCardView.SHOW_RETRY_MS)
     }
@@ -233,7 +296,11 @@ class IframeCardView(
         val server = ctx.islandServer ?: return null
         pageGone = true
         ctx.main.removeCallbacks(retryShow)
-        server.replaceSlot(id, WebIslandCardView.PARKED)
+        // The first request can arrive before adoption. Keep serving the frame without retaining this card.
+        val wrapper = html
+        server.replaceSlot(id, FrameSlot({ wrapper }))
+        loading?.leave()
+        loading = null
         frame.removeView(p.view)
         page = null
         slotId = null
@@ -242,6 +309,8 @@ class IframeCardView(
 
     override fun release() {
         ctx.main.removeCallbacks(releaseIfDetached)
+        loading?.leave(release = true)
+        loading = null
         if (pageGone) return
         pageGone = true
         ctx.main.removeCallbacks(retryShow)
@@ -250,6 +319,8 @@ class IframeCardView(
         page?.close()
         page = null
     }
+
+    override fun onCardFailed() = release()
 
     override fun measureCard(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val r = ratio
@@ -266,11 +337,14 @@ class IframeCardView(
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
         viewport.attach()
+        backdrop = WebIslandPage.backdropUnder(this, ctx)
+        loading?.surface()
         ctx.main.removeCallbacks(releaseIfDetached)
         dev.glassworks.engine.vitro.ui.LayerPool.liftLayersAbove(this)
     }
 
     override fun onDetachedFromWindow() {
+        loading?.detach()
         viewport.detach()
         super.onDetachedFromWindow()
         // A card that left the tree is gone, unless it comes back before the next turn of the main loop (a layout that
@@ -327,9 +401,10 @@ class IframeCardView(
         }.getOrDefault(url)
 
         /** The wrapper reports its own load and visibility at its local slot, without reading the frame. */
-        fun islandHtml(url: String, sandbox: String?, allow: String): String {
+        fun islandHtml(url: String, sandbox: String?, allow: String, background: Int? = null): String {
             fun attr(s: String) = WebIslandCardView.htmlAttr(s)
             val sandboxAttr = sandbox?.let { " sandbox=${attr(it)}" }.orEmpty()
+            val bg = background?.let { String.format(java.util.Locale.ROOT, "#%06x", it and 0xFFFFFF) } ?: "transparent"
             return """
 <!DOCTYPE html>
 <html>
@@ -337,7 +412,7 @@ class IframeCardView(
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <style>
-html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: transparent; }
+html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: $bg; }
 iframe { position: absolute; top: 0; left: 0; width: 100%; height: 100%; border: none; }
 </style>
 </head>
@@ -360,13 +435,18 @@ document.addEventListener("visibilitychange", reportVisible);
 
 internal object IframeCardSpec : CardSpec(
     type = "iframe",
+    configError = { SmallCardConfigs.iframeError(raw) },
     build = {
-        SmallCardConfigs.iframeError(card)?.let { HaErrorCardView(ctx, it) }
-            ?: IframeCardView(ctx, card, fillViewport, adopted = adoptIsland(IframeCardView.keyFor(ctx, card, fillViewport)))
+        IframeCardView(ctx, card, fillViewport, adopted = adoptIsland(IframeCardView.keyFor(ctx, card, fillViewport)))
     },
-    masonry = MasonrySize.Live { 1 + (raw.truthyText("aspect_ratio")?.replace("%", "")?.toDoubleOrNull() ?: 50.0) / 25 },
+    masonry = MasonrySize.Live {
+        val percent = if (revisedEstimates) PictureAspect.percentage(raw.opt("aspect_ratio"))
+            else raw.truthyText("aspect_ratio")?.replace("%", "")?.toDoubleOrNull()
+        1 + (percent ?: 50.0) / 25
+    },
     // hui-iframe-card: the section's full width, 4 rows.
-    gridDefaults = { HaGridSize(12, 4) },
+    gridDefaults = { HaGridSize(null, 4) },
+    gridMinimums = { HaGridSize(3, 2) },
     fullHeight = true,
     // Native, but its page is a web page: it takes a browser session, as HA's iframe does.
     optionCheck = { notes += CompatChecker.IFRAME_ISLAND },

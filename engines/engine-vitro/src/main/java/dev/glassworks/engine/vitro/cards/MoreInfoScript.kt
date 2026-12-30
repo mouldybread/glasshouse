@@ -21,9 +21,11 @@ import dev.glassworks.engine.vitro.model.text
 import dev.glassworks.engine.vitro.ui.A11yRole
 import dev.glassworks.engine.vitro.ui.CardSurface
 import dev.glassworks.engine.vitro.ui.MdiIconView
+import dev.glassworks.engine.vitro.ui.MirrorLinearLayout
 import dev.glassworks.engine.vitro.ui.VitroAccess
 import dev.glassworks.engine.vitro.ui.VitroCardContext
 import dev.glassworks.engine.vitro.ui.pageRtl
+import dev.glassworks.i18n.Catalog
 import dev.glassworks.ui.Inter
 import org.json.JSONObject
 
@@ -32,9 +34,12 @@ internal object MoreInfoScriptPresenter : MoreInfoPresenter {
     override val domains = setOf("script")
     override val padding = MoreInfoPadding.CONTENT
 
+    private val T = Catalog("vitro")
+    fun fieldsReason(): String = T("vitro.handoff.script_fields")
+
     fun handOffReason(service: JSONObject?): String? = when {
         service == null -> "Script action unavailable"
-        EntityRowControls.hasFields(service) -> "More Info of a script with fields"
+        ScriptServices.hasFields(service) -> fieldsReason()
         service.text("description") != null -> "Script with a Markdown description"
         else -> null
     }
@@ -60,7 +65,7 @@ internal object MoreInfoScriptPresenter : MoreInfoPresenter {
 
         val cancel = ScriptButton(ctx, "mdi:stop")
         val run = ScriptButton(ctx, "mdi:play")
-        val group = LinearLayout(ctx.context)
+        val group = MirrorLinearLayout(ctx.context)
         group.addView(cancel, LayoutParams(0, MATCH_PARENT, 1f).apply { marginEnd = ctx.px(12f) })
         group.addView(run, LayoutParams(0, MATCH_PARENT, 1f))
         host.body.addView(group, LayoutParams(MATCH_PARENT, ctx.px(40f)))
@@ -76,8 +81,8 @@ internal object MoreInfoScriptPresenter : MoreInfoPresenter {
             if (!canRun(ctx.store[entityId])) return@setOnGuardedClick
             // A reload may have added a form since the dialog opened.
             val epoch = runEpoch
-            EntityRowControls.scriptService(ctx, entityId) { name, service ->
-                if (epoch != runEpoch || host.isDismissed || !canRun(ctx.store[entityId])) return@scriptService
+            ScriptServices.of(ctx, entityId) { name, service ->
+                if (epoch != runEpoch || host.isDismissed || !canRun(ctx.store[entityId])) return@of
                 val reason = handOffReason(service)
                 if (reason != null) host.inFrontend(entityId, "info", reason)
                 else ctx.callService("script", name, null, null)
@@ -154,10 +159,12 @@ private class ScriptButton(private val ctx: VitroCardContext, name: String) : Li
         super.onLayout(changed, l, t, r, b)
         // ha-control-button centers the icon, gap and unrounded label advance as one flex group.
         val rtl = pageRtl(this)
-        val slot = icon.width + (icon.layoutParams as LayoutParams).marginEnd
+        val gap = (icon.layoutParams as LayoutParams).marginEnd
+        val slot = icon.width + gap
         val advance = label.centerRunAt((width + if (rtl) -slot else slot) / 2f)
         val start = (width - slot - advance) / 2f
-        val x = if (rtl) width - start - icon.width else start
+        // Its `margin-right: 4px` is on that side in both, so in RTL it's beyond the icon, and the label is right beside it.
+        val x = if (rtl) width - start - slot else start
         icon.offsetLeftAndRight(Math.round(x) - icon.left)
         // A label Android's ellipsis cuts fills the room beside the icon's slot, where the row put it (centerRunAt leaves
         // it there): right of the slot. In RTL the icon is at the right end, so the label moves left by the slot.

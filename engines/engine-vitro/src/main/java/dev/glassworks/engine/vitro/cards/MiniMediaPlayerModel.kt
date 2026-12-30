@@ -41,8 +41,10 @@ internal class MmpConfig(private val raw: JSONObject) {
     val jumpAmount: Double = number(raw.opt("jump_amount"))?.takeIf { it != 0.0 && !it.isNaN() } ?: 10.0
     /** config.ts:33: `toggle_power: true` unless the config says otherwise. */
     val togglePower: Boolean = if (raw.has("toggle_power")) truthy(raw.opt("toggle_power")) else true
-    /** The card's own scale: `--mmp-unit` is `40 * scale` px (main.ts:349-352); 1 without one. */
-    val scale: Double = number(raw.opt("scale"))?.takeIf { it > 0.0 } ?: 1.0
+    /** The card's own scale: `--mmp-unit` is `40 * scale` px (main.ts:349-352); null without one: the theme's ([MmpTheme.scale]). */
+    val scale: Double? = number(raw.opt("scale"))?.takeIf { it > 0.0 }
+    /** The picture behind the card (main.ts:271-277 renderBackground). */
+    val background: String? = text(raw.opt("background"))
     val tapAction: JSONObject = raw.optJSONObject("tap_action") ?: JSONObject().put("action", "more-info")
     private val hideRaw: JSONObject = raw.optJSONObject("hide") ?: JSONObject()
     private val idleView: JSONObject? = raw.optJSONObject("idle_view")
@@ -66,7 +68,29 @@ internal class MmpConfig(private val raw: JSONObject) {
         }
     }
 
-    /** The tap as an HA action; handleClick.js reads a `url` action's `url` where HA's actions read `url_path`. */
+    /** The speakers to list, by id, each with the name the config gives it. */
+    val speakers: List<Pair<String, String>> = objects(speakerGroup.optJSONArray("entities")).mapNotNull { o ->
+        text(o.opt("entity_id"))?.let { it to MmpPlayer.jsString(o.opt("name")).orEmpty() }
+    }
+    /** `group_mgmt_entity`: the player whose group is listed, counted and changed instead of the card's. */
+    val groupManager: String? = text(speakerGroup.opt("group_mgmt_entity"))
+    val groupExpanded: Boolean = truthy(speakerGroup.opt("expanded"))
+    /** Whether the list can show: its button needs a speaker, but opened from the start it shows without one too. */
+    val hasGroupList: Boolean = speakers.isNotEmpty() || groupExpanded
+    val groupIcon: String = text(speakerGroup.opt("icon")) ?: "mdi:speaker-multiple"
+    private val supportsMaster: Boolean = groupPlatform != "squeezebox" && (!speakerGroup.has("supports_master") || truthy(speakerGroup.opt("supports_master")))
+
+    /** The group [player] reports ([MmpPlayer.group]), as the speaker list changes it. */
+    fun groupOf(player: MmpPlayer): MmpGroup = MmpGroup(player.id, player.group, groupPlatform, supportsMaster)
+
+    val shortcuts: MmpShortcuts? = raw.optJSONObject("shortcuts")?.let(::MmpShortcuts)
+    val tts: MmpTts? = raw.optJSONObject("tts")?.let(::MmpTts)
+
+    /**
+     * The tap as an HA action (src/utils/handleClick.js): `more-info`, `navigate`, `call-service` (`service` +
+     * `service_data`), and `url` (`url`, plus `new_tab` which maps to the panel's navigation). Any other or missing
+     * action does nothing (`none`).
+     */
     fun tapActionJson(): JSONObject {
         val t = tapAction
         val none = JSONObject().put("action", "none")
@@ -75,11 +99,22 @@ internal class MmpConfig(private val raw: JSONObject) {
         // read is null-aware: Android's optString writes JSON null as "null" (#1659).
         val action = text(t.opt("action")) ?: return none
         return when (action) {
-            // handleClick.js:20 and 35: no path, no url, no action.
+            // handleClick.js:20, 27 and 35: missing path, service or url does nothing.
             "navigate" -> text(t.opt("navigation_path"))?.let { JSONObject().put("action", "navigate").put("navigation_path", it) } ?: none
+            "call-service" -> {
+                val rawSvc = text(t.opt("service")) ?: return none
+                val parts = rawSvc.split('.', limit = 3)
+                if (parts.size < 2 || parts[0].isEmpty() || parts[1].isEmpty()) return none
+                // handleClick.js:28-30: `const [domain, service] = actionConfig.service.split('.', 2);`
+                // `const serviceData = { ...actionConfig.service_data };`
+                val out = JSONObject().put("action", "call-service").put("service", "${parts[0]}.${parts[1]}")
+                val data = t.optJSONObject("service_data")
+                out.put("service_data", if (data != null) JSONObject(data.toString()) else JSONObject())
+            }
             "url" -> text(t.opt("url"))?.let { JSONObject().put("action", "url").put("url_path", it) } ?: none
             "more-info" -> JSONObject().put("action", "more-info").also { o -> text(t.opt("entity"))?.let { o.put("entity", it) } }
-            else -> t
+            // handleClick.js has no default branch: unknown actions (e.g. "none", "toggle") are no-ops.
+            else -> none
         }
     }
 
@@ -101,6 +136,8 @@ internal class MmpConfig(private val raw: JSONObject) {
             "next" to false, "jump" to true, "state_label" to false, "progress" to false, "icon" to false, "name" to false,
             "info" to false,
         )
+
+        fun objects(a: JSONArray?): List<JSONObject> = if (a == null) emptyList() else (0 until a.length()).mapNotNull { a.optJSONObject(it) }
 
         /**
          * A string value, null for anything else, an empty string and JSON null. Android's `optString` writes JSON null
@@ -160,6 +197,8 @@ internal class MmpPlayer(val s: EntityState, private val c: MmpConfig) {
     /** `source_list`, a null entry kept null: dropdown.js draws it with no label, and picking it sends null. */
     val sources: List<String?> get() = (a["source_list"] as? List<*>)?.map { if (it == null || it == org.json.JSONObject.NULL) null else it.toString() } ?: emptyList()
     val source: String get() = (a["source"] as? String) ?: ""
+    /** model.ts:150 `getAttribute`. */
+    fun attribute(name: String): Any? = a[name]
     val picture: String? get() = (a["entity_picture_local"] as? String)?.ifEmpty { null } ?: (a["entity_picture"] as? String)?.ifEmpty { null }
 
     /** model.ts:157-159: the art shows while the player is active, and not with `artwork: none`. */
@@ -197,10 +236,11 @@ internal class MmpPlayer(val s: EntityState, private val c: MmpConfig) {
     }
     val supportsPrev: Boolean get() = featureBit(16)
     val supportsNext: Boolean get() = featureBit(32)
-    val supportsShuffle: Boolean get() = "shuffle" in a && a["shuffle"] != null
-    val supportsRepeat: Boolean get() = "repeat" in a && a["repeat"] != null
-    val supportsMute: Boolean get() = "is_volume_muted" in a && a["is_volume_muted"] != null
-    val supportsVolumeSet: Boolean get() = "volume_level" in a && a["volume_level"] != null
+    // model.ts:223-237 tests for undefined. A present null still provides the control.
+    val supportsShuffle: Boolean get() = "shuffle" in a
+    val supportsRepeat: Boolean get() = "repeat" in a
+    val supportsMute: Boolean get() = "is_volume_muted" in a
+    val supportsVolumeSet: Boolean get() = "volume_level" in a
 
     /** model.ts:83-89 and 141-149: the group's members, for `speaker_group` (its count and `sync_volume`). */
     val group: List<String>
@@ -256,7 +296,6 @@ internal class MmpPlayer(val s: EntityState, private val c: MmpConfig) {
     fun setSource(source: String?): Call = call("select_source", "source" to (source ?: org.json.JSONObject.NULL))
     fun play(): Call = call("media_play")
     fun pause(): Call = call("media_pause")
-    fun playPause(): Call = call("media_play_pause")
     fun playStop(): Call = if (!isPlaying) call("media_play") else call("media_stop")
     fun next(): Call = call("media_next_track")
     fun prev(): Call = call("media_previous_track")
@@ -288,7 +327,7 @@ internal class MmpPlayer(val s: EntityState, private val c: MmpConfig) {
     fun seek(position: Double): Call = call("media_seek", "seek_position" to position)
 
     /** model.ts:346-367: with `sync_volume` each configured member at the volume plus its offset, else this player. */
-    fun setVolume(volume: Double): List<Call> = if (c.syncVolume && c.groupEntities.isNotEmpty()) {
+    fun setVolume(volume: Double): List<Call> = if (c.syncVolume) {
         group.mapNotNull { member ->
             val conf = c.groupEntities.firstOrNull { it.first == member } ?: return@mapNotNull null
             var v = volume

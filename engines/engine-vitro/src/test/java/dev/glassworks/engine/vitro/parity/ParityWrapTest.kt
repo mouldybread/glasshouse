@@ -153,6 +153,16 @@ class ParityWrapTest {
         assertEquals(emptyList<String>(), wraps(measure(2, ha(SENSOR, height(tv, 2), vitro, lh = tv.lineHeight))))
     }
 
+    /** A break only the layout has (an address's, a hyphenated state's) isn't one of the text's characters (#4110). */
+    @Test
+    fun aBreakPutInByTheLayoutIsntReadAsText() {
+        fun at(text: String, shown: String) = ParityViews.withBreaks(text, shown)?.toList()
+        assertEquals(listOf(0, 1, 2, 4, 5), at("a-lam", "a-l\nam"))
+        assertEquals(listOf(0, 1, 3, 4), at("a-la", "a-\u200bla"))
+        assertEquals("a line break of the text's own stays its own", listOf(0, 1, 3), at("a\nb", "a\n\u200bb"))
+        for (other in listOf("a-la", "a-lb\n", "a-\u2026la", "a- la")) assertEquals(other, null, at("a-la", other))
+    }
+
     @Test
     fun aVitroLineStartCountsInTheCollapsedTextAsHaRecordsIt() {
         // Vitro's source has runs of spaces (a template's output): its line starts are offsets into that source, and
@@ -328,6 +338,26 @@ class ParityWrapTest {
         assertEquals(emptyList<String>(), wraps(measure(3, ha(SENSOR, h, listOf(whole[0], whole[1] - 4), lh = clamp.lineHeight, shown = 2))))
         val earlier = wraps(measure(3, ha(SENSOR, h, listOf(wordBefore(SENSOR, whole[0]), whole[1]), lh = clamp.lineHeight, shown = 2))).single()
         assertTrue(earlier, "line 2" in earlier && "(2 line(s) vs 2)" in earlier)
+    }
+
+    /** A view that cuts its own text holds the "…" and nothing after it (GeckoWrapText): the matched text is longer than what it holds (#3798). */
+    @Test
+    fun aClampThatHoldsItsOwnEllipsisIsComparedByWhatItShows() {
+        val whole = wholeBreaks(SENSOR, 190)
+        assertEquals("the setup: three lines", 2, whole.size)
+        val at = SENSOR.substring(0, whole[1]).trimEnd().length - 4
+        val tv = label(SENSOR.substring(0, at) + "…", 190)
+        layout()
+        assertEquals("the setup: two lines, broken where the whole text is", listOf(whole[0]), vitroBreaks(tv))
+        val h = height(tv, 3)
+        fun differs(breaks: List<Int> = whole, cut: Int = at) = wraps(measure(5, ha(SENSOR, h, breaks, lh = tv.lineHeight, shown = 2, cut = cut)))
+        assertEquals(emptyList<String>(), differs())
+        val line = differs(breaks = listOf(wordBefore(SENSOR, whole[0]), whole[1])).single()
+        assertTrue(line, "line 2" in line)
+        val ellipsis = differs(cut = at - 6).single()
+        assertTrue(ellipsis, "ellipsis follows" in ellipsis)
+        // HA's box holds the hidden third line too, whose half would be 8 px of offset.
+        assertEquals("its middle is the two lines' that show", 0.0, measure(5, ha(SENSOR, h, whole, lh = tv.lineHeight, shown = 2, cut = at)).texts.single().dy!!, 1.0)
     }
 
     @Test
@@ -773,6 +803,74 @@ class ParityWrapTest {
         measure(3, ha(SENSOR, h, whole, lh = tv.lineHeight))
     }
 
+    @Test
+    fun anUnclippedNumeralRotated30DegreesIsJudgedAtItsRotatedScreenPlace() {
+        // An analog clock's rotated dial numeral fits completely inside its own TextView and every ancestor clip, so no
+        // rotated clip needs to be modelled: it is allowed and measured at its rotated screen bounding box.
+        val dial = FrameLayout(slot.context).apply {
+            clipChildren = false
+            clipToPadding = false
+        }
+        val tv = TextView(slot.context).apply {
+            text = "XII"
+            textSize = 14f
+            includeFontPadding = false
+        }
+        dial.addView(tv, FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT).apply {
+            leftMargin = 160
+            topMargin = 120
+        })
+        slot.addView(dial, FrameLayout.LayoutParams(360, 360))
+        layout()
+        tv.pivotX = tv.width / 2f
+        tv.pivotY = tv.height / 2f
+        tv.rotation = 30f
+
+        val bitmap = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
+        try {
+            val render = VitroRender(bitmap, 1f, listOf(CssRect(0.0, 0.0, 480.0, 600.0)), listOf(slot), slot, emptyList(), emptyList(), emptyList())
+            val vt = render.texts(0).single()
+            val (rx, rCenter, rSize) = render.rangeMetrics(vt, vt.offsets.first(), vt.offsets.last())
+            val fm = vt.paint.fontMetrics
+            val unrotatedLeft = 160f + vt.originX + vt.layout!!.getLineLeft(0)
+            val unrotatedRight = 160f + vt.originX + vt.layout.getLineRight(0)
+            val unrotatedTop = 120f + vt.originY + vt.layout.getLineBaseline(0) + fm.ascent
+            val unrotatedBottom = 120f + vt.originY + vt.layout.getLineBaseline(0) + fm.descent
+            val expected = android.graphics.RectF(unrotatedLeft, unrotatedTop, unrotatedRight, unrotatedBottom).also { rect ->
+                android.graphics.Matrix().apply { setRotate(30f, 160f + tv.width / 2f, 120f + tv.height / 2f) }.mapRect(rect)
+            }
+            assertEquals("rotated left edge in screen px", expected.left.toDouble(), rx, 0.2)
+            assertEquals("rotated vertical center in screen px", ((expected.top + expected.bottom) / 2f).toDouble(), rCenter, 0.2)
+            assertTrue("30° rotation shifts the bounding box left edge", unrotatedLeft - rx > 1.0)
+            assertEquals(14.0, rSize, 0.1)
+
+            val h = (expected.bottom - expected.top).toDouble()
+            val haNum = ha("XII", h, lh = tv.lineHeight)
+                .put("x", expected.left.toDouble())
+                .put("y", expected.top.toDouble())
+                .put("w", (expected.right - expected.left).toDouble())
+            val m = measure(3, haNum)
+            assertEquals(emptyList<String>(), m.over(Threshold()))
+            val check = m.texts.single()
+            assertTrue("horizontal offset within 0.5 px: ${check.dx}", kotlin.math.abs(check.dx ?: 99.0) <= 0.5)
+            assertTrue("vertical offset within 0.5 px: ${check.dy}", kotlin.math.abs(check.dy ?: 99.0) <= 0.5)
+
+            // As soon as a parent clip cuts into the 30°-rotated bounding box, the harness must throw again.
+            slot.removeAllViews()
+            val tightBox = FrameLayout(slot.context).apply { clipChildren = false }
+            val outer = FrameLayout(slot.context) // clipChildren = true
+            (tv.parent as? android.view.ViewGroup)?.removeView(tv)
+            tightBox.addView(tv, FrameLayout.LayoutParams(tv.width, tv.height))
+            outer.addView(tightBox, FrameLayout.LayoutParams(tv.width, tv.height).apply { leftMargin = 160; topMargin = 120 })
+            slot.addView(outer, FrameLayout.LayoutParams(360, 360))
+            layout()
+            val clipped = assertThrows(IllegalStateException::class.java) { measure(3, haNum) }
+            assertTrue(clipped.message, "rotated clip not modelled" in clipped.message.orEmpty())
+        } finally {
+            bitmap.recycle()
+        }
+    }
+
     /**
      * HA's Hebrew number format puts a left-to-right mark before a negative number ("\u200e-19.4 °C"), and Vitro's text
      * holds it too. Neither engine draws it: the reader leaves bidi controls out of Vitro's text, and of HA's, so the run
@@ -822,6 +920,135 @@ class ParityWrapTest {
         assertTrue(reason, "line 1's ellipsis" in reason && "in HA, no ellipsis in Vitro" in reason)
         // Both cut it bare: nothing to compare.
         assertEquals(emptyList<String>(), cut(null))
+    }
+
+    @Test
+    fun anEllipsisVitroPlacesItselfIsComparedToo() {
+        // GeckoCutText shows "Livi…" as its own text where Android's cut isn't Gecko's: the layout reports no ellipsis.
+        val name = label(SENSOR, 300) {
+            maxLines = 1
+            transformationMethod = object : android.text.method.TransformationMethod {
+                override fun getTransformation(source: CharSequence, view: View?): CharSequence = source.subSequence(0, minOf(9, source.length)).toString() + "…"
+                override fun onFocusChanged(v: View?, t: CharSequence?, focused: Boolean, direction: Int, r: android.graphics.Rect?) = Unit
+            }
+        }
+        layout()
+        assertEquals("the setup: no ellipsis of Android's", null, vitroCut(name, 0))
+        fun cut(cut: Int?) = wraps(measure(5, ha(SENSOR, C14, clipped = true, cut = cut)))
+        for (off in -1..1) assertEquals("HA's ellipsis $off from Vitro's", emptyList<String>(), cut(9 + off))
+        assertTrue("in Vitro" in cut(12).single())
+        assertTrue("no ellipsis in HA" in cut(null).single())
+    }
+
+    /** A text shown as [shown], as GeckoCutText shows a cut it makes itself: [getText] keeps the whole. */
+    private fun showing(value: String, width: Int, shown: String): TextView = label(value, width) {
+        maxLines = 1
+        // One line, however narrow the box. (A right-to-left line would start at the far end of the scrolled width.)
+        setHorizontallyScrolling(width < 100)
+        transformationMethod = object : android.text.method.TransformationMethod {
+            override fun getTransformation(source: CharSequence, view: View?): CharSequence = shown
+            override fun onFocusChanged(v: View?, t: CharSequence?, focused: Boolean, direction: Int, r: android.graphics.Rect?) = Unit
+        }
+    }
+
+    private fun geckoCut(value: String, width: Int, sizePx: Float = 14f) = dev.glassworks.engine.vitro.ui.GeckoCutText(slot.context).apply {
+        text = value
+        setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, sizePx)
+        includeFontPadding = false
+        maxLines = 1
+        ellipsize = TextUtils.TruncateAt.END
+        slot.addView(this, FrameLayout.LayoutParams(width, 300))
+    }
+
+    @Test
+    fun aBoxTooNarrowForAnEllipsisHasNoneOnAPanel() {
+        // #5245: Chromium keeps the "…" in a box no character fits beside, Gecko drops it and clips the text there.
+        val name = "Office Blind"
+        fun cut(cut: Int?) = measure(5, ha(name, C14, clipped = true, cut = cut)).let { m ->
+            assertTrue("the setup: the name is found", m.texts.single().sizeVitro != null)
+            wraps(m)
+        }
+        val narrow = geckoCut(name, 13)
+        layout()
+        assertFalse("the setup: Vitro draws none, as the panel", '…' in narrow.layout.text || narrow.layout.getEllipsisCount(0) > 0)
+        for (at in 0..1) assertEquals("HA's first $at character(s) and a cut …", emptyList<String>(), cut(at))
+        // A cut that's no place in the text is a reference written wrong, also here.
+        for (wrong in listOf(-1, name.length + 1)) assertTrue("past its" in cut(wrong).single())
+        // Where HA has room for more, Vitro's box is what's too narrow.
+        assertTrue("no ellipsis in Vitro" in cut(2).single())
+        assertTrue("no ellipsis in Vitro" in cut(7).single())
+    }
+
+    @Test
+    fun anEllipsisThatFitsStillHasToBeDrawn() {
+        // "O" (9.6 px) and "…" (9.4 px) fit in 20 px: a panel draws both, so a bare cut in Vitro fails.
+        val bare = label("Office Blind", 20) { isSingleLine = true; ellipsize = null }
+        layout()
+        assertEquals("the setup: Vitro cuts it bare", null, vitroCut(bare, 0))
+        val reason = wraps(measure(5, ha("Office Blind", C14, clipped = true, cut = 1))).single()
+        assertTrue(reason, "no ellipsis in Vitro" in reason)
+    }
+
+    @Test
+    fun anEllipsisNoPanelDrawsFails() {
+        // Vitro's "…" where Gecko drops it, also when it's cut where Chromium's is: Chromium draws one no panel does, so
+        // the same cut on both sides doesn't make it right.
+        for (shown in listOf("O…", "…")) {
+            slot.removeAllViews()
+            showing("Office Blind", 13, shown)
+            for (cut in 0..1) {
+                val reason = wraps(measure(5, ha("Office Blind", C14, clipped = true, cut = cut))).single()
+                assertTrue(reason, "no room for one on a panel" in reason)
+            }
+        }
+    }
+
+    @Test
+    fun theNarrowBoxRuleFollowsTheMeasuredWidthsAtEveryDensity() {
+        for (density in listOf(1f, 1.33f, 1.5f, 2f, 2.625f)) for (value in listOf("Office Blind", "Wide", "iPad", "21.5 °C")) {
+            var rooms = 0
+            for (width in 4..70) {
+                slot.removeAllViews()
+                val view = geckoCut(value, width, 14 * density)
+                layout()
+                val vt = VitroText(view, view.text, view.layout, 0f, 0f, view.paint, value, IntArray(value.length) { it })
+                val narrow = PanelEllipsis.tooNarrow(vt, density)
+                val kept = dev.glassworks.engine.vitro.ui.GeckoTextCut.keep(value, view.paint, width.toFloat(), density)
+                assertEquals("“$value” in $width px at $density", kept == dev.glassworks.engine.vitro.ui.GeckoTextCut.CLIP, narrow)
+                if (!narrow) rooms++
+                view.afterInline = true
+                assertFalse("beside an icon", PanelEllipsis.tooNarrow(vt, density))
+            }
+            assertTrue("both sides of the rule: $rooms", rooms in 1..66)
+        }
+    }
+
+    @Test
+    fun anEllipsisThatLeavesTheMiddleOutIsReadInMixedDirections() {
+        // #5245: a right-to-left line cuts the English run at its left, its first letters. The capture records the end of what shows.
+        val name = "עוצמה Turbo 2 גבוהה"
+        fun cut(value: String, shown: String, cut: Int?): List<String> {
+            slot.removeAllViews()
+            showing(value, 300, shown)
+            val m = measure(5, ha(value, C14, clipped = true, cut = cut))
+            assertTrue("the setup: “$value” is found", m.texts.single().sizeVitro != null)
+            return wraps(m)
+        }
+        for (off in -1..1) assertEquals(emptyList<String>(), cut(name, "עוצמה \u200erbo 2…", 13 + off))
+        assertTrue("in Vitro" in cut(name, "עוצמה \u200erbo 2…", 9).single())
+        // Its mirror: a left-to-right line cuts the Hebrew run at its right, its first letters, so its last ones show.
+        val mirror = "Room המטבח הגדול"
+        for (shown in listOf("\u200eRoom \u200fגדול…", "Room \u200fגדול…")) assertEquals(emptyList<String>(), cut(mirror, shown, mirror.length))
+        assertTrue("in Vitro" in cut(mirror, "Room \u200fגדול…", 5).single())
+        assertTrue("no ellipsis in HA" in cut(mirror, "Room \u200fגדול…", null).single())
+        // A "…" that's really missing fails, in mixed and in plain text.
+        for ((value, shown) in listOf(name to "עוצמה \u200erbo 2", mirror to "Room \u200fהגד", "Living Room Temperature" to "Living Roo")) {
+            val reason = cut(value, shown, 10).single()
+            assertTrue(reason, "no ellipsis in Vitro" in reason)
+        }
+        // A piece that isn't in the text, or is there twice, is no cut of it.
+        assertTrue("no ellipsis in Vitro" in cut(name, "עוצמה \u200exyz…", 13).single())
+        assertTrue("no ellipsis in Vitro" in cut("אב Turbo Turbo גד", "אב \u200erbo…", 8).single())
     }
 
     @Test

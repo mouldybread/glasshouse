@@ -12,6 +12,7 @@ import dev.glassworks.engine.vitro.data.EntityStore
 import dev.glassworks.engine.vitro.model.LovelaceParser
 import dev.glassworks.engine.vitro.theme.ThemeCatalog
 import dev.glassworks.engine.vitro.theme.ThemeResolver
+import dev.glassworks.engine.vitro.ui.GridCardLayout
 import dev.glassworks.engine.vitro.ui.VitroCardContext
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -94,10 +95,64 @@ class MushroomTemplateHeightTest {
 
     @Test
     fun aVerticalCardStretchedByItsNeighborCentersItsMarginBox() {
-        // The neighbor in the grid row makes this card 189 px tall; its 153 px margin box (154 less the 1 px margin on
-        // the far side) centers at 18 px, and so does the padded card's content: the two cards' icons line up.
+        // mushroom-template-vertical-grid, w498 at 1.5x. The padded neighbor sets a 189.2 px track.
+        // Both rows start at 17.5 px, snapped to 18. Passing just the rounded 189 loses the tie.
+        val grid = GridCardLayout(activity, columns = 2, gap = 12, square = false)
+        activity.setContentView(grid)
+        val cards = listOf(verticalWithPadding, verticalPlain).map { json ->
+            val cfg = LovelaceParser.parseCard(JSONObject(json))
+            TileCardView(ctx(), cfg).also {
+                grid.addView(it)
+                it.applyCardMod(cfg)
+            }
+        }
+        ShadowLooper.idleMainLooper()
+        grid.measure(View.MeasureSpec.makeMeasureSpec(747, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED))
+        grid.layout(0, 0, 747, grid.measuredHeight)
+        assertEquals(189.2f, grid.exactHeightPx, 0.001f)
+        for (card in cards) {
+            assertEquals(189, card.height)
+            val template = requireNotNull(card.mushroom)
+            assertEquals(18, template.row.top)
+            val shape = android.graphics.Rect()
+            template.avatar.getDrawingRect(shape)
+            card.offsetDescendantRectToMyCoords(template.avatar, shape)
+            assertEquals(33, shape.top)
+        }
+    }
+
+    @Test
+    fun aWholePixelSlotCentersTheUnroundedVerticalContent() {
+        // Without a grid fraction the slot really is 189 px. The 102.8 CSS px content is 154.2 px,
+        // so its top is (189 - 154.2) / 2 = 17.4, snapped to 17.
         val card = laidOut(verticalPlain, 367, 189)
         assertEquals(189, card.measuredHeight)
-        assertEquals(18, card.mushroom!!.row.top)
+        assertEquals(17, card.mushroom!!.row.top)
+    }
+
+    /**
+     * Device parity run, `x-census-mushroom-template-cardmod-nav-vertical` (density 1.5): two grid rows with 8 px of card_mod
+     * padding leave the content 2 px short. The icon keeps its place, centered 52 px down, and the name at 117.
+     */
+    @Test
+    fun aTightVerticalCardInAGridKeepsItsIconUp() {
+        val cfg = LovelaceParser.parseCard(JSONObject("""{"type": "custom:mushroom-template-card", "layout": "vertical", "icon": "mdi:floor-plan", "primary": "Rooms",
+            "card_mod": {"style": "ha-card { border: none !important; padding: 8px 2px !important; }"}}"""))
+        val page = ctx()
+        val c = TileCardView(VitroCardContext(page.session, page.scope.forChild(emptyMap(), "grid")), cfg)
+        activity.setContentView(c)
+        c.applyCardMod(cfg)
+        ShadowLooper.idleMainLooper()
+        repeat(2) {
+            c.measure(View.MeasureSpec.makeMeasureSpec(747, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(180, View.MeasureSpec.EXACTLY))
+            c.layout(0, 0, 747, 180)
+        }
+        fun middle(v: View): Float {
+            val r = android.graphics.Rect().also { v.getDrawingRect(it); c.offsetDescendantRectToMyCoords(v, it) }
+            return r.exactCenterY() + v.translationY + ((v.parent as View).parent as View).translationY
+        }
+        assertEquals("the icon", 52f, middle(c.mushroom!!.avatar), 2.5f)
+        assertEquals("the name", 117f, middle(c.mushroom!!.primary), 2.5f)
     }
 }

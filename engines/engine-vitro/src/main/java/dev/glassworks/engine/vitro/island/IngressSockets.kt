@@ -31,7 +31,7 @@ import javax.net.ssl.SSLSocketFactory
  * Assistant's own scheme, host and port ([home], the configured origin, checked by [IslandIngressServer.haHome]), with
  * the page's `ingress_session` cookie and nothing else: no other cookie, no token, no Origin.
  *
- * Over TLS as the app's own WebSocket to Home Assistant goes (the core's WsClient, HaWsTransport): the connection from
+ * Over TLS as the app's own WebSocket to Home Assistant goes (sendspin's WsClient, HaWsTransport): the connection from
  * [HappyEyeballs], HttpsURLConnection's socket factory (the app's trust, [dev.glassworks.platform.HttpsTrust]'s roots
  * with the system's and the user's CAs), the host name checked in the handshake where Android can (API 24) and by the
  * default HostnameVerifier after it in any case. Plain `ws` only to a Home Assistant configured as plain `http`.
@@ -161,7 +161,7 @@ internal class IngressSockets(
         if (!https) return raw
         try {
             val tls = tlsFactory().createSocket(raw, host, port, true) as SSLSocket
-            if (!dev.glassworks.platform.HaTls.applies(host)) Platform.checkHostInHandshake(tls)
+            Platform.checkHostInHandshake(tls)
             tls.soTimeout = HANDSHAKE_TIMEOUT_MS
             tls.startHandshake()
             if (!verifier().verify(host, tls.session)) {

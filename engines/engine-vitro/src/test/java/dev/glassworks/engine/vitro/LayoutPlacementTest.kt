@@ -53,6 +53,12 @@ class LayoutPlacementTest {
         assertEquals(listOf(0 to 0), HaCssGrid.place(12, listOf(24 to 1)))
     }
 
+    @Test fun densePlacementLooksFromTheStartForEachItem() {
+        assertEquals(listOf(0 to 0, 1 to 0, 0 to 2, 1 to 2), HaCssGrid.place(3, listOf(2 to 1, 2 to 1, 1 to 1, 1 to 1), dense = true))
+        assertEquals("a hole too small stays", listOf(0 to 0, 1 to 0, 2 to 0), HaCssGrid.place(3, listOf(2 to 1, 2 to 1, 2 to 1), dense = true))
+        assertEquals("rows too", listOf(0 to 0, 0 to 1, 2 to 0, 1 to 1), HaCssGrid.place(2, listOf(1 to 2, 1 to 1, 2 to 1, 1 to 1), dense = true))
+    }
+
     @Test fun rowsASpanningCardCrossesGrowOnlyWhereTheyHaveRoom() {
         // HA's r-subview-room on the S1: heading 25.6 px (26 here), then the rows the light and the cover span. The
         // 2-row light (120 px) gets its second row from the row nothing else sizes, so the 1-row light's row stays 56
@@ -175,8 +181,9 @@ class LayoutPlacementTest {
         assertEquals(HaGridSize(12, 1, 0.8), sep)
         val stack = card("""{"type": "custom:bubble-card", "card_type": "horizontal-buttons-stack"}""")
         assertEquals(HaGridSize(12, 1, 1.3), HaGridSize.of(stack, null, JSONObject("""{"columns": 12, "rows": 1.3}""")))
-        // Vitro's ports know neither: a Bubble card is the full width at its own height until its island answers.
-        assertEquals(HaGridSize(12, null), HaGridSize.of(separator, null, null))
+        // Vitro knows the separator's before its island answers (#3860). The stack is the full width at its own height until then.
+        assertEquals(sep, HaGridSize.of(separator, null, null))
+        assertEquals(HaGridSize(12, null), HaGridSize.of(stack, null, null))
         // A card that answers nothing gets computeCardGridSize's defaults; the config's grid_options still win, key by key.
         assertEquals(HaGridSize(12, null), HaGridSize.of(separator, null, JSONObject()))
         val sized = card("""{"type": "custom:bubble-card", "card_type": "separator", "grid_options": {"rows": 2}}""")

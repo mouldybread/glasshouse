@@ -16,19 +16,27 @@ import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
+import dev.glassworks.engine.vitro.MoreInfoKind
 import dev.glassworks.engine.vitro.cards.MediaControlCardView as Player
 import dev.glassworks.engine.vitro.data.EntityState
 import dev.glassworks.engine.vitro.data.HaChange
 import dev.glassworks.engine.vitro.data.HaFormat
 import dev.glassworks.engine.vitro.data.HaRelease
 import dev.glassworks.engine.vitro.data.HaText
+import dev.glassworks.engine.vitro.ui.BigPictures
+import dev.glassworks.engine.vitro.ui.GeckoCutText
 import dev.glassworks.engine.vitro.ui.MdiIconView
+import dev.glassworks.engine.vitro.ui.PictureBox
+import dev.glassworks.engine.vitro.ui.SizedPicture
 import dev.glassworks.engine.vitro.ui.VitroCardContext
+import dev.glassworks.engine.vitro.ui.displayHeightPx
+import dev.glassworks.engine.vitro.ui.displayWidthPx
 import dev.glassworks.ui.Inter
 import org.json.JSONObject
+import kotlin.math.max
 import kotlin.math.roundToInt
 
-/** HA's more-info-media_player (frontend 20261125.1). Browse and Join open separate dialogs in HA. */
+/** HA's more-info-media_player (frontend 20261125.1). Browse opens HA's own dialog, Join [GroupSpeakersDialog]. */
 internal object MoreInfoMediaPresenter : MoreInfoPresenter {
     override val domains = setOf("media_player")
     override val padding = MoreInfoPadding.CONTENT
@@ -45,7 +53,7 @@ internal object MoreInfoMediaPresenter : MoreInfoPresenter {
 }
 
 private class MediaDialog(private val host: MoreInfoHost, private val id: String) :
-    LinearLayout(host.ctx.context), MoreInfoBinding {
+    LinearLayout(host.ctx.context), LateStateBinding {
     private val ctx = host.ctx
     private val theme = ctx.theme
     private val gap = ctx.px(24f)
@@ -62,9 +70,21 @@ private class MediaDialog(private val host: MoreInfoHost, private val id: String
 
         override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
             // A theme font can replace the fallback after the sheet opens.
-            title.layoutParams.height = marqueeHeight(title)
-            artist.layoutParams.height = marqueeHeight(artist)
+            title.layoutParams.height = marqueeLine(title).first.roundToInt()
+            artist.layoutParams.height = marqueeLine(artist).first.roundToInt()
             super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+        }
+
+        override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
+            super.onLayout(changed, l, t, r, b)
+            // Each baseline snapped once, from the lines' exact heights one under the other (#4006).
+            var y = 8f * ctx.dp
+            for (text in listOf(title, artist)) {
+                if (text.visibility != VISIBLE) continue
+                val (height, baseline) = marqueeLine(text)
+                text.baselineAt((y + baseline).roundToInt())
+                y += height + 4f * ctx.dp
+            }
         }
     }
     private val position = MediaPosition(ctx) { call("media_seek", "seek_position", it) }
@@ -132,12 +152,12 @@ private class MediaDialog(private val host: MoreInfoHost, private val id: String
 
     // ha-marquee-text puts a normal-height inline block at vertical-align: middle. Its center
     // is half an x-height above the parent's baseline. The line must contain both boxes.
-    private fun marqueeHeight(text: android.widget.TextView): Int {
+    private fun marqueeLine(text: android.widget.TextView): Pair<Float, Float> {
         val fm = text.paint.fontMetrics
         val (line, above) = CssLineBoxSpan.normalLine(-fm.ascent, fm.descent, text.textSize)
         val xHeight = GeckoMiddleIcon.xHeight(text.paint)
         val shift = above - (line + xHeight) / 2f
-        return (line + kotlin.math.abs(shift)).roundToInt()
+        return line + kotlin.math.abs(shift) to above + shift.coerceAtLeast(0f)
     }
 
     private fun marquee(size: Float, color: Int, weight: Int) = cssText(ctx, size, color, weight).apply {
@@ -146,6 +166,7 @@ private class MediaDialog(private val host: MoreInfoHost, private val id: String
         marqueeRepeatLimit = -1
         isSelected = true
         gravity = Gravity.CENTER_VERTICAL
+        (this as? GeckoCutText)?.pageParagraph = true
     }
 
     // Keep focus and any active slider gesture through position, volume and metadata updates.
@@ -280,13 +301,13 @@ private class MediaDialog(private val host: MoreInfoHost, private val id: String
             add("mdi:stop", "media_stop")
         }
         if (s.supports(Player.BROWSE_MEDIA)) add("mdi:play-box-multiple", "browse_media") {
-            host.inFrontend(id, "info", "More Info: browse media in Home Assistant's media browser")
+            host.inFrontend(id, MoreInfoKind.BROWSE_MEDIA.key, "More Info: browse media in Home Assistant's media browser")
         }
         if (s.supports(Player.GROUPING)) {
             // The grouping button slots its own ha-svg-icon, which `.controls-row ha-svg-icon` colors
             // `--ha-color-on-neutral-quiet`; the others' icons sit in ha-icon-button's shadow root, in its color.
             val join = add("mdi:speaker-multiple", "join", theme.color("ha-color-on-neutral-quiet")) {
-                host.inFrontend(id, "info", "More Info: join media players in Home Assistant")
+                GroupSpeakersDialog.show(ctx, id)
             }
             if (controls.members > 1) join.addView(badge(controls.members), FrameLayout.LayoutParams(WRAP_CONTENT, ctx.px(16f), Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply {
                 topMargin = ctx.px(2f)
@@ -411,14 +432,13 @@ private class MediaDialog(private val host: MoreInfoHost, private val id: String
 /** The cover's box stays the same height when the art grows on play. A missing picture always uses the smaller size. */
 internal class MediaCover(
     private val ctx: VitroCardContext,
-    private val load: (String, ImageView, (Bitmap?) -> Unit) -> Unit = { url, view, done ->
-        ctx.loadImage(url, view, fullColor = true, done = done)
-    },
+    private val load: ((String, ImageView, (Bitmap?) -> Unit) -> Unit)? = null,
 ) : FrameLayout(ctx.context) {
-    private val small = resources.displayMetrics.heightPixels / ctx.dp <= 750f
+    private val small = resources.displayHeightPx / ctx.dp <= 750f
     val boxHeight = ctx.px(if (small) 120f else 320f)
     private val resting = ctx.px(if (small) 100f else 240f)
     private val radius = ctx.px(4f).toFloat()
+    private val corners = CssCorners.of(radius / ctx.dp)
     private val shadow = MediaCoverShadow(ctx.dp, radius)
     private val image = ImageView(context).apply { scaleType = ImageView.ScaleType.FIT_XY }
     private val note = MdiIconView(context).apply { setIcon("mdi:music-note", ctx.theme.secondaryTextColor) }
@@ -428,8 +448,16 @@ internal class MediaCover(
         addView(image, MATCH_PARENT, MATCH_PARENT)
         addView(note, LayoutParams(ctx.px(24f), ctx.px(24f), Gravity.CENTER))
     }
+    private val sized = SizedPicture(ctx, tile) {
+        val side = max(tile.width, tile.height).takeIf { it > 0 } ?: return@SizedPicture null
+        PictureBox(side, side, fills = true, most = max(resources.displayWidthPx, resources.displayHeightPx), maxPixels = BigPictures.MAX_CARD_PIXELS)
+    }
     private var url: String? = null
     private var generation = 0L
+
+    /** Currently shown cover bitmap (tests). */
+    internal var shownBitmapForTests: Bitmap? = null
+        private set
 
     init {
         addView(tile, LayoutParams(resting, resting, Gravity.CENTER))
@@ -462,15 +490,24 @@ internal class MediaCover(
         clear()
         url = next
         val request = generation
-        if (next != null) load(next, image) { bitmap ->
+        val onBitmap: (Bitmap?) -> Unit = { bitmap ->
             // Like an unchanged img src, a failed URL stays bound until the picture changes.
-            if (generation == request && bitmap != null) image.setImageDrawable(RoundedCoverDrawable(bitmap, radius))
+            if (generation == request && bitmap != null && !bitmap.isRecycled) {
+                shownBitmapForTests = bitmap
+                image.setImageDrawable(RoundedCoverDrawable(bitmap, ctx.dp) { corners })
+            }
+        }
+        if (next != null) {
+            val custom = load
+            if (custom != null) custom(next, image, onBitmap) else sized.load(next, done = onBitmap)
         }
     }
 
     fun clear() {
         generation++
         url = null
+        shownBitmapForTests = null
+        sized.clear()
         image.setImageDrawable(null)
     }
 }

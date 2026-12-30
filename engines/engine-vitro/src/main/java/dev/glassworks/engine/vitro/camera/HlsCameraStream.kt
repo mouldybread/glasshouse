@@ -5,6 +5,7 @@
 package dev.glassworks.engine.vitro.camera
 
 import android.content.Context
+import android.graphics.SurfaceTexture
 import android.os.Handler
 import android.os.SystemClock
 import android.view.TextureView
@@ -15,6 +16,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.Tracks
 import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultHttpDataSource
@@ -41,7 +43,8 @@ import java.util.concurrent.atomic.AtomicInteger
  *   fragment, not after ExoPlayer's default 2.5 s ([loadControl]). Where it starts is the live edge less the
  *   playlist's hold-back (LL-HLS's `PART-HOLD-BACK`, else three target durations), as hls.js's `liveSyncDurationCount`
  *   and its low-latency mode put it.
- * - Muted, as HA's cards are, and with the audio track off, so no audio decoder runs.
+ * - Muted, as HA's cards are, and with the audio track off, so no audio decoder runs and no output is open. Only a
+ *   two-way camera's More Info turns it on ([sound]).
  * - The picture draws in a [TextureView] on every Android version, not a SurfaceView: a panel whose screen is rotated
  *   (the S1's) has a composer that overlays only one video, so a surface per camera pushed the whole window onto the
  *   GPU at video rate and scrolling slowed down. It stays clear (alpha 0) until the first frame, so the card's still
@@ -81,8 +84,42 @@ class HlsCameraStream internal constructor(
     )
 
     private val appContext = context
-    private val output = TextureView(context).apply { alpha = 0f }
+    private val output: TextureView = object : TextureView(context) {
+        private var exoListener: SurfaceTextureListener? = null
+        private val bridge = object : SurfaceTextureListener {
+            override fun onSurfaceTextureAvailable(surface: SurfaceTexture, width: Int, height: Int) {
+                exoListener?.onSurfaceTextureAvailable(surface, width, height)
+                if (!closed) listener?.onSurfaceReady()
+            }
+
+            override fun onSurfaceTextureSizeChanged(surface: SurfaceTexture, width: Int, height: Int) {
+                exoListener?.onSurfaceTextureSizeChanged(surface, width, height)
+            }
+
+            override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean {
+                if (!closed) listener?.onSurfaceLost()
+                return exoListener?.onSurfaceTextureDestroyed(surface) ?: true
+            }
+
+            override fun onSurfaceTextureUpdated(surface: SurfaceTexture) {
+                exoListener?.onSurfaceTextureUpdated(surface)
+            }
+        }
+
+        init {
+            alpha = 0f
+            super.setSurfaceTextureListener(bridge)
+        }
+
+        override fun setSurfaceTextureListener(listener: SurfaceTextureListener?) {
+            exoListener = listener
+            super.setSurfaceTextureListener(bridge)
+        }
+
+        override fun getSurfaceTextureListener(): SurfaceTextureListener? = exoListener
+    }
     override val view: View get() = output
+    override val surfaceReady: Boolean get() = hasSurface(output)
 
     /** The frames the player handed the surface since [frameReport] last ran (its playback thread counts them). */
     private val framesPending = AtomicInteger(0)
@@ -110,6 +147,28 @@ class HlsCameraStream internal constructor(
     /** Read on the player's playback thread too: whether it wants each frame ([CameraStream.Listener.wantsFrames]). */
     @Volatile
     override var listener: CameraStream.Listener? = null
+
+    private val audio = object : CameraSound {
+        override var hasSound = false
+            set(value) {
+                if (field == value) return
+                field = value
+                onSound?.invoke()
+            }
+        override var muted = true
+            set(value) {
+                if (field == value) return
+                field = value
+                player?.let(::applySound)
+            }
+        override var onSound: (() -> Unit)? = null
+    }
+    override val sound: CameraSound get() = audio
+
+    private fun applySound(p: ExoPlayer) {
+        p.volume = if (audio.muted) 0f else 1f
+        p.trackSelectionParameters = p.trackSelectionParameters.buildUpon().setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, audio.muted).build()
+    }
 
     override var videoWidth = 0
         private set
@@ -197,6 +256,7 @@ class HlsCameraStream internal constructor(
         if (closed) return
         closed = true
         listener = null
+        audio.onSound = null
         disconnect()
     }
 
@@ -224,8 +284,7 @@ class HlsCameraStream internal constructor(
         url = playlist
         val p = newPlayer(appContext)
         player = p
-        p.volume = 0f
-        p.trackSelectionParameters = p.trackSelectionParameters.buildUpon().setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, true).build()
+        applySound(p)
         p.addListener(object : Player.Listener {
             override fun onRenderedFirstFrame() {
                 if (closed || gen != generation) return
@@ -237,6 +296,12 @@ class HlsCameraStream internal constructor(
                     // Off screen since before its first frame: it lets go of the view now that it has shown one.
                     applyOutput()
                 }
+            }
+
+            /** Its tracks, played or not: `_reportStreams`, which reads them off the playlist's codecs. */
+            override fun onTracksChanged(tracks: Tracks) {
+                if (closed || gen != generation || tracks.isEmpty) return
+                audio.hasSound = tracks.groups.any { it.type == C.TRACK_TYPE_AUDIO }
             }
 
             override fun onVideoSizeChanged(videoSize: VideoSize) {

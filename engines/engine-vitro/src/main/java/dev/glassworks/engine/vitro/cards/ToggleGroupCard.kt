@@ -13,7 +13,6 @@ import dev.glassworks.engine.vitro.ui.VitroCardContext
 import dev.glassworks.engine.vitro.ui.setGuardedClickListener
 import org.json.JSONArray
 import org.json.JSONObject
-import kotlin.math.roundToInt
 import dev.glassworks.engine.vitro.ui.HaGridSize
 
 /**
@@ -33,20 +32,25 @@ class ToggleGroupCardView(ctx: VitroCardContext, private val config: CardConfig)
         }
     }.orEmpty()
 
-    // Its row's margins lay the container out (below), so its lines keep the box the row gives them.
+    // Its row's margins lay the container out, so its lines keep the box the row gives them.
     override val containerLinesExact: Boolean get() = false
+
+    /**
+     * hui-toggle-group-card's own `ha-card { background: none; border: none; box-shadow: none }` (mod-card's has the same) is in
+     * an adopted sheet, which the cascade puts after card_mod's `<style>`: only an `!important` of card_mod's wins over it.
+     */
+    override fun withOwnCss(style: String?): String? = style?.let { "$it\n${ModCardView.NO_STYLE}" }
 
     init {
         // `background: none; border: none; box-shadow: none`. The tile container still sits a `--ha-card-border-width`
-        // out from the card's edges (`margin: calc(-1 * var(--ha-card-border-width, 1px))`), the border gone or not.
+        // out from the card's edges ([placeContainer]), the border gone or not.
         dropSurface()
         elevation = 0f
-        val out = -(ctx.theme.cardBorderWidthDp * ctx.dp).roundToInt()
-        (row.layoutParams as LayoutParams).setMargins(out, out, out, out)
         iconFrame.isClickable = true
-        applyHaRipple(iconFrame, 999f, ctx.theme.dark)
+        applyHaRipple(iconFrame, 999f, ctx.theme.dark) { ctx.tileIconCorners() }
         VitroAccess.role(iconFrame, A11yRole.BUTTON)
         iconFrame.setGuardedClickListener { toggle() }
+        ctx.onColors(iconView) { render() }
         entities.distinct().forEach { id -> observe(id) { render() } }
         render()
     }
@@ -65,11 +69,10 @@ class ToggleGroupCardView(ctx: VitroCardContext, private val config: CardConfig)
         setLines(title ?: label, if (title != null) label else null)
         val color = if (on.isEmpty()) null else HaStateColor.cssColor(ctx, config.raw.truthyText("color"))
             ?: HaStateColor.of(ctx, on.first())
-        paintIcon("mdi:power", color ?: ctx.theme.stateInactiveColor, withDisc = true)
+        paintIcon("mdi:power", color ?: ctx.colorOverride("state-inactive-color") ?: ctx.theme.stateInactiveColor, withDisc = true)
         val turnOn = on.isEmpty()
         iconFrame.contentDescription = when {
-            title != null -> if (turnOn) haUi("ui.components.entity.entity-toggle.turn_on", "Turn {name} on", "name" to title)
-                else haUi("ui.components.entity.entity-toggle.turn_off", "Turn {name} off", "name" to title)
+            title != null -> EntityRowSupport.turnLabel(title, turnOn)
             else -> if (turnOn) haUi("ui.card.toggle-group.turn_all_on", "Turn all on") else haUi("ui.card.toggle-group.turn_all_off", "Turn all off")
         }
     }
@@ -77,20 +80,8 @@ class ToggleGroupCardView(ctx: VitroCardContext, private val config: CardConfig)
     private fun toggle() {
         val first = entities.firstOrNull() ?: return
         val domain = first.substringBefore('.')
-        val service = toggleAction(domain, onEntities().isEmpty())
+        val service = ToggleCommands.toggleAction(domain, onEntities().isEmpty())
         ctx.callService(domain, service, JSONObject().put("entity_id", JSONArray(entities)), null)
-    }
-
-    companion object {
-        /** HA's `getToggleAction`: the domain's own on and off services, else `turn_on` / `turn_off`. */
-        fun toggleAction(domain: String, on: Boolean): String {
-            val special = mapOf(
-                "button" to ("press" to null), "input_button" to ("press" to null), "scene" to ("turn_on" to null),
-                "cover" to ("open_cover" to "close_cover"), "lock" to ("unlock" to "lock"),
-                "valve" to ("open_valve" to "close_valve"),
-            )[domain]
-            return if (special != null) (if (on) special.first else special.second ?: special.first) else if (on) "turn_on" else "turn_off"
-        }
     }
 }
 
@@ -100,10 +91,8 @@ class ToggleGroupCardView(ctx: VitroCardContext, private val config: CardConfig)
 
 internal object ToggleGroupCardSpec : CardSpec(
     type = "toggle-group",
-    build = {
-        if ((card.raw.optJSONArray("entities")?.length() ?: 0) > 0) ToggleGroupCardView(ctx, card)
-            else HaErrorCardView(ctx, "Entities are required")
-    },
+    configError = { if ((raw.optJSONArray("entities")?.length() ?: 0) > 0) null else "Entities are required" },
+    build = { ToggleGroupCardView(ctx, card) },
     masonry = MasonrySize.Static { if (raw.optBoolean("vertical", false)) 2 else 1 },
     // hui-toggle-group-card, hui-shortcut-card, hui-alert-card: one row, two vertical.
     gridDefaults = { HaGridSize(6, if (raw.optBoolean("vertical", false)) 2 else 1) },

@@ -9,14 +9,16 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.widget.LinearLayout
+import dev.glassworks.engine.vitro.data.HaChange
+import dev.glassworks.engine.vitro.data.HaRelease
 import dev.glassworks.engine.vitro.model.CardConfig
+import dev.glassworks.engine.vitro.model.text
 import dev.glassworks.engine.vitro.model.truthyText
 import dev.glassworks.engine.vitro.ui.CardSurface
+import dev.glassworks.engine.vitro.ui.ExactHeight
 import dev.glassworks.engine.vitro.ui.GeckoWrapText
 import dev.glassworks.engine.vitro.ui.PausableTimer
 import dev.glassworks.engine.vitro.ui.VitroCardContext
-import dev.glassworks.ui.Inter
-import org.json.JSONArray
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -31,12 +33,13 @@ import dev.glassworks.engine.vitro.ui.HaGridSize
  * `date_format` list is written part by part as the clock card writes it ([ClockDate]). The zone is the card's
  * `time_zone`, else the server's; the text changes at midnight there. `date_size` medium and large make both bigger.
  */
-class DateCardView(ctx: VitroCardContext, private val config: CardConfig) : CardSurface(ctx) {
+class DateCardView(ctx: VitroCardContext, private val config: CardConfig) : CardSurface(ctx), ExactHeight {
     private val raw = config.raw
     private val configuredZone = raw.truthyText("time_zone")?.trim().orEmpty()
     private val size = raw.optString("date_size", "").takeIf { it == "medium" || it == "large" }
-    private val parts: ClockDate? = (raw.opt("date_format") as? JSONArray)?.let { ClockDate.of(it) }
+    private val parts: ClockDate? = ClockDate.of(raw.opt("date_format"), HaRelease.has(HaChange.CLOCK_DATE_PRESETS, ctx.haConfig()))
     private val dateView: CssLineText
+    private val column: DateColumn
     private var running = false
 
     /** The text changes at midnight; while the card waits ([paused]) it's left, and a midnight passed meanwhile shows on resume. */
@@ -47,7 +50,7 @@ class DateCardView(ctx: VitroCardContext, private val config: CardConfig) : Card
             dropSurface()
             elevation = 0f
         }
-        val titleSize = when (size) { "medium" -> 16f; "large" -> 24f; else -> 14f }
+        val titleSize = when (size) { "medium" -> ctx.pageSize(PageSize.L); "large" -> 24f; else -> 14f }
         val dateSize = when (size) { "medium" -> 28f; "large" -> 40f; else -> 20f }
         val big = size != null
         val gap = ctx.px(if (big) 12f else 6f)
@@ -60,15 +63,16 @@ class DateCardView(ctx: VitroCardContext, private val config: CardConfig) : Card
             // `.date-title` on its 1.2 line box. An empty title is an empty div: no line box at all, but still a flex
             // item, so the 6 px row gap stays (parity case s-date-title-empty, #1043).
             val title = raw.nullishText("title").orEmpty()
-            col.addView(if (title.isEmpty()) View(ctx.context) else cssLineText(titleSize).smallStyle(ctx, titleSize, ctx.theme.primaryTextColor).apply {
+            col.addView(if (title.isEmpty()) View(ctx.context) else cssLineText(titleSize).smallStyle(ctx, titleSize, ctx.primaryInk).apply {
                 gravity = Gravity.CENTER_HORIZONTAL or Gravity.TOP
                 // `white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-align: center`.
                 nowrap = true
                 centerLines = true
                 setLineBox(title)
+                ctx.onColors(this) { setTextColor(ctx.primaryInk) }
             })
         }
-        dateView = cssLineText(dateSize).smallStyle(ctx, dateSize, ctx.theme.primaryTextColor, Inter.MEDIUM).apply {
+        dateView = cssLineText(dateSize).smallStyle(ctx, dateSize, ctx.primaryInk, ctx.pageWeight(PageWeight.MEDIUM)).apply {
             // `max-width: 100%; text-align: center`, from the top of its box when the card squeezes it.
             gravity = Gravity.CENTER_HORIZONTAL or Gravity.TOP
             // `white-space: pre-line`: a `separator-new-line` part starts a line, and a line breaks at a space only. A word
@@ -80,10 +84,19 @@ class DateCardView(ctx: VitroCardContext, private val config: CardConfig) : Card
             preLine = true
             centerLines = true
         }
+        ctx.onColors(dateView) { dateView.setTextColor(ctx.primaryInk) }
         col.addView(dateView)
         addView(col, LayoutParams(MATCH_PARENT, MATCH_PARENT))
+        column = col
         render(Date(ctx.now()))
     }
+
+    // The padding belongs to .date-wrapper, inside the ha-card that card-mod styles.
+    override fun clearDefaultInnerPadding() = Unit
+
+    /** Its lines' exact height with their gap and padding, for the card under it in a stack; NaN where card_mod sizes it. */
+    override val exactHeightPx: Float
+        get() = activeCardMod.let { if (it.positionFixed || it.fixedHeight != null || it.minHeight != null || it.maxHeight != null) Float.NaN else column.natural + paddingTop + paddingBottom }
 
     /**
      * The zone the card writes the date in: its `time_zone`, else the user's profile choice, the panel's or HA's
@@ -97,11 +110,8 @@ class DateCardView(ctx: VitroCardContext, private val config: CardConfig) : Card
     internal fun textAt(now: Date): String {
         val tz = zone()
         parts?.let { return it.format(now, dev.glassworks.engine.vitro.data.HaLocale.current.language, tz) }
-        // HA's own `weekday: long, day: numeric, month: long` in the user's language (HaIntl's data); a card with its
-        // own `time_zone` formats the same fields in that zone.
-        if (configuredZone.isEmpty()) {
-            dev.glassworks.engine.vitro.data.HaFormat.formatDateWeekdayDay(now.time).takeIf { it.isNotEmpty() }?.let { return it }
-        }
+        // HA's own `weekday: long, day: numeric, month: long` in the user's language (HaIntl's data), in [tz].
+        dev.glassworks.engine.vitro.data.HaFormat.formatDateWeekdayDay(now.time, tz = tz).takeIf { it.isNotEmpty() }?.let { return it }
         return weekdayMonthDay(now, tz)
     }
 
@@ -195,6 +205,9 @@ class DateCardView(ctx: VitroCardContext, private val config: CardConfig) : Card
      * 154, where an integer split gave 41 + 18 and 59 (parity cases date-large-title, s-date-title-living-room, #1405).
      */
     private class DateColumn(context: android.content.Context, private val gap: Int) : ViewGroup(context) {
+        /** The lines, their gaps and the padding, px, unrounded, as last measured. */
+        var natural = Float.NaN
+            private set
         private var tops = IntArray(0)
         private var bottoms = IntArray(0)
 
@@ -209,6 +222,7 @@ class DateCardView(ctx: VitroCardContext, private val config: CardConfig) : Card
             }
             val gaps = (gap * (childCount - 1).coerceAtLeast(0)).toFloat()
             val sum = natural.sum()
+            this.natural = sum + gaps + paddingTop + paddingBottom
             val h = if (MeasureSpec.getMode(heightMeasureSpec) == MeasureSpec.EXACTLY) MeasureSpec.getSize(heightMeasureSpec)
                 else kotlin.math.ceil(sum + gaps).toInt() + paddingTop + paddingBottom
             val space = h - paddingTop - paddingBottom - gaps
@@ -285,8 +299,18 @@ class DateCardView(ctx: VitroCardContext, private val config: CardConfig) : Card
 
 internal object DateCardSpec : CardSpec(
     type = "date",
-    build = { SmallCardConfigs.dateError(card)?.let { HaErrorCardView(ctx, it) } ?: DateCardView(ctx, card) },
+    configError = { SmallCardConfigs.dateError(raw) },
+    build = { DateCardView(ctx, card) },
     masonry = MasonrySize.Static { if (raw.optString("date_size") in setOf("medium", "large")) 2 else 1 },
     // hui-date-card: one row small, two medium or large.
     gridDefaults = { HaGridSize(6, if (raw.optString("date_size") in setOf("medium", "large")) 2 else 1) },
+    gridMinimums = {
+        when (raw.text("date_size")) {
+            "medium" -> HaGridSize(5, if (raw.truthyText("title") != null) 2 else 1)
+            "large" -> HaGridSize(6, 2)
+            else -> HaGridSize(4, 1)
+        }
+    },
+    gridMaximums = { HaGridSize(null, 4) },
+    fullHeight = true,
 )

@@ -36,6 +36,7 @@ import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowChoreographer
 import org.robolectric.shadows.ShadowLooper
 import kotlin.math.cos
 import kotlin.math.sin
@@ -55,9 +56,11 @@ class ClimateRangeTest {
     }
 
     private val calls = ArrayList<Call>()
+    private var release = "2026.12.0"
 
     private fun context(store: EntityStore = EntityStore()) = VitroCardContext(
         context = activity, haBase = FakeHaServer.BASE, store = store,
+        haConfig = { JSONObject().put("version", release) },
         theme = ThemeResolver.resolve(ThemeCatalog(), true), resources = emptyList(),
         accessToken = { FakeHaServer.TOKEN },
         callService = { domain, service, data, _ -> calls += Call(domain, service, data ?: JSONObject()) },
@@ -134,8 +137,9 @@ class ClimateRangeTest {
         assertEquals(20.125 to 24.0, ClimateTargets.stepped(ClimateHandle.LOW, 0.125, 20.0, 24.0, 10.0, 30.0))
         assertEquals("20" to ".25", ThermostatDialView.splitTemp(20.25, 0.25))
         assertEquals("21" to "", ThermostatDialView.splitTemp(21.0, 1.0))
-        // A setpoint off the step grid (a 30.25 maximum on a 0.5 step) shows as it is; on-grid ones keep the step's.
-        assertEquals("30" to ".25", ThermostatDialView.splitTemp(30.25, 0.5))
+        // A setpoint off the step grid is rounded to the step's decimals, as HA's `formatOptions` do.
+        assertEquals("30" to ".3", ThermostatDialView.splitTemp(30.25, 0.5))
+        assertEquals("48" to "", ThermostatDialView.splitTemp(48.3, 1.0))
         assertEquals("30" to ".0", ThermostatDialView.splitTemp(30.0, 0.5))
         assertEquals(20.2, ClimateTargets.roundToStep(20.0 + 0.1 + 0.1, 0.1), 0.0)
         // A release is finished against the entity as the store holds it now: HA's newer other end wins, and an
@@ -175,15 +179,20 @@ class ClimateRangeTest {
         assertEquals("Idle, 20.0 °C, 24.0 °C, 22\u00A0°C", dial.contentDescription.toString())
         assertEquals(ClimateHandle.LOW, dial.selected) // HA selects the low end first
         dial.nudge(1)
+        assertEquals("a second after the press", emptyList<Pair<Double, Double>>(), commits)
+        ShadowLooper.idleMainLooper(1, java.util.concurrent.TimeUnit.SECONDS)
         assertEquals(listOf(20.5 to 24.0), commits)
+        dial.bind(10.0, 30.0, 0.5, 22.0, null, "heat_cool", "idle", "Heat/Cool", low = 20.5, high = 24.0)
         dial.select(ClimateHandle.HIGH)
         dial.nudge(-1)
+        ShadowLooper.idleMainLooper(1, java.util.concurrent.TimeUnit.SECONDS)
         assertEquals(20.5 to 23.5, commits.last())
         assertEquals("Idle, 20.5 °C, 23.5 °C, 22\u00A0°C", dial.contentDescription.toString())
         // HA's next state lands; a press never moves the high end under the low one.
         dial.bind(10.0, 30.0, 0.5, 22.0, null, "heat_cool", "idle", "Heat/Cool", low = 23.5, high = 23.5)
         val before = commits.size
         dial.nudge(-1)
+        ShadowLooper.idleMainLooper(1, java.util.concurrent.TimeUnit.SECONDS)
         assertEquals(before, commits.size)
     }
 
@@ -196,6 +205,119 @@ class ClimateRangeTest {
         val e = MotionEvent.obtain(t, t, action, x, y, 0)
         dial.dispatchTouchEvent(e)
         e.recycle()
+    }
+
+    private fun ThermostatDialView.shownRange(): Pair<Float, Float> {
+        val provider = accessibilityNodeProvider!!
+        fun end(node: Int) = provider.createAccessibilityNodeInfo(node)!!.rangeInfo.current
+        return end(1) to end(2)
+    }
+
+    @Test fun januaryDragPushesTheOtherEndAndRestoresItOnTheWayBack() {
+        release = "2027.1.0b1"
+        val (dial, commits) = rangeDial()
+        touch(dial, MotionEvent.ACTION_DOWN, 20.0)
+        touch(dial, MotionEvent.ACTION_MOVE, 26.3)
+        assertEquals(26.5f to 26.5f, dial.shownRange())
+        touch(dial, MotionEvent.ACTION_MOVE, 22.0)
+        assertEquals(22f to 24f, dial.shownRange())
+        assertTrue(commits.isEmpty())
+        touch(dial, MotionEvent.ACTION_UP, 22.0)
+        assertEquals(22.0 to 24.0, commits.single())
+        touch(dial, MotionEvent.ACTION_DOWN, 24.0)
+        touch(dial, MotionEvent.ACTION_MOVE, 17.0)
+        assertEquals(17f to 17f, dial.shownRange())
+        touch(dial, MotionEvent.ACTION_CANCEL, 17.0)
+        assertEquals(20f to 24f, dial.shownRange())
+        assertEquals(1, commits.size)
+    }
+
+    @Test fun aJanuaryDragKeepsAnEndAnotherPanelRaisedMeanwhile() {
+        release = "2027.1.0"
+        for ((highThen, sent) in listOf(28.0 to (26.0 to 28.0), 22.0 to (26.0 to 26.0))) {
+            val (dial, commits) = rangeDial()
+            touch(dial, MotionEvent.ACTION_DOWN, 20.0)
+            touch(dial, MotionEvent.ACTION_MOVE, 26.0)
+            dial.bind(10.0, 30.0, 0.5, 22.0, null, "heat_cool", "idle", "Heat/Cool", low = 20.0, high = highThen)
+            touch(dial, MotionEvent.ACTION_UP, 26.0)
+            assertEquals(sent, commits.single())
+        }
+    }
+
+    /** The store can be ahead of what the dial was last bound with: another panel's newer end is never overwritten. */
+    @Test fun aJanuaryDragDecidesAgainstTheStoreNotTheLastBind() {
+        release = "2027.1.0"
+        for ((highThen, high) in listOf(28.0 to 28.0, 22.0 to 26.0)) {
+            for (moreInfo in listOf(false, true)) {
+                calls.clear()
+                val st = store(heatCool())
+                val view: View = if (moreInfo) MoreInfoSheet(context(st)) {}.apply { show("climate.hall") }
+                    else ThermostatCardView(context(st), card("""{"type":"thermostat","entity":"climate.hall"}"""))
+                ShadowLooper.idleMainLooper()
+                val dial = view.dial()
+                dial.measure(View.MeasureSpec.makeMeasureSpec(320, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(320, View.MeasureSpec.EXACTLY))
+                dial.layout(0, 0, 320, 320)
+                touch(dial, MotionEvent.ACTION_DOWN, 20.0)
+                // In a card the ring turns once the finger has rested on it.
+                ShadowLooper.idleMainLooper(500, java.util.concurrent.TimeUnit.MILLISECONDS)
+                touch(dial, MotionEvent.ACTION_MOVE, 26.0)
+                // The store has it, the bind is still in the queue.
+                st.putLocal(heatCool("target_temp_high" to highThen))
+                touch(dial, MotionEvent.ACTION_UP, 26.0)
+                assertRange(calls.single(), 26.0, high)
+            }
+        }
+    }
+
+    /** The user's own press on the other end isn't another panel's: it goes with the drag. */
+    @Test fun aQueuedPressOnTheOtherEndStaysWhenTheStoreMovesOn() {
+        release = "2027.1.0"
+        val st = store(heatCool())
+        val view = ThermostatCardView(context(st), card("""{"type":"thermostat","entity":"climate.hall"}"""))
+        ShadowLooper.idleMainLooper()
+        val dial = view.dial()
+        dial.measure(View.MeasureSpec.makeMeasureSpec(320, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(320, View.MeasureSpec.EXACTLY))
+        dial.layout(0, 0, 320, 320)
+        dial.select(ClimateHandle.HIGH)
+        dial.nudge(1)
+        touch(dial, MotionEvent.ACTION_DOWN, 20.0)
+        // In a card the ring turns once the finger has rested on it.
+        ShadowLooper.idleMainLooper(500, java.util.concurrent.TimeUnit.MILLISECONDS)
+        touch(dial, MotionEvent.ACTION_MOVE, 21.0)
+        st.putLocal(heatCool("target_temp_high" to 28.0))
+        touch(dial, MotionEvent.ACTION_UP, 21.0)
+        assertRange(calls.single(), 21.0, 24.5)
+    }
+
+    @Test fun januaryThermostatCommitsBothEndsWhenAKeyPushesToTheLimit() {
+        release = "2027.1.0"
+        val st = store(heatCool())
+        val view = ThermostatCardView(context(st), card("""{"type":"thermostat","entity":"climate.hall"}"""))
+        ShadowLooper.idleMainLooper()
+        val dial = view.dial()
+        dial.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MOVE_END))
+        assertEquals(30f to 30f, dial.shownRange())
+        assertTrue(calls.isEmpty())
+        dial.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_MOVE_END))
+        assertRange(calls.single(), 30.0, 30.0)
+        assertEquals(30.0, st["climate.hall"]!!.attributes["target_temp_high"])
+    }
+
+    @Test fun januaryMoreInfoStepsDownThroughEqualTargetsDespiteALateUpdate() {
+        release = "2027.1.0.dev0"
+        val st = store(heatCool("target_temp_low" to 24.0))
+        val sheet = MoreInfoSheet(context(st)) {}
+        sheet.show("climate.hall")
+        ShadowLooper.idleMainLooper()
+        val dial = sheet.dial()
+        dial.select(ClimateHandle.HIGH)
+        val high = dial.accessibilityNodeProvider!!.createAccessibilityNodeInfo(2)!!
+        assertTrue(high.actionList.contains(AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_BACKWARD))
+        sheet.byDescription("Decrease upper target temperature").performClick()
+        assertEquals(23.5f to 23.5f, dial.shownRange())
+        st.putLocal(heatCool("target_temp_low" to 23.0))
+        ShadowLooper.idleMainLooper(1, java.util.concurrent.TimeUnit.SECONDS)
+        assertRange(calls.single(), 23.5, 23.5)
     }
 
     @Test
@@ -362,6 +484,7 @@ class ClimateRangeTest {
         assertTrue(high.actionList.contains(AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_FORWARD))
         // A swipe on the upper slider selects it and steps it; a double tap on it selects it.
         assertTrue(provider.performAction(2, AccessibilityNodeInfo.ACTION_SCROLL_FORWARD, null))
+        ShadowLooper.idleMainLooper(1, java.util.concurrent.TimeUnit.SECONDS)
         assertEquals(listOf(20.0 to 24.5), commits)
         assertEquals(ClimateHandle.HIGH, dial.selected)
         assertTrue(provider.performAction(1, AccessibilityNodeInfo.ACTION_CLICK, null))
@@ -384,10 +507,12 @@ class ClimateRangeTest {
         assertTrue(card.dial().isRange)
         // HA's − and + name the end they move, and follow the selection.
         card.byDescription("Increase lower target temperature").performClick()
+        ShadowLooper.idleMainLooper(1, java.util.concurrent.TimeUnit.SECONDS)
         assertRange(calls.last(), 20.5, 24.0)
         assertEquals(20.5, st["climate.hall"]!!.attributes["target_temp_low"]) // shown before HA answers
         card.dial().select(ClimateHandle.HIGH)
         card.byDescription("Decrease upper target temperature").performClick()
+        ShadowLooper.idleMainLooper(1, java.util.concurrent.TimeUnit.SECONDS)
         assertRange(calls.last(), 20.5, 23.5)
         assertEquals(View.VISIBLE, (card.byDescription("Increase upper target temperature").parent as View).visibility)
     }
@@ -402,17 +527,20 @@ class ClimateRangeTest {
         val card = ThermostatCardView(context(st), card("""{"type": "thermostat", "entity": "climate.hall"}"""))
         ShadowLooper.idleMainLooper()
         card.byDescription("Increase temperature").performClick()
+        ShadowLooper.idleMainLooper(1, java.util.concurrent.TimeUnit.SECONDS)
         assertEquals(21.5, calls.single().data.getDouble("temperature"), 0.0)
         // The entity leaves the store while the dial still shows its old target (as before the posted rebind):
         // a press sends nothing.
         st.applyCompressedEvent(JSONObject().put("r", org.json.JSONArray().put("climate.hall")))
         card.dial().bind(10.0, 30.0, 0.5, 22.0, 21.5, "heat", "idle")
         card.dial().nudge(1)
+        ShadowLooper.idleMainLooper(1, java.util.concurrent.TimeUnit.SECONDS)
         assertEquals(1, calls.size)
         // Back, but in a range now, with the dial still on the single target: nothing either.
         st.putLocal(heatCool())
         card.dial().bind(10.0, 30.0, 0.5, 22.0, 21.5, "heat", "idle")
         card.dial().nudge(1)
+        ShadowLooper.idleMainLooper(1, java.util.concurrent.TimeUnit.SECONDS)
         assertEquals(1, calls.size)
         // More Info: an entity with no state at all sends nothing.
         val orphan = MoreInfoSheet(context(EntityStore())) {}
@@ -420,6 +548,7 @@ class ClimateRangeTest {
         ShadowLooper.idleMainLooper()
         orphan.dial().bind(10.0, 30.0, 0.5, 22.0, 21.0, "heat", "idle")
         orphan.dial().nudge(1)
+        ShadowLooper.idleMainLooper(1, java.util.concurrent.TimeUnit.SECONDS)
         assertEquals(1, calls.size)
     }
 
@@ -449,6 +578,7 @@ class ClimateRangeTest {
         val dial = sheet.dial()
         assertTrue(dial.isRange)
         sheet.byDescription("Increase lower target temperature").performClick()
+        ShadowLooper.idleMainLooper(1, java.util.concurrent.TimeUnit.SECONDS)
         assertRange(calls.last(), 20.5, 24.0)
     }
 
@@ -462,14 +592,17 @@ class ClimateRangeTest {
         assertTrue(texts.toString(), "20.0" in texts && "24.0" in texts)
         // Mushroom sends the end it moved with the other one as it is.
         card.byDescription("Increase upper target temperature").performClick()
+        ShadowLooper.idleMainLooper(2, java.util.concurrent.TimeUnit.SECONDS)
         assertRange(calls.last(), 20.0, 24.5)
         card.byDescription("Decrease lower target temperature").performClick()
+        ShadowLooper.idleMainLooper(2, java.util.concurrent.TimeUnit.SECONDS)
         assertRange(calls.last(), 19.5, 24.5)
         // The low end stops at the high one.
         st.putLocal(heatCool("target_temp_low" to 24.0, "target_temp_high" to 24.0))
         ShadowLooper.idleMainLooper()
         val before = calls.size
         card.byDescription("Increase lower target temperature").performClick()
+        ShadowLooper.idleMainLooper(2, java.util.concurrent.TimeUnit.SECONDS)
         assertEquals(before, calls.size)
     }
 
@@ -498,6 +631,8 @@ class ClimateRangeTest {
         assertEquals(before, calls.size)
         assertTrue(tile.all().any { it.visible() && it.contentDescription == "$highName, 23.5\u00A0°C" })
         button(highName, plus = false).performClick()
+        // Robolectric moves the clock 1 ms on for each frame drawn, and this wait is exact.
+        ShadowChoreographer.setPaused(true)
         ShadowLooper.idleMainLooper(999, java.util.concurrent.TimeUnit.MILLISECONDS)
         assertEquals(before, calls.size)
         ShadowLooper.idleMainLooper(1, java.util.concurrent.TimeUnit.MILLISECONDS)
@@ -507,7 +642,8 @@ class ClimateRangeTest {
         assertEquals(23.0, st["climate.hall"]!!.attributes["target_temp_high"])
         // The low end stops at the high one: its + is disabled there and sends nothing.
         st.putLocal(heatCool("target_temp_low" to 23.0, "target_temp_high" to 23.0))
-        ShadowLooper.idleMainLooper()
+        // Past a frame: while a window waits for one, what is posted to the main thread waits too (#4400).
+        ShadowLooper.idleMainLooper(50, java.util.concurrent.TimeUnit.MILLISECONDS)
         val lowPlus = button(lowName, plus = true)
         assertFalse(lowPlus.isEnabled)
         lowPlus.performClick()
@@ -546,6 +682,22 @@ class ClimateRangeTest {
             assertEquals("${b.contentDescription}: 35 × 42 px", 52 to 63, b.width to b.height)
             assertEquals("${b.contentDescription}'s glyph", 14 to 20, glyph.left to glyph.top)
         }
+    }
+
+    @Test
+    fun arrowKeysStepWithoutSnappingWhilePageKeysSnapToStepGrid() {
+        val sent = ArrayList<Double>()
+        val dial = ThermostatDialView(context(), "°C").apply { onCommit = { sent += it } }
+        dial.bind(30.0, 75.0, 2.0, null, 45.0, "heat", "idle")
+        fun press(code: Int) {
+            dial.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, code))
+            dial.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, code))
+        }
+        press(KeyEvent.KEYCODE_DPAD_RIGHT)
+        assertEquals(listOf(47.0), sent)
+        dial.bind(30.0, 75.0, 2.0, null, 45.0, "heat", "idle")
+        press(KeyEvent.KEYCODE_PAGE_UP)
+        assertEquals(listOf(47.0, 50.0), sent)
     }
 
 }

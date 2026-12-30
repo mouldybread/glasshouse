@@ -5,48 +5,103 @@
 package dev.glassworks.engine.vitro.cards
 
 import android.graphics.drawable.GradientDrawable
+import android.text.Layout
 import android.text.SpannableString
+import android.text.SpannableStringBuilder
 import android.text.Spanned
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.widget.LinearLayout
+import android.widget.TextView
 import dev.glassworks.engine.vitro.ui.CardSurface
 import dev.glassworks.engine.vitro.ui.GeckoWrapText
 import dev.glassworks.engine.vitro.ui.MdiIconView
+import dev.glassworks.engine.vitro.ui.MirrorLinearLayout
 import dev.glassworks.engine.vitro.ui.VitroCardContext
-import dev.glassworks.engine.vitro.ui.VitroFonts
-import dev.glassworks.engine.vitro.ui.cssTypeface
+import dev.glassworks.engine.vitro.ui.pageRtl
 import dev.glassworks.ui.Inter
+import kotlin.math.ceil
 
 /**
  * `ha-alert` (error by default): 8 px around, its type's color at 12 % over it (4 px corners), the type's 24 px icon in
  * that color, and its 14 px text 8 px from the icon on GeckoView's normal lines, broken inside a word too wide for one.
  */
-internal class HaAlert(private val ctx: VitroCardContext, type: String = "error") : LinearLayout(ctx.context) {
+internal class HaAlert(private val ctx: VitroCardContext, type: String = "error") : MirrorLinearLayout(ctx.context) {
     // `ha-alert`'s icon and tint for its type: info, warning, error (and success).
     private val error = when (type) {
         "info" -> ctx.theme.color("info-color")
         "warning" -> ctx.theme.color("warning-color")
         "success" -> ctx.theme.color("success-color")
-        else -> ctx.theme.color("error-color")
+        "error" -> ctx.theme.color("error-color")
+        else -> 0
     }
     private val icon = when (type) {
         "info" -> "mdi:information-outline"
         "warning" -> "mdi:alert-outline"
         "success" -> "mdi:checkbox-marked-circle-outline"
-        else -> "mdi:alert-circle-outline"
+        "error" -> "mdi:alert-circle-outline"
+        else -> null
     }
     // `.main-content`'s 14 px text, wrapped where GeckoView breaks it ([GeckoWrapText]): at a narrow card the alert's
     // lines break as HA's do ("Unable to load" / "history:"), where Android's StaticLayout breaks a line earlier.
     private val text = GeckoWrapText(ctx.context).apply {
-        setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14f * ctx.theme.fontScale)
+        setTextSize(TypedValue.COMPLEX_UNIT_DIP, WORDS * ctx.theme.fontScale)
         setTextColor(ctx.theme.primaryTextColor)
-        cssTypeface = VitroFonts.typeface(ctx.context, Inter.REGULAR, 14f)
+        pageFont(ctx, Inter.REGULAR)
         includeFontPadding = false
         // `.main-content { overflow-wrap: anywhere; word-break: break-word }`: a word wider than the line (a URL, a
         // path, an error code at a narrow card) breaks inside, never cut with an "…".
         breakWord = true
+    }
+
+    private var bodyView: TextView = text
+
+    private val sign = MdiIconView(ctx.context).apply {
+        val path = this@HaAlert.icon
+        if (path != null) setIcon(path, error) else visibility = INVISIBLE
+    }
+
+    private var forceLtr = false
+    override val mirrors: Boolean get() = !forceLtr && super.mirrors
+
+    /**
+     * For a notice Home Assistant doesn't have, in a place that may be lower than its words: there they have the whole
+     * width, without the icon, and are as much smaller as they need to be, 10 px at the least.
+     */
+    var fits = false
+
+    /** The size the words have now, CSS px, and the place it was found for. */
+    private var size = WORDS
+    private var fittedFor: Pair<Int, Int>? = null
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val place = widthMeasureSpec to heightMeasureSpec
+        if (fits && place != fittedFor && MeasureSpec.getMode(heightMeasureSpec) != MeasureSpec.UNSPECIFIED) {
+            fittedFor = place
+            for (css in floatArrayOf(WORDS, 12f, 10f)) {
+                resize(css)
+                lay(widthMeasureSpec, MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED))
+                if (measuredHeight <= MeasureSpec.getSize(heightMeasureSpec)) break
+            }
+        }
+        lay(widthMeasureSpec, heightMeasureSpec)
+    }
+
+    private fun resize(css: Float) {
+        if (css == size) return
+        size = css
+        val whole = css == WORDS
+        sign.visibility = if (whole) VISIBLE else GONE
+        val over = ctx.px(if (whole) 8f else 2f)
+        setPadding(ctx.px(8f), over, ctx.px(8f), over)
+        (text.layoutParams as LayoutParams).apply {
+            marginStart = if (whole) ctx.px(8f) else 0
+            marginEnd = marginStart
+            resolveLayoutDirection(this@HaAlert.layoutDirection)
+        }
+        text.pageTextSize(ctx, css)
+        write(contentDescription.toString())
     }
 
     init {
@@ -55,12 +110,12 @@ internal class HaAlert(private val ctx: VitroCardContext, type: String = "error"
         setPadding(ctx.px(8f), ctx.px(8f), ctx.px(8f), ctx.px(8f))
         // `.issue-type::after`: the 12 % tint is a positioned layer, painted over the alert's text and icon, not under
         // them (what overlaps the alert, a narrow card's value, is tinted with it too).
-        foreground = GradientDrawable().apply {
+        if (icon != null) foreground = GradientDrawable().apply {
             cornerRadius = 4f * ctx.dp
             setColor(CardSurface.withAlpha(error, 0.12f))
         }
         // `this@HaAlert`: inside `apply`, `icon` is MdiIconView's own (its "home" default), not the alert's type icon.
-        addView(MdiIconView(ctx.context).apply { setIcon(this@HaAlert.icon, error) }, LayoutParams(ctx.px(24f), ctx.px(24f)))
+        addView(sign, LayoutParams(ctx.px(24f), ctx.px(24f)))
         addView(text, LayoutParams(0, WRAP_CONTENT, 1f).apply {
             marginStart = ctx.px(8f)
             marginEnd = ctx.px(8f)
@@ -68,7 +123,59 @@ internal class HaAlert(private val ctx: VitroCardContext, type: String = "error"
         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_YES
     }
 
+    private fun lay(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        // In HA's ha-alert, `.main-content` sits inside `.content { display: flex }` with `min-width: auto`
+        // (its min-content width: the widest single character under `overflow-wrap: anywhere`), so on a very
+        // narrow card it refuses to shrink below its widest glyph and eats into its end margin instead.
+        if (bodyView.parent === this && sign.visibility == VISIBLE && MeasureSpec.getMode(widthMeasureSpec) != MeasureSpec.UNSPECIFIED) {
+            val lp = bodyView.layoutParams as LayoutParams
+            val endDefault = ctx.px(8f)
+            val width = MeasureSpec.getSize(widthMeasureSpec)
+            val avail = width - paddingLeft - paddingRight - ctx.px(24f) - lp.marginStart - endDefault
+            val needed = if (avail > 0 && avail < ctx.px(24f)) ceil(maxGlyphAdvancePx()).toInt() else 0
+            val end = if (needed > avail) (endDefault - (needed - avail)).coerceAtLeast(0) else endDefault
+            // In a description, break at the CSS minimum before rounding the icon, two paddings and two
+            // margins separately. At 213 dpi the five integer widths leave almost four extra pixels.
+            val room = width - (24f + 4 * 8f) * ctx.dp
+            (bodyView as? TodoText)?.wrap = if (needed > 0 && room < needed) TodoText.Wrap.ALERT_MINIMUM else TodoText.Wrap.ALERT
+            if (lp.marginEnd != end) {
+                lp.marginEnd = end
+                lp.resolveLayoutDirection(layoutDirection)
+            }
+        }
+        super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+    }
+
+    private fun maxGlyphAdvancePx(): Float {
+        val s = (bodyView as? GeckoWrapText)?.wholeText ?: bodyView.text ?: return 0f
+        if (s.isEmpty()) return 0f
+        val p = bodyView.paint
+        var best = 0f
+        var i = 0
+        while (i < s.length) {
+            val next = Character.offsetByCodePoints(s, i, 1)
+            val ch = s[i]
+            if (ch != '\n' && ch != ' ' && ch != '\t' && ch != '\uFEFF') {
+                val w = p.measureText(s, i, next)
+                if (w > best) best = w
+            }
+            i = next
+        }
+        return best
+    }
+
     fun bind(message: String) {
+        fittedFor = null
+        write(message)
+        contentDescription = message
+    }
+
+    internal fun refreshLines() {
+        fittedFor = null
+        if (text.parent != null) write(text.text.toString())
+    }
+
+    private fun write(message: String) {
         // `.main-content { line-height: normal }`: each line as tall as GeckoView lays Roboto's normal line out
         // ([CssLineBoxSpan.normalLine], about 1.33 em), not Android's own spacing.
         val fm = text.paint.fontMetrics
@@ -76,23 +183,73 @@ internal class HaAlert(private val ctx: VitroCardContext, type: String = "error"
         text.text = SpannableString(message).apply {
             setSpan(CssLineBoxSpan(emptyList(), CssLineBoxSpan.Run(0, 0, above, line - above)), 0, length, Spanned.SPAN_INCLUSIVE_INCLUSIVE)
         }
-        contentDescription = message
+    }
+
+    /**
+     * Styled inline Markdown body inside a to-do description (`12 px`, `--secondary-text-color`, normal line height).
+     * Uses [TodoText] instead of [GeckoWrapText] so sub-range spans (bold,
+     * strikethrough, clickable links, inline code, task checkboxes) and explicit line breaks survive layout.
+     */
+    fun bindDescription(body: CharSequence, sizeCss: Float, color: Int, scale: Float, rendererForRow: () -> MarkdownRenderer) {
+        val styled = TodoText(ctx.context).apply {
+            wrap = TodoText.Wrap.ALERT
+            setTextSize(TypedValue.COMPLEX_UNIT_DIP, sizeCss * scale)
+            setTextColor(color)
+            pageFont(ctx, Inter.REGULAR)
+            includeFontPadding = false
+            breakStrategy = Layout.BREAK_STRATEGY_SIMPLE
+            hyphenationFrequency = Layout.HYPHENATION_FREQUENCY_NONE
+        }
+        val at = indexOfChild(bodyView)
+        removeView(bodyView)
+        addView(styled, at, LayoutParams(0, WRAP_CONTENT, 1f).apply {
+            marginStart = ctx.px(8f)
+            marginEnd = ctx.px(8f)
+        })
+        bodyView = styled
+        val fm = styled.paint.fontMetrics
+        val (line, above) = CssLineBoxSpan.normalLine(-fm.ascent, fm.descent, styled.textSize)
+        if (!styled.bindTodoImages(ctx, body, line, above, rendererForRow)) {
+            val sb = SpannableStringBuilder(body)
+            sb.setSpan(CssLineBoxSpan(emptyList(), CssLineBoxSpan.Run(0, 0, above, line - above)), 0, sb.length, Spanned.SPAN_INCLUSIVE_INCLUSIVE)
+            styled.text = sb
+        }
+        val spans = (body as? Spanned)?.getSpans(0, body.length, MdLinkSpan::class.java)
+        if (!spans.isNullOrEmpty()) styled.setOnTouchListener(MdLinkSpan.Touch())
+        val desc = styled.contentDescription ?: MdCheckboxSpan.describe(body) ?: body.toString()
+        styled.contentDescription = desc
+        contentDescription = desc
+    }
+
+    /** A slotted body keeps its own text views and links. Only an untitled alert centers the icon. */
+    fun bindSlot(body: LinearLayout, titled: Boolean, ltr: Boolean) {
+        forceLtr = ltr
+        if (ltr) layoutDirection = LAYOUT_DIRECTION_LTR
+        if (titled) (sign.layoutParams as LayoutParams).gravity = Gravity.TOP
+        removeView(text)
+        // On an RTL page a Latin (or absent) title puts the icon on the left, but --float-start is still
+        // right. Flex sizes the text column to its widest line, so short text stays beside the icon.
+        val shrink = ltr && pageRtl(this)
+        addView(body, LayoutParams(if (shrink) WRAP_CONTENT else 0, WRAP_CONTENT, if (shrink) 0f else 1f).apply {
+            marginStart = ctx.px(8f)
+            marginEnd = ctx.px(8f)
+        })
     }
 
     /** The alert's slot as Markdown (`<ha-markdown>` inside the alert), in place of its plain text. */
     fun bindMarkdown(markdown: String, renderer: MarkdownRenderer) {
         val body = LinearLayout(ctx.context).apply { orientation = VERTICAL }
-        val at = indexOfChild(text)
-        removeView(text)
-        addView(body, at, LayoutParams(0, WRAP_CONTENT, 1f).apply {
-            marginStart = ctx.px(8f)
-            marginEnd = ctx.px(8f)
-        })
+        bindSlot(body, titled = false, ltr = false)
         val root = renderer.defaultRootStyle().apply {
             lineHeight = -1f
             lineHeightFactor = -1f
         }
         renderer.render(markdown, body, root, MdSheet.EMPTY, breaks = false)
         contentDescription = markdown
+    }
+
+    private companion object {
+        /** `ha-alert`'s words, CSS px. */
+        const val WORDS = 14f
     }
 }

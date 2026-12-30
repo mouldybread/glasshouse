@@ -74,6 +74,31 @@ class HaLocaleTest {
         assertEquals(TimeZone.getDefault().id, HaLocale.deviceTimeZone().id)
     }
 
+    /** `TimeZone.getTimeZone` copies the zone every time, and every date and time shown asks (#3889). */
+    @Test fun homeAssistantsZoneIsReadOnceAndReplacedWhenItChanges() {
+        val local = locale(zone = "local")
+        val server = locale(zone = "server")
+        // Not known yet: the panel's.
+        org.junit.Assert.assertSame(utc, HaLocale.timeZone(server))
+
+        HaLocale.applyConfig(JSONObject().put("time_zone", "America/New_York"))
+        val newYork = HaLocale.timeZone(server)
+        assertEquals("America/New_York", newYork.id)
+        org.junit.Assert.assertSame(newYork, HaLocale.timeZone(server))
+        // What the panel's own zone writes isn't Home Assistant's, however often either is asked.
+        org.junit.Assert.assertSame(utc, HaLocale.timeZone(local))
+        assertEquals("21:07 16:07", listOf(local, server).joinToString(" ") { HaFormat.formatTime24h(evening, it) })
+
+        // Home Assistant's settings name another one: the next date is written in it.
+        HaLocale.applyConfig(JSONObject().put("time_zone", "Asia/Tokyo"))
+        assertEquals("Asia/Tokyo", HaLocale.timeZone(server).id)
+        assertEquals("06:07", HaFormat.formatTime24h(evening, server))
+
+        // Another connection: nothing of the last one's.
+        HaLocale.reset()
+        org.junit.Assert.assertSame(utc, HaLocale.timeZone(server))
+    }
+
     private fun locale(language: String = "en", number: String = "language", time: String = "language", date: String = "language", zone: String = "local", week: String = "language") =
         FrontendLocale(language, number, time, date, week, zone)
 
@@ -137,11 +162,32 @@ class HaLocaleTest {
     @Test
     fun theTimeZoneIsThePanelsForLocalAndHasForServer() {
         HaLocale.applyConfig(JSONObject().put("time_zone", "America/New_York"))
-        assertEquals("9:07 PM", HaFormat.formatTime(evening, locale()))
-        assertEquals("4:07 PM", HaFormat.formatTime(evening, locale(zone = "server")))
+        assertEquals("9:07 PM", HaFormat.formatTime(evening, locale()))
+        assertEquals("4:07 PM", HaFormat.formatTime(evening, locale(zone = "server")))
+    }
+
+    @Test
+    fun aMorningTimeOnA24HourClockIsGeckoViews() {
+        // Read off Firefox 159, the GeckoView pin's version, with HA's formatTime options: Chromium 141 writes "9:07" for the
+        // first seven, and so did Vitro.
+        val morning = evening - 12 * 3_600_000L
+        fun at(ms: Long, vararg tags: String) = tags.map { HaFormat.formatTime(ms, locale(it, time = "24")) }.toSet()
+        assertEquals(setOf("09:07"), at(morning, "de", "fr", "it", "en-GB", "pt-BR", "ru", "nl"))
+        assertEquals(setOf("00:07"), at(morning - 9 * 3_600_000L, "de", "fr", "en"))
+        assertEquals("languages that write one digit in both", setOf("9:07"), at(morning, "es", "he", "cs"))
+        assertEquals(setOf("21:07"), at(evening, "de", "es", "he"))
     }
 
     // ---- numbers, one per number_format
+
+    @Test
+    fun aNumberPastADoublesDigitsReadsAsJavaScriptsNumber() {
+        // #3667: HA formats `Number(state)`.
+        assertEquals("12,345,678,901,234,567,000", HaFormat.formatNumber("12345678901234567890", locale()))
+        assertEquals("0.12345678901234568", HaFormat.formatNumber("0.12345678901234567890", locale()).trimEnd('0'))
+        assertEquals("123,456,789,012,345", HaFormat.formatNumber("123456789012345", locale()))
+        assertEquals("21.50", HaFormat.formatNumber("21.50", locale()))
+    }
 
     @Test
     fun numberFormatsWriteHasOwnLocales() {
@@ -150,7 +196,7 @@ class HaLocaleTest {
         assertEquals("1,234,567.891", HaFormat.formatNumber(n, locale("de", "comma_decimal")))
         assertEquals("1.234.567,891", HaFormat.formatNumber(n, locale("en", "decimal_comma")))
         assertEquals("1 234 567,891", HaFormat.formatNumber(n, locale("en", "space_comma")))
-        assertEquals("1’234’567.891", HaFormat.formatNumber(n, locale("en", "quote_decimal")))
+        assertEquals("1'234'567.891", HaFormat.formatNumber(n, locale("en", "quote_decimal")))
         assertEquals("1234567.891", HaFormat.formatNumber(n, locale("de", "none")))
         assertEquals("1.234.567,891", HaFormat.formatNumber(n, locale("de")))
         // "system" is the browser's: the panel's locale.
@@ -220,10 +266,10 @@ class HaLocaleTest {
 
     @Test
     fun timesAndDatesAreTheLanguages() {
-        assertEquals("9:07 PM", HaFormat.formatTime(evening, locale()))
+        assertEquals("9:07 PM", HaFormat.formatTime(evening, locale()))
         assertEquals("21:07", HaFormat.formatTime(evening, locale(time = "24")))
         assertEquals("21:07", HaFormat.formatTime(evening, locale("de")))
-        assertEquals("9:07 PM", HaFormat.formatTime(evening, locale("de", time = "12")))
+        assertEquals("9:07 PM", HaFormat.formatTime(evening, locale("de", time = "12")))
         assertEquals("January 5, 2023", HaFormat.formatDate(evening, locale()))
         assertEquals("5. Januar 2023", HaFormat.formatDate(evening, locale("de")))
         assertEquals("5 janvier 2023", HaFormat.formatDate(evening, locale("fr")))
@@ -373,6 +419,17 @@ class HaLocaleTest {
 
     // ---- an entity's state, end to end
 
+    /** The narrow no-break space (U+202F) of the browser's locale data: plain in `format()`, kept in `formatToParts()`. */
+    @Test
+    fun aTimeHasABrowsersPlainSpaceBeforeItsPm() {
+        val at = 1_794_496_080_000L // 2026-11-12T15:08Z
+        fun time(tag: String) = HaIntl.of(tag).dateFormat("time.h12")!!
+        assertEquals("3:08 PM", time("en").format(at, utc))
+        assertEquals("3:08 p.m.", time("es-419").format(at, utc).replace('\u00A0', ' '))
+        assertTrue("GeckoView's parts have a plain one too", time("en").parts(at, utc).none { '\u202F' in it.second })
+        assertEquals("November 12, 2026 at 3:08 PM", HaFormat.formatDateTime(at, locale()))
+    }
+
     @Test
     fun aStateIsWrittenInTheUsersLanguageAndFormat() {
         HaLocale.set(locale("de", number = "decimal_comma"), notify = false)
@@ -432,5 +489,23 @@ class HaLocaleTest {
     private companion object {
         const val FA_NOWRUZ = "۱ فروردین ۱۴۰۵"
         const val FA_EVENING = "۱۵ دی ۱۴۰۱"
+    }
+
+    /** `formatTimeWithMilliseconds`, for the logbook's detail (#3989): three digits always, with the language's own mark and digits. */
+    @Test
+    fun aTimeWithMilliseconds() {
+        // 09:07:03.045 UTC, in the locale's own zone.
+        val at = 1_672_909_623_045L
+        val zone = java.util.TimeZone.getTimeZone("UTC")
+        fun said(language: String, clock: String) = HaIntl.of(language).dateFormat("timeMillis.$clock")!!.format(at, zone)
+        assertEquals("9:07:03.045 AM", said("en", "h12"))
+        assertEquals("09:07:03.045", said("en", "h23"))
+        assertEquals("09:07:03,045", said("de", "h23"))
+        assertEquals("\u06f0\u06f9:\u06f0\u06f7:\u06f0\u06f3\u066b\u06f0\u06f4\u06f5", said("fa", "h23"))
+        assertEquals("\u5348\u524d9:07:03.045", said("ja", "h12"))
+        // The user's clock: 9:07 in the evening.
+        val seconds = HaFormat.formatTimeWithSeconds(evening, locale(time = "24"))
+        assertTrue(seconds, seconds.startsWith("21:07:"))
+        assertEquals("$seconds.045", HaFormat.formatTimeWithMilliseconds(evening - evening % 1000 + 45, locale(time = "24")))
     }
 }

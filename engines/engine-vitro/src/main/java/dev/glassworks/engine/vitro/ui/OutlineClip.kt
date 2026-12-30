@@ -6,9 +6,12 @@ package dev.glassworks.engine.vitro.ui
 
 import android.graphics.Canvas
 import android.graphics.Outline
+import android.graphics.Rect
+import android.graphics.RectF
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.LayerDrawable
 import android.graphics.drawable.RippleDrawable
 import android.view.View
 import android.view.ViewGroup
@@ -21,6 +24,19 @@ import dev.glassworks.platform.Platform
 import kotlin.math.cos
 import kotlin.math.min
 import kotlin.math.sin
+
+/** Clips children together in dispatchDraw, at the column's translated bounds. */
+internal interface ClipsAtBounds {
+    val clipOffsetX: Float
+    val clipTopPx: Int
+    val clipBottomPx: Int
+}
+
+/** A plain container that draws something of its own over its children and says where, so [OutlineClip] can test that box. */
+internal interface DrawsInBox {
+    /** The box it may draw in, now or once a picture comes, in its own px; null when it draws nothing. */
+    val drawnBox: Rect?
+}
 
 /**
  * Whether a card's content can draw into its rounded corners ([contentReachesCorners]), so the card needs
@@ -35,7 +51,8 @@ import kotlin.math.sin
  * The test is geometric and conservative. A view whose bounds stay inside the card's rounded rect is fine, whatever it
  * draws (a view's drawing is clipped to its bounds). A view that reaches a corner is fine only if it's a plain
  * container that draws nothing of its own there (no background or foreground outside the card's rounding, no `onDraw`
- * or `dispatchDraw` of its own, no transform or shadow) and all its children pass. Anything else keeps the clip.
+ * or `dispatchDraw` of its own unless it says where ([DrawsInBox]), no transform or shadow) and all its children pass.
+ * Anything else keeps the clip.
  */
 internal object OutlineClip {
     /** How far inside the card's arc content must stay, px: the clip's anti-aliased edge is about a pixel wide. */
@@ -48,26 +65,40 @@ internal object OutlineClip {
 
     /**
      * Why [card] needs its outline clip (for tests and traces), or null when nothing it draws reaches beyond its rounded corners.
-     * Its outline must be its background's, a GradientDrawable whose outline is a rounded rect (its radius readable,
-     * Android 7 and later); anything else keeps the clip.
+     * For CSS corners the card knows the eight radii. Otherwise it needs a readable round background outline
+     * (Android 7 and later).
      */
     fun needsClip(card: CardSurface): String? {
         if (card.outlineProvider !== ViewOutlineProvider.BACKGROUND) return "outline provider"
         val bg = card.background ?: return "no background"
-        if (bg !is GradientDrawable) return "background " + bg.javaClass.simpleName
-        val radius = outlineRadius(bg, card.width, card.height) ?: return "background shape"
+        card.surfaceCorners?.let { corners ->
+            val w = card.width.toFloat()
+            val h = card.surfaceHeight.toFloat()
+            if (w <= 0f || h <= 0f) return "unlaid"
+            val radii = corners.css.radii(w, h, corners.dp)
+            return contentReachesCorners(card, Box(w, h, radii.max(), radii))
+        }
+        val shape = roundShape(bg) ?: return "background " + bg.javaClass.simpleName
+        val radius = outlineRadius(shape, card.width, card.height) ?: return "background shape"
         return contentReachesCorners(card, radius)
     }
 
     /**
      * Why [card]'s own surface needs its outline clip, whatever its content draws, or null when its background paints
-     * only inside its own shape: a GradientDrawable, which rounds its fill and border itself on every Android version.
-     * Anything else (a card_mod gradient's layers, another outline) can paint past the rounding and keeps the clip.
+     * only inside its own shape: a GradientDrawable, which rounds its fill and border itself on every Android version, with
+     * or without gradients under it. Anything else (another outline) can paint past the rounding and keeps the clip.
      */
     fun surfaceNeedsClip(card: CardSurface): String? {
         if (card.outlineProvider !== ViewOutlineProvider.BACKGROUND) return "outline provider"
         val bg = card.background ?: return "no background"
-        return if (bg is GradientDrawable) null else "background " + bg.javaClass.simpleName
+        return if (roundShape(bg) != null) null else "background " + bg.javaClass.simpleName
+    }
+
+    /** What rounds [bg] and all it paints: itself, or the card's border over gradients that are as round ([CssBackgroundDrawable]). */
+    private fun roundShape(bg: Drawable): GradientDrawable? = when {
+        bg is GradientDrawable -> bg
+        bg is LayerDrawable && (0 until bg.numberOfLayers - 1).all { bg.getDrawable(it) is CssBackgroundDrawable } -> bg.getDrawable(bg.numberOfLayers - 1) as? GradientDrawable
+        else -> null
     }
 
     /**
@@ -79,9 +110,15 @@ internal object OutlineClip {
         val h = card.height.toFloat()
         if (w <= 0f || h <= 0f) return "unlaid"
         // GradientDrawable rounds no more than half the shorter side, its outline too.
-        val box = Box(w, h, min(radius, min(w, h) / 2f))
+        return contentReachesCorners(card, Box(w, h, min(radius, min(w, h) / 2f)))
+    }
+
+    private fun contentReachesCorners(card: CardSurface, box: Box): String? {
         if (overridesDrawing(card.javaClass, CardSurface::class.java)) return "card draws"
-        card.foreground?.let { fg -> if (!drawableInside(fg, 0f, 0f, w, h, box)) return "card foreground" }
+        card.foreground?.let { fg ->
+            val masked = fg is HaRipple && card.surfaceCorners?.let { fg.follows(it.css, it.dp) } == true
+            if (!masked && !drawableInside(fg, 0f, 0f, box.w, box.h, box)) return "card foreground"
+        }
         for (i in 0 until card.childCount) {
             val reason = viewInside(card.getChildAt(i), 0f, 0f, box)
             if (reason != null) return reason
@@ -89,8 +126,8 @@ internal object OutlineClip {
         return null
     }
 
-    /** The card's rounded rect: [w] x [h] with corners of [r], less [MARGIN] on the arcs. */
-    private class Box(val w: Float, val h: Float, val r: Float) {
+    /** [r] bounds every arc. With [radii] each corner can be elliptical and reach past the middle. */
+    private class Box(val w: Float, val h: Float, val r: Float, val radii: FloatArray? = null) {
         /** A hard corner (a rect's) stays [MARGIN] inside the arc; a rounded edge, anti-aliased like the clip, may meet it. */
         private val hardArc = (r - MARGIN).coerceAtLeast(0f)
         private val softArc = r + EPS
@@ -99,6 +136,10 @@ internal object OutlineClip {
         fun contains(x: Float, y: Float, soft: Boolean = false): Boolean {
             if (x < -EPS || y < -EPS || x > w + EPS || y > h + EPS) return false
             if (r <= 0f) return true
+            if (radii != null) {
+                return insideArc(radii, 0, x, y, soft) && insideArc(radii, 2, w - x, y, soft) &&
+                    insideArc(radii, 4, w - x, h - y, soft) && insideArc(radii, 6, x, h - y, soft)
+            }
             val dx = when {
                 x < r -> r - x
                 x > w - r -> x - (w - r)
@@ -111,6 +152,17 @@ internal object OutlineClip {
             }
             val arc = if (soft) softArc else hardArc
             return dx * dx + dy * dy <= arc * arc
+        }
+
+        /** Test the ellipse in unit-circle coordinates. Allow for the clip edge along the shorter axis. */
+        private fun insideArc(a: FloatArray, i: Int, x: Float, y: Float, soft: Boolean): Boolean {
+            val rx = a[i]
+            val ry = a[i + 1]
+            if (rx == 0f || ry == 0f || x >= rx || y >= ry) return true
+            val dx = 1f - x / rx
+            val dy = 1f - y / ry
+            val limit = if (soft) 1f else (1f - MARGIN / min(rx, ry)).coerceAtLeast(0f)
+            return dx * dx + dy * dy <= limit * limit
         }
 
         /** A rect inside the bounds that doesn't reach into a corner's square: no arc to test. */
@@ -138,6 +190,22 @@ internal object OutlineClip {
         }
     }
 
+    /** The radius of the outline [v] clips to; 0 for none, or one Android can't clip to. Android 6 tells a card's alone: else the largest there can be. */
+    fun clipRadius(v: View): Float {
+        // After a layout these are still the bounds of the last draw. They're set to what the view's next draw sets them to anyway:
+        // it keeps its own note that its size changed, so that draw still sets them and builds the outline anew.
+        v.background?.let { b -> if (b.bounds.width() != v.width || b.bounds.height() != v.height) b.setBounds(0, 0, v.width, v.height) }
+        outline.setEmpty()
+        v.outlineProvider?.getOutline(v, outline)
+        if (outline.isEmpty || !outline.canClip()) return 0f
+        if (Platform.hasGradientDrawableGetters) return outline.radius
+        return (v.background as? HaCardDrawable)?.takeIf { v.outlineProvider === ViewOutlineProvider.BACKGROUND }?.evenRadius ?: (min(v.width, v.height) / 2f)
+    }
+
+    /** Whether [part], itself a rounded rect of [partRadius], is inside [box] with corners of [radius]. */
+    fun holds(box: RectF, radius: Float, part: RectF, partRadius: Float): Boolean = Box(box.width(), box.height(), radius)
+        .containsRoundRect(part.left - box.left, part.top - box.top, part.right - box.left, part.bottom - box.top, partRadius)
+
     /** Null when [v] (at [ox], [oy] in the card) draws nothing outside the card's rounded rect; else why. */
     private fun viewInside(v: View, ox: Float, oy: Float, box: Box): String? {
         // Gone takes a layout to come back, which draws the card again. Invisible doesn't: it counts as shown.
@@ -149,6 +217,14 @@ internal object OutlineClip {
         // A view's own drawing is clipped to its bounds: inside the rounded rect, it's fine whatever it draws.
         // Unless it's moved, scaled or casts a shadow, which reach beyond its bounds.
         if (!plainTransform(v)) return "transform " + v.javaClass.simpleName
+        if (v is ClipsAtBounds && v is ViewGroup && !v.clipChildren) {
+            // Both the column itself and its shifted/snapped clip must fit inside the rounded card.
+            val x = v.clipOffsetX
+            val ct = t + minOf(0, v.clipTopPx)
+            val cb = b + maxOf(0, v.clipBottomPx - v.height)
+            if (!box.containsRoundRect(l + minOf(0f, x), ct, r + maxOf(0f, x), cb, 0f)) return "column " + v.javaClass.simpleName
+            return null
+        }
         if (v !is ViewGroup || v.clipChildren) {
             if (box.containsRoundRect(l, t, r, b, 0f)) return null
         }
@@ -161,6 +237,9 @@ internal object OutlineClip {
         if (v !is ViewGroup) return "leaf " + v.javaClass.simpleName
         if (!plainContainer(v)) return "container " + v.javaClass.simpleName
         if (!drawablesInside(v, l, t, r, b, box)) return "drawable " + v.javaClass.simpleName
+        (v as? DrawsInBox)?.drawnBox?.let { own ->
+            if (!box.containsRoundRect(l + own.left, t + own.top, l + own.right, t + own.bottom, 0f)) return "drawing " + v.javaClass.simpleName
+        }
         val cx = l - v.scrollX
         val cy = t - v.scrollY
         for (i in 0 until v.childCount) {
@@ -172,7 +251,7 @@ internal object OutlineClip {
 
     private fun plainTransform(v: View): Boolean =
         v.translationX == 0f && v.translationY == 0f && v.scaleX == 1f && v.scaleY == 1f && v.rotation == 0f &&
-            v.rotationX == 0f && v.rotationY == 0f && v.elevation == 0f && v.translationZ == 0f
+            v.rotationX == 0f && v.rotationY == 0f && v.elevation == 0f && v.translationZ == 0f && (v as? CardSurface)?.drawsShadow != true
 
     /**
      * The radius of the rounded rect [v] clips itself to (clipToOutline on its background's outline, a rounded
@@ -195,8 +274,8 @@ internal object OutlineClip {
         ) {
             return false
         }
-        if (v is LinearLayout && v.dividerDrawable != null) return false
-        return !overridesDrawing(v.javaClass, c)
+        if (v is LinearLayout && v.dividerDrawable != null && v.dividerDrawable !is StackGap) return false
+        return v is DrawsInBox || !overridesDrawing(v.javaClass, c)
     }
 
     private fun drawablesInside(v: View, l: Float, t: Float, r: Float, b: Float, box: Box): Boolean {

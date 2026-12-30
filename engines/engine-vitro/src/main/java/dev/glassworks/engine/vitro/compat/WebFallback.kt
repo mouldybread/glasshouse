@@ -7,16 +7,27 @@ package dev.glassworks.engine.vitro.compat
 import dev.glassworks.engine.vitro.cards.AutoEntitiesFilter
 import dev.glassworks.engine.vitro.data.EntityState
 import dev.glassworks.engine.vitro.model.AutoEntitiesConfig
+import dev.glassworks.engine.vitro.model.BubblePopUps
 import dev.glassworks.engine.vitro.model.CardConfig
 import dev.glassworks.engine.vitro.model.CardRouter
 import dev.glassworks.engine.vitro.model.DashboardConfig
 import dev.glassworks.engine.vitro.model.EntityFilterConfig
 import dev.glassworks.engine.vitro.model.NATIVE_VIEW_TYPES
 import dev.glassworks.engine.vitro.model.ViewConfig
+import dev.glassworks.engine.vitro.model.actionOf
+import dev.glassworks.engine.vitro.model.text
+import dev.glassworks.engine.vitro.model.truthy
 import dev.glassworks.engine.vitro.model.truthyText
+import dev.glassworks.engine.vitro.theme.CssBackground
+import dev.glassworks.engine.vitro.theme.CssVarCalls
+import dev.glassworks.engine.vitro.theme.ThemeResolver
 import dev.glassworks.engine.vitro.ui.VitroCardContext
+import dev.glassworks.i18n.Catalog
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.Locale
+
+private val T = Catalog("vitro")
 
 /**
  * What Vitro hands to Home Assistant's own frontend (the fallback page) instead of drawing it, so a panel never shows
@@ -29,7 +40,7 @@ import org.json.JSONObject
  *   before the config is handed on.
  * - **View layouts Vitro doesn't draw**: a view `type` other than HA's masonry, panel, sidebar and sections and
  *   layout-card's four ([NATIVE_VIEW_TYPES]). Vitro never guesses another layout as masonry.
- * - **Built-in cards Vitro doesn't draw** (`map`, the energy cards, ...). A web island runs a custom card's
+ * - **Built-in cards Vitro doesn't draw** (`map`, the energy graphs, ...). A web island runs a custom card's
  *   own script but has no HA frontend, so a built-in card there is an empty element that still costs a browser
  *   session. A view with one goes to HA's page, which draws every card in it. So does a `shortcut` card whose
  *   default label or icon is a panel's, a view's or an action's name, which only HA's frontend knows.
@@ -39,12 +50,18 @@ import org.json.JSONObject
  *   which the island can't draw, and the view's own config: its header, footer and sidebar, its sections and badges.
  *   Anything else sends the view to HA's page. A custom card the island can draw goes there instead ([CardCompat]).
  *
- * A custom card's island runs its own script, so it draws as in HA, with three exceptions that come here: a custom card
+ * A custom card's island runs its own script, so it draws as in HA, with four exceptions that come here: a custom card
  * Vitro draws natively that wraps a built-in card Vitro doesn't draw (the reason walks every card a card builds,
  * [CardRouter.producedCards]), an unknown custom card whose config wraps a built-in HA card under `card:` or `cards:`
- * ([wrappedBuiltIn], since islands can't draw HA's built-in cards), and one whose island found it drawing with elements
- * of HA's own frontend that an island page doesn't have ([IslandFrontend], the `learned` reasons of [viewReason]). No
- * card is named here: the config and the island find them themselves.
+ * ([wrappedBuiltIn], since islands can't draw HA's built-in cards), one that follows HA's energy date picker
+ * ([energyFollower], since an island has no energy collection), and one whose island found it drawing with elements
+ * of HA's own frontend that an island page doesn't have ([IslandFrontend], the `learned` reasons of [viewReason]). But
+ * for the cards that follow the picker without saying so ([VitroSupport.ENERGY_FOLLOWERS]), no card is named: the config
+ * and the island find them themselves.
+ *
+ * - **Bubble Card pop-ups that open themselves** ([BubblePopUps.opensItself], a `trigger`): only Bubble's own script does
+ *   that. Any other pop-up draws nothing until its link opens it, and what's in it is checked then
+ *   ([dev.glassworks.engine.vitro.ui.PopUpHost]).
  *
  * - **auto-entities' matches** ([matchedReason], [matchedRowsReason]): auto-entities picks its rows (or cards) at run
  *   time, so its config can't say whether Vitro draws every one. Vitro draws it natively, and when what it matched
@@ -75,13 +92,25 @@ object WebFallback {
     fun viewReason(view: ViewConfig, learned: ((CardConfig) -> String?)? = null): String? = viewDecision(view, learned)?.reason
 
     internal fun viewDecision(view: ViewConfig, learned: ((CardConfig) -> String?)? = null): Decision? {
-        if (view.strategy) return Decision("a strategy view (HA's frontend generates its cards)")
+        fun strategy(what: String) = Decision("a strategy $what (HA's frontend generates its cards)")
+        if (view.strategy) return strategy("view")
         if (view.type !in NATIVE_VIEW_TYPES) return Decision("a `${view.type}` view (a layout Vitro doesn't draw)")
-        if (view.allSections.any { it.strategy }) return Decision("a strategy section (HA's frontend generates its cards)")
+        if (view.allSections.any { it.strategy }) return strategy("section")
         NativeOptions.viewReasons(view.raw).firstOrNull()?.let { return Decision(it) }
         // Only the cards the view builds: a panel view's first card, a sections view's section cards.
         for (root in CardRouter.viewRoots(view)) {
             cardDecision(root.card, learned, true)?.let { return it.copy(position = CompatChecker.position(root)) }
+        }
+        // A `#…` link is Vitro's when a pop-up on the view answers it. Another card's own page may be what listens for any other.
+        val hashes = BubblePopUps.hashes(view)
+        CardRouter.viewRoots(view).firstOrNull { BubblePopUps.hasStrayLink(it.card.raw, hashes) }?.let {
+            return Decision(T("vitro.handoff.pop_up_missing"), it.card.type, CompatChecker.position(it))
+        }
+        // Static `custom:mod-card` wrapper setting an unsupported face background on an analog clock.
+        if (analogClockCards(view).any { (_, card, inherited) ->
+                inherited.isNotEmpty() && hasUnsupportedAnalogFaceBackground(card, emptyMap(), inherited, deferUnresolvedVar = true)
+            }) {
+            return Decision(T("vitro.fallback.analogFaceBackground"), "clock")
         }
         return null
     }
@@ -92,18 +121,31 @@ object WebFallback {
      */
     fun cardReason(card: CardConfig, learned: ((CardConfig) -> String?)? = null): String? = cardDecision(card, learned, true)?.reason
 
+    /** A built-in card Vitro has no renderer for. */
+    internal fun unsupportedCard(type: String, position: String? = null) =
+        Decision("the built-in `$type` card", type, position, Rule.UNSUPPORTED_CARD)
+
     /**
      * [cardReason]; [options]: false for a config Vitro made itself (entity-filter's and auto-entities' inner card),
      * whose keys aren't all the user's.
      */
     private fun ownDecision(card: CardConfig, learned: ((CardConfig) -> String?)?, options: Boolean): Decision? {
         val type = card.type
+        // Drawn as HA draws it: its error card ([HaConfigErrors]).
+        if (VitroSupport.isUnknownBuiltIn(type)) return null
         if (!type.startsWith("custom:") && type !in VitroSupport.CORE_CARD_TYPES) {
-            return Decision("the built-in `$type` card", type, rule = Rule.UNSUPPORTED_CARD)
+            return unsupportedCard(type)
         }
         learned?.invoke(card)?.let { return Decision(it, type) }
         if (type.startsWith("custom:") && type !in VitroSupport.HACS_CARD_TYPES) {
             wrappedBuiltIn(card.raw)?.let { return Decision("a `$type` card wrapping the built-in `$it` card", type) }
+        }
+        energyFollower(card.raw)?.let { return Decision("a `$it` card that follows Home Assistant's energy date picker", it) }
+        // cards/sub-buttons/create.js reserves space on the dashboard outside the card's own slot.
+        if (type == BubblePopUps.TYPE && card.raw.opt("card_type") == "sub-buttons" && truthy(card.raw.opt("footer_mode"))) {
+            val rule = NativeOptions.schema.getJSONObject("cards").getJSONObject(type).getJSONObject("cases")
+                .getJSONObject("sub-buttons").getJSONObject("keys").getJSONObject("footer_mode")
+            return Decision(rule.getString("why"), type)
         }
         if (type == "shortcut") shortcutReason(card)?.let { return Decision(it, type) }
         // An iframe of HA's own pages (a relative or root-relative `url`) needs HA's origin: HA sends
@@ -124,11 +166,21 @@ object WebFallback {
             if (type == "custom:mod-card") CardCompat.cardModReasons(card).firstOrNull()?.let { return Decision(it, type) }
         }
         if (type == "markdown") CardCompat.markdownReasons(card.raw.optString("content", "")).firstOrNull()?.let { return Decision(it, type) }
+        if (type == "clock" && card.raw.text("clock_style") == "analog" &&
+            hasUnsupportedAnalogFaceBackground(card, deferUnresolvedVar = true)) {
+            return Decision(T("vitro.fallback.analogFaceBackground"), type)
+        }
+        if (type == "entity-filter" && EntityFilterConfig.hasUnsafeRegex(card.raw)) return Decision(T("vitro.fallback.nestedRegex"), type)
+        if (type == AUTO_ENTITIES && AutoEntitiesConfig.hasUnsafeRegex(card.raw)) return Decision(T("vitro.fallback.autoEntitiesNestedRegex"), type)
+        if (type == AUTO_ENTITIES && AutoEntitiesConfig.hasDynamicOptions(card.raw)) return Decision(T("vitro.fallback.autoEntitiesDynamicOptions"), type)
         return null
     }
 
     private fun cardDecision(card: CardConfig, learned: ((CardConfig) -> String?)?, options: Boolean): Decision? {
         val type = card.type
+        // Closed, it draws nothing, and what's in it is checked as it opens. One that opens itself (`trigger`) needs Bubble's
+        // own script to do so.
+        if (card.drawsNothing) return if (BubblePopUps.opensItself(card)) Decision(T("vitro.handoff.pop_up_trigger"), BubblePopUps.TYPE) else null
         ownDecision(card, learned, options)?.let { return it }
         // Only a generated field needs special handling. Check a fixed inner list like any other card.
         val written = if (type == AUTO_ENTITIES) AutoEntitiesConfig.generatedParam(card.raw) else null
@@ -147,8 +199,6 @@ object WebFallback {
                 cardDecision(child.value, learned, true)?.let { return it }
             }
         }
-        // HA builds the passing entities into the inner card; its options were checked with entity-filter's.
-        if (type == "entity-filter") cardDecision(EntityFilterConfig.innerCard(card), learned, false)?.let { return it }
         return null
     }
 
@@ -178,25 +228,103 @@ object WebFallback {
         scripts: IslandScripts,
         states: Collection<EntityState>,
         lookup: (String) -> EntityState?,
-    ): String? {
+    ): String? = matchedRowsDecision(view, scripts, states, lookup, null)?.reason
+
+    /** Reuse the actual matches for theme checks. A view without suspect colors needs no path or second evaluation. */
+    internal fun matchedRowsDecision(
+        view: ViewConfig,
+        scripts: IslandScripts,
+        states: Collection<EntityState>,
+        lookup: (String) -> EntityState?,
+        inspect: ((List<CardConfig>) -> Decision?)?,
+    ): Decision? {
         if (!view.hasAutoEntities) return null
-        fun walk(card: CardConfig): String? {
+        val path = if (inspect == null) null else ArrayList<CardConfig>()
+        fun walk(card: CardConfig, generated: Boolean, visible: Boolean): Decision? {
             if (card.inIsland(scripts)) return null
+            path?.add(card)
+            val shown = visible && path != null && !card.drawsNothing
             if (card.type == AUTO_ENTITIES) {
-                val inner = AutoEntitiesFilter.innerCard(card.raw, AutoEntitiesFilter.evaluate(card.raw, states, lookup))
-                matchedReason(inner)?.let { return it }
-                // The inner card can be (or hold) another auto-entities, which picks its own rows at run time from
-                // what this one wrote into it and its own filter: its matches are checked too, however deep.
-                return walk(inner)
+                val matches = AutoEntitiesFilter.evaluate(card.raw, states, lookup)
+                val inner = AutoEntitiesFilter.innerCard(card.raw, matches)
+                matchedReason(inner)?.let { return Decision(it, AUTO_ENTITIES) }
+                val displays = shown && (card.raw.optBoolean("show_empty", true) || matches.any { !it.isHiddenRow() })
+                walk(inner, true, displays)?.let { return it }
+            } else {
+                if (generated && shown && path != null) inspect?.invoke(path)?.let { return it }
+                for (child in CardRouter.producedCards(card, perEntity = false)) walk(child.value, generated, shown)?.let { return it }
             }
-            for (child in CardRouter.producedCards(card, perEntity = false)) walk(child.value)?.let { return it }
+            if (path != null) path.removeAt(path.lastIndex)
             return null
         }
-        for (root in CardRouter.viewRoots(view)) walk(root.card)?.let { return it }
+        for (root in CardRouter.viewRoots(view)) walk(root.card, false, true)?.let { return it }
         return null
     }
 
     internal const val AUTO_ENTITIES = "custom:auto-entities"
+
+    /**
+     * True when `--ha-clock-card-analog-face-background` is an image or unsupported gradient (`url()`, `image-set()`,
+     * `conic-gradient()`, `repeating-*`, or a layered/gradient background [CssBackground.parse] cannot draw completely).
+     * Solid colors and fully supported `linear-gradient()` / `radial-gradient()` values are drawn natively by
+     * [dev.glassworks.engine.vitro.ui.CssBackgroundDrawable].
+     */
+    internal fun isUnsupportedAnalogFaceBackground(value: String?): Boolean {
+        val raw = value?.trim()?.takeIf { it.isNotEmpty() } ?: return false
+        val v = raw.lowercase(Locale.ROOT)
+        if ("url(" in v || "image-set(" in v || "conic-gradient" in v || "repeating-" in v) return true
+        return "gradient(" in v && CssBackground.parse(raw, strict = true) == null
+    }
+
+    private val FACE_BG_DECL = Regex("""--ha-clock-card-analog-face-background\s*:\s*([^;{}]+)""", RegexOption.IGNORE_CASE)
+
+    private fun hasUnresolvedVar(raw: String, vars: Map<String, String>): Boolean =
+        CssVarCalls.anyName(raw) { it !in vars }
+
+    /**
+     * Analog `clock` cards in [view] with their inherited theme name and inherited static `custom:mod-card` CSS
+     * blocks, for theme- and wrapper-dependent face-background checks.
+     */
+    internal fun analogClockCards(view: ViewConfig): List<Triple<String?, CardConfig, List<String>>> {
+        val out = ArrayList<Triple<String?, CardConfig, List<String>>>()
+        fun walk(card: CardConfig, inheritedTheme: String?, inheritedCss: List<String>) {
+            val t = card.theme ?: inheritedTheme
+            val nextCss = if (card.type == "custom:mod-card") {
+                val css = ThemeResolver.cardStyle(card.raw, emptyMap())?.takeIf { "{{" !in it && "{%" !in it }
+                if (css != null) inheritedCss + css else inheritedCss
+            } else {
+                inheritedCss
+            }
+            if (card.type == "clock" && card.raw.text("clock_style") == "analog") out += Triple(t, card, nextCss)
+            CardRouter.producedCards(card, perEntity = false).forEach { walk(it.value, t, nextCss) }
+        }
+        CardRouter.viewRoots(view).forEach { walk(it.card, null, emptyList()) }
+        return out
+    }
+
+    internal fun hasUnsupportedAnalogFaceBackground(
+        card: CardConfig,
+        themeVars: Map<String, String> = emptyMap(),
+        inheritedCss: List<String> = emptyList(),
+        deferUnresolvedVar: Boolean = false,
+    ): Boolean {
+        var vars = themeVars
+        var rawFaceDecl: String? = null
+        for (css in inheritedCss) {
+            FACE_BG_DECL.findAll(css).lastOrNull()?.let { rawFaceDecl = it.groupValues[1].trim() }
+            val modVars = ThemeResolver.parseCardMod(css, vars).customProperties
+            if (modVars.isNotEmpty()) vars = vars + modVars
+        }
+        val css = ThemeResolver.cardStyle(card.raw, vars)?.takeIf { "{{" !in it && "{%" !in it }
+        if (css != null) {
+            FACE_BG_DECL.findAll(css).lastOrNull()?.let { rawFaceDecl = it.groupValues[1].trim() }
+            val modVars = ThemeResolver.parseCardMod(css, vars).customProperties
+            if (modVars.isNotEmpty()) vars = vars + modVars
+        }
+        val resolvedBg = vars["ha-clock-card-analog-face-background"] ?: return false
+        if (deferUnresolvedVar && rawFaceDecl?.let { hasUnresolvedVar(it, vars) } == true) return false
+        return isUnsupportedAnalogFaceBackground(ThemeResolver.resolveValue(resolvedBg, vars, 0))
+    }
 
     private const val MAX_WRAP_DEPTH = 32
 
@@ -236,6 +364,27 @@ object WebFallback {
         return null
     }
 
+    /**
+     * The first custom card in [raw], itself or anywhere inside it (a stack's, a condition's, an `entities` row, a
+     * button-card field), that takes its period from Home Assistant's energy collection, or null. An island's
+     * `hass.connection` has none, so the card would wait for a date picker that's right there: HA's frontend draws the
+     * view, with its own picker. It asks for it (`energy_date_selection`, or the `collection_key` it's kept under), or it's
+     * one of [VitroSupport.ENERGY_FOLLOWERS]. The cards Vitro draws read neither.
+     */
+    internal fun energyFollower(raw: JSONObject, depth: Int = 0): String? {
+        if (depth > MAX_WRAP_DEPTH) return null
+        val type = (raw.opt("type") as? String)?.trim().orEmpty()
+        if (type.startsWith("custom:") && type !in VitroSupport.HACS_CARD_TYPES) {
+            val off = VitroSupport.ENERGY_FOLLOWERS[type]
+            if (truthy(raw.opt("energy_date_selection")) || truthy(raw.opt("collection_key")) || off != null && raw.opt(off) != false) return type
+        }
+        fun walk(value: Any?, d: Int): String? = when (value) {
+            is JSONObject -> energyFollower(value, d)
+            is JSONArray -> if (d > MAX_WRAP_DEPTH) null else (0 until value.length()).firstNotNullOfOrNull { walk(value.opt(it), d + 1) }
+            else -> null
+        }
+        return raw.keys().asSequence().firstNotNullOfOrNull { walk(raw.opt(it), depth + 1) }
+    }
 
     private const val HA_IFRAME = "an `iframe` card of a Home Assistant page"
 
@@ -254,8 +403,7 @@ object WebFallback {
         if (haBase.isNullOrEmpty()) return null
         fun holds(card: CardConfig): Boolean =
             (card.type == "iframe" && sameOriginIframe(card.raw.truthyText("url"), haBase)) ||
-                CardRouter.producedCards(card).any { holds(it.value) } ||
-                (card.type == "entity-filter" && holds(EntityFilterConfig.innerCard(card)))
+                CardRouter.producedCards(card).any { holds(it.value) }
         return CardRouter.viewRoots(view).firstOrNull { holds(it.card) }
     }
 
@@ -282,7 +430,7 @@ object WebFallback {
      */
     private fun shortcutReason(card: CardConfig): String? {
         val raw = card.raw
-        val tap = raw.optJSONObject("tap_action")
+        val tap = raw.actionOf("tap_action")
         val action = tap?.optString("action", "none") ?: "none"
         val needsLabel = raw.truthyText("label") == null
         val needsIcon = raw.truthyText("icon") == null
@@ -305,26 +453,30 @@ object WebFallback {
  * named by that page, which [navigation] doesn't know (null): such a card goes to HA's frontend ([WebFallback]).
  */
 object ShortcutDefaults {
-    /** A default: [label] is literal, or the id of an area or device (a [kind] of `area` or `device`) to look up. */
-    data class Default(val label: String, val icon: String, val kind: String = "text")
+    /**
+     * A default: [label] is literal (`"text"`), an HA frontend translation key (`"key"`, falling back to [fallback]
+     * when untranslated — only `/config/<subPath>` sets a non-empty fallback, matching `compute-navigation-path-info.ts`),
+     * or the id of an area or device (`"area"` or `"device"`) to look up.
+     */
+    data class Default(val label: String, val icon: String, val kind: String = "text", val fallback: String = "")
 
     /** `none` and any action without a default of its own: no label, the link icon. */
     val NONE = Default("", "mdi:link")
 
     private val CONFIG_ROUTES = mapOf(
-        "automation" to ("Automations" to "mdi:robot"),
-        "scene" to ("Scenes" to "mdi:palette"),
-        "script" to ("Scripts" to "mdi:script-text"),
-        "tools" to ("Tools" to "mdi:hammer"),
-        "integrations" to ("Integrations" to "mdi:puzzle"),
-        "devices" to ("Devices" to "mdi:devices"),
-        "entities" to ("Entities" to "mdi:shape"),
+        "automation" to ("ui.components.navigation-picker.route.automations" to "mdi:robot"),
+        "scene" to ("ui.components.navigation-picker.route.scenes" to "mdi:palette"),
+        "script" to ("ui.components.navigation-picker.route.scripts" to "mdi:script-text"),
+        "tools" to ("ui.components.navigation-picker.route.tools" to "mdi:hammer"),
+        "integrations" to ("ui.components.navigation-picker.route.integrations" to "mdi:puzzle"),
+        "devices" to ("ui.components.navigation-picker.route.devices" to "mdi:devices"),
+        "entities" to ("ui.components.navigation-picker.route.entities" to "mdi:shape"),
     )
 
     /** The default for [tap] (the card's `tap_action`), or null when only HA's frontend knows it. */
     fun of(tap: org.json.JSONObject?): Default? = when (tap?.optString("action", "none") ?: "none") {
         "navigate" -> navigation(tap?.optString("navigation_path", "").orEmpty())
-        "assist" -> Default("Assist", "mdi:microphone")
+        "assist" -> Default("ui.panel.lovelace.editor.action-editor.actions.assist", "mdi:microphone", kind = "key")
         "url" -> Default(tap?.optString("url_path", "").orEmpty(), "mdi:open-in-new")
         "perform-action", "call-service" -> null
         else -> NONE
@@ -346,7 +498,7 @@ object ShortcutDefaults {
         if (panel == "config" && sub == "devices" && segments.getOrNull(2) == "device" && !segments.getOrNull(3).isNullOrEmpty()) {
             return Default(segments[3], "mdi:devices", kind = "device")
         }
-        if (panel == "config" && sub != null) CONFIG_ROUTES[sub]?.let { (label, icon) -> return Default(label, icon) }
+        if (panel == "config" && sub != null) CONFIG_ROUTES[sub]?.let { (key, icon) -> return Default(key, icon, kind = "key", fallback = sub) }
         if (sub != null && sub.startsWith("areas-")) return Default(sub.removePrefix("areas-"), "mdi:texture-box", kind = "area")
         return null
     }

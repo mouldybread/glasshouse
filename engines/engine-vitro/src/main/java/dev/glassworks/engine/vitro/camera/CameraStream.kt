@@ -40,6 +40,9 @@ import org.json.JSONObject
 interface CameraStream {
     /** Return audio is available only on a stream opened through [CameraStreamFactory.createForTalk]. */
     val microphone: CameraMicrophone? get() = null
+
+    /** Its sound, on a stream that can play it. */
+    val sound: CameraSound? get() = null
     val view: android.view.View
 
     fun start()
@@ -94,6 +97,20 @@ interface CameraStream {
 }
 
 /**
+ * A [CameraStream]'s sound. It's silent until [muted] is false, and then heard on the connection there is; silent, it keeps
+ * no audio output open. Main thread.
+ */
+interface CameraSound {
+    /** The camera sends sound (`hasAudio` of HA's `streams` event), as far as the stream knows yet. */
+    val hasSound: Boolean
+
+    var muted: Boolean
+
+    /** [hasSound] has changed. */
+    var onSound: (() -> Unit)?
+}
+
+/**
  * Optional on a [CameraStream]: the picture's size in pixels (0 × 0 until known), read after
  * [CameraStream.Listener.onFirstFrame] and each [CameraStream.Listener.onFrameRendered]. With it the card fits the
  * picture the way HA's `<video>` does (`object-fit`) and sizes itself to it when it has no `aspect_ratio`; without
@@ -128,6 +145,10 @@ interface CameraStreamFactory {
      * EGL) may get ready off the main thread meanwhile. Optional; main thread.
      */
     fun prewarm() {}
+
+    /** While shared setup is running, call [ready] on the main thread when it ends. Returns a cancellation,
+     * or null if there is no setup to wait for. The caller can close the stream while waiting. */
+    fun whenPreparing(ready: () -> Unit): (() -> Unit)? = null
 }
 
 /**

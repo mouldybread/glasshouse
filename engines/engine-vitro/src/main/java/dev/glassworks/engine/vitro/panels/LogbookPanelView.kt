@@ -5,27 +5,24 @@
 package dev.glassworks.engine.vitro.panels
 
 import android.view.Gravity
-import android.view.View
-import android.view.ViewGroup
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
-import android.widget.BaseAdapter
 import android.widget.FrameLayout
-import android.widget.ListView
 import dev.glassworks.engine.vitro.cards.HaGraph
+import dev.glassworks.engine.vitro.cards.HaHistory
 import dev.glassworks.engine.vitro.cards.HaLogbook
 import dev.glassworks.engine.vitro.cards.HaSpinner
 import dev.glassworks.engine.vitro.cards.LogbookCardView
+import dev.glassworks.engine.vitro.cards.GeckoSnap
+import dev.glassworks.engine.vitro.cards.LogbookDetails
 import dev.glassworks.engine.vitro.cards.LogbookEntry
-import dev.glassworks.engine.vitro.cards.LogbookItem
 import dev.glassworks.engine.vitro.cards.LogbookRows
+import dev.glassworks.engine.vitro.cards.LogbookTimeline
 import dev.glassworks.engine.vitro.cards.LogbookUsersFeed
 import dev.glassworks.engine.vitro.cards.cssText
 import dev.glassworks.engine.vitro.cards.lineBox
-import dev.glassworks.engine.vitro.data.HaLocale
 import dev.glassworks.engine.vitro.data.HaText
 import dev.glassworks.engine.vitro.ui.VitroCardContext
-import dev.glassworks.engine.vitro.ui.setGuardedClickListener
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.Executor
@@ -41,47 +38,40 @@ internal class LogbookPanelView(
     worker: Executor = WORKER,
 ) : RecorderPanelView(ctx, query, onFrontend, onNavigate, onBack, wide, reroute, worker) {
     private var unsubscribe: (() -> Unit)? = null
-    private var snapshot: (() -> Unit)? = null
     @Volatile private var generation = 0
     private var entries = emptyList<LogbookEntry>()
     private class FilterInput(val entries: List<LogbookEntry>, val active: () -> Boolean)
     private var filterInput: FilterInput? = null
+    private var waitingForTop = false
     private val users = LogbookUsersFeed(ctx) { refreshRows() }
+    private val details = LogbookDetails(ctx)
     private val rows = LogbookRows(ctx, { users.users },
-        if (wide) LogbookRows.Layout.TIMELINE else LogbookRows.Layout.LIST, showCause = true)
-    private val adapter = Entries()
-    override val insetScroller: android.view.ViewGroup get() = list
+        if (wide) LogbookRows.Layout.TIMELINE else LogbookRows.Layout.LIST, showCause = true, details = details)
+    // The virtual list starts below two 56px bars. Carry the unsnapped remainder into its first item.
+    private val listOrigin = 2 * RecorderPanelView.HEADER * 60 / GeckoSnap.perPx(ctx.dp) - ctx.recorderPx(2 * RecorderPanelView.HEADER)
+    private val timeline = LogbookTimeline(ctx, rows, { HaLogbook.NameDetail.AREA },
+        origin = if (wide) ({ listOrigin }) else null,
+        onTop = { top ->
+            // A ListView reports the first row during layout. Replace its rows after layout.
+            if (top && waitingForTop) ctx.main.post { if (waitingForTop) showLatest() }
+        },
+    )
+    override val insetScroller: android.view.ViewGroup get() = timeline.list
 
-    private val list = ListView(context).apply {
-        divider = null
-        dividerHeight = 0
-        isVerticalScrollBarEnabled = false
-        this.adapter = this@LogbookPanelView.adapter
-    }
-    private val floating = rows.dateView("").apply {
-        setPadding(ctx.px(16f), ctx.px(8f), ctx.px(16f), ctx.px(8f))
-        setBackgroundColor(theme.cardBackgroundColor)
-    }
-    private val timeline = FrameLayout(context).apply {
-        addView(list, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
-        addView(floating, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
-        list.setOnScrollListener(object : android.widget.AbsListView.OnScrollListener {
-            override fun onScrollStateChanged(view: android.widget.AbsListView, state: Int) = Unit
-            override fun onScroll(view: android.widget.AbsListView, first: Int, visible: Int, total: Int) = updateDate()
-        })
+    override fun onDetachedFromWindow() {
+        details.close()
+        super.onDetachedFromWindow()
     }
 
     override fun cancelLoad() {
         generation++
         unsubscribe?.invoke()
         unsubscribe = null
-        snapshot?.invoke()
-        snapshot = null
         users.stop()
         filterInput = null
+        waitingForTop = false
         entries = emptyList()
-        fractions = FloatArray(0)
-        adapter.notifyDataSetChanged()
+        timeline.clear()
         results.removeAllViews()
     }
 
@@ -93,6 +83,8 @@ internal class LogbookPanelView(
     }
 
     override fun load() {
+        // The dashboard may not have them, and the sources say their names and icons, also with nothing to list.
+        query.entityIds.filterNot(HaHistory::isExternal).forEach(ctx::watchEntity)
         val ids = sourceIds
         if (ids.isEmpty() && (query.targetCount > 0 || query.filters.filtersEntities)) return showEmpty(hasTargets = true)
         val gen = generation
@@ -131,7 +123,12 @@ internal class LogbookPanelView(
                 stream.feed.take(LogbookCardView.parseInOrder(events))
                 // Coalesce only within this connection. A late snapshot cannot displace a newer stream's rows.
                 if (stream.pending.getAndSet(stream.feed.entries) == null) ctx.main.post {
-                    if (active()) stream.pending.getAndSet(null)?.let { applyCauses(FilterInput(it, ::active)) }
+                    if (active()) stream.pending.getAndSet(null)?.let {
+                        // HA resumes live updates on reconnect, discarding the old stream's queue.
+                        if (filterInput?.let { !it.active() } == true) timeline.clear()
+                        filterInput = FilterInput(it, ::active)
+                        showLatest()
+                    }
                 }
             }
         }, { error ->
@@ -144,21 +141,26 @@ internal class LogbookPanelView(
     }
 
     private fun refreshRows() {
-        adapter.notifyDataSetChanged()
-        filterInput?.takeIf { it.active() }?.let(::applyCauses)
+        timeline.refresh()
+        if (query.filters.causes.isNotEmpty()) showLatest()
     }
 
-    /** ha-logbook filters the accumulated rows, so changes to the person list never resubscribe. */
-    private fun applyCauses(input: FilterInput) {
+    /** Each snapshot already includes all the messages HA queues while scrolled down. Keep only
+     * the latest and filter it with the current people when the newest row comes back into view. */
+    private fun showLatest() {
+        val input = filterInput?.takeIf { it.active() } ?: return
+        waitingForTop = !timeline.top
+        if (waitingForTop) return
         val causes = query.filters.causes
         if (causes.isEmpty()) return render(input.entries)
-        filterInput = input
         val people = users.users
         worker.execute {
             val visible = input.entries.filter { e -> HaLogbook.causeKey(e, people) { ctx.store[it] } in causes }
             ctx.main.post {
                 // A reconnect can retire this stream before its replacement has produced any rows.
-                if (input === filterInput && input.active() && people === users.users) render(visible)
+                if (input === filterInput && input.active() && people === users.users) {
+                    if (timeline.top) render(visible) else waitingForTop = true
+                }
             }
         }
     }
@@ -166,7 +168,6 @@ internal class LogbookPanelView(
     private fun render(next: List<LogbookEntry>) {
         if (next === entries && timeline.parent != null) return
         entries = next
-        fractions = FloatArray(next.size) { Float.NaN }
         if (next.isEmpty()) {
             if (query.targetCount > 0 || query.filters.active) showEmpty(hasTargets = true)
             else message(HaText.ui("ui.components.logbook.entries_not_found"))
@@ -176,8 +177,7 @@ internal class LogbookPanelView(
             results.removeAllViews()
             results.addView(timeline, LayoutParams(MATCH_PARENT, MATCH_PARENT))
         }
-        adapter.notifyDataSetChanged()
-        updateDate()
+        timeline.show(next)
     }
 
     private fun message(label: String) {
@@ -189,73 +189,6 @@ internal class LogbookPanelView(
             setPadding(pad, pad, pad, pad)
             lineBox(ctx, this, 14f, 1.6f)
         }, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
-    }
-
-    private fun date(entry: LogbookEntry) =
-        LogbookCardView.dateHeader((entry.whenSec * 1000).toLong(), ctx.now(), HaLocale.timeZone())
-
-    private fun updateDate() {
-        val entry = entries.getOrNull(list.firstVisiblePosition) ?: return
-        val label = date(entry)
-        if (floating.text != label) rows.setDate(floating, label)
-    }
-
-    /**
-     * Each shown item's exact-top fraction ([LogbookItem.fraction]) by position, for the entries shown now. lit-virtualizer
-     * puts an item at the sum of the measured heights above it, so the fraction is carried down from the item laid out
-     * just above, which the ListView has measured when it asks for the next one. An item scrolled back into view keeps
-     * the fraction it had; one never shown under a measured item starts at 0. Nothing off screen is measured. NaN is
-     * "not known yet", so a known 0 stays one. Sized to the entries when they're rendered.
-     */
-    private var fractions = FloatArray(0)
-
-    /**
-     * The fraction of the item at [position]. Both layouts stack so: the wide timeline's rows are whole px (72 CSS px at
-     * least), and a narrow list row reports its exact height, its 22.4 and 19.2 CSS px lines unrounded, and puts its
-     * lines and chevron where Gecko does from its exact top ([dev.glassworks.engine.vitro.cards.LogbookListLines], #3038).
-     */
-    private fun fractionAt(position: Int): Float {
-        if (position == 0) return 0f
-        val above = list.getChildAt(position - 1 - list.firstVisiblePosition) as? LogbookItem
-        val cached = if (position < fractions.size) fractions[position] else Float.NaN
-        val f = if (above != null && above.position == position - 1 && !above.isLayoutRequested) above.nextFraction
-        else if (cached.isNaN()) 0f else cached
-        if (position < fractions.size) fractions[position] = f
-        return f
-    }
-
-    /** Like lit-virtualizer, each visible item owns its day's header if it starts the day. */
-    private inner class Entries : BaseAdapter() {
-        override fun getCount() = entries.size
-        override fun getItem(position: Int) = entries[position]
-        override fun getItemId(position: Int) = position.toLong()
-
-        override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
-            val e = getItem(position)
-            val tz = HaLocale.timeZone()
-            val first = position == 0 || !LogbookCardView.sameDay(e, entries[position - 1], tz)
-            val last = position == entries.lastIndex || !LogbookCardView.sameDay(e, entries[position + 1], tz)
-            // The dashboard may not watch this entity. Ask only for entities scrolled into view.
-            e.entityId?.takeUnless(ctx.store::isAnswered)?.let { id ->
-                if (snapshot == null) {
-                    val gen = generation
-                    snapshot = ctx.store.subscribeSnapshot {
-                        ctx.main.post { if (generation == gen) notifyDataSetChanged() }
-                    }
-                }
-                ctx.watchEntity(id)
-            }
-            val box = convertView as? LogbookItem ?: LogbookItem(context)
-            box.removeAllViews()
-            box.position = position
-            box.fraction = fractionAt(position)
-            if (first) box.addView(rows.dateView(date(e)), LayoutParams(MATCH_PARENT, WRAP_CONTENT))
-            val row = rows.row(e, first, last, HaLogbook.NameDetail.AREA)
-            row.isClickable = false
-            box.addView(row, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
-            box.setGuardedClickListener { toFrontend() }
-            return box
-        }
     }
 
     companion object {

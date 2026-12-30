@@ -9,9 +9,14 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import dev.glassworks.engine.vitro.VitroClock
+import dev.glassworks.engine.vitro.cards.ClockCardView
+import dev.glassworks.engine.vitro.useTestSession
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -38,6 +43,15 @@ class ParityHarnessSelfTest {
         c.drawColor(Color.rgb(20, 20, 24))
         c.drawRect(((10 + dx) * density).toFloat(), (10 * density).toFloat(), ((30 + dx) * density).toFloat(), (30 * density).toFloat(), Paint().apply { this.color = color })
         return b
+    }
+
+    @Test fun aHalfDevicePixelIsRoundedAsThePageDrawsIt() {
+        assertEquals("a centered dialog, as GeckoView says it", 682, WebPx.of(454.33331298828125, 1.5))
+        assertEquals(3772, WebPx.of(2514.333251953125, 1.5))
+        assertEquals("under a half stays", 681, WebPx.of(454.3, 1.5))
+        assertEquals("over it goes up", 682, WebPx.of(454.35, 1.5))
+        assertEquals("over the page's top", -10, WebPx.of(-7.0, 1.5))
+        for (css in listOf(24.0, 161.3333282470703, 526.933349609375)) assertEquals("$css", (css * 1.5 + 0.5).toInt(), WebPx.of(css, 1.5))
     }
 
     /**
@@ -168,6 +182,29 @@ class ParityHarnessSelfTest {
         assertEquals(Color.MAGENTA, c.getPixel(9, 9))
     }
 
+    @Test
+    fun aCasesOwnThemeIsItsThemeVarsOverItsNamedTheme() {
+        // #3438: capture.mjs has the fake HA serve the case's own theme (lib/batches.mjs caseTheme); the host render adds
+        // the same one to the shared themes, and the case's view names it.
+        val shared = JSONObject("""{"themes": {"Glass": {"primary-color": "red", "ha-section-grid-row-gap": "4px"}}, "default_theme": "default"}""")
+        val vars = JSONObject("""{"ha-section-grid-row-height": "64px", "ha-section-grid-row-gap": "12px"}""")
+        val plain = case("c")
+        assertTrue("no theme of its own: the shared themes as they are", plain.themesFor(shared) === shared)
+        assertFalse(plain.dashboardJson(File(".")).getJSONArray("views").getJSONObject(0).has("theme"))
+        val own = plain.copy(themeVars = vars)
+        val themes = own.themesFor(shared)
+        assertEquals("""{"ha-section-grid-row-height":"64px","ha-section-grid-row-gap":"12px"}""", themes.getJSONObject("themes").getJSONObject("Parity case c").toString())
+        assertEquals("default", themes.getString("default_theme"))
+        assertFalse("the shared themes are a copy", shared.getJSONObject("themes").has("Parity case c"))
+        assertEquals("Parity case c", own.dashboardJson(File(".")).getJSONArray("views").getJSONObject(0).getString("theme"))
+        // Over a named theme's variables: the case's win, the rest stay.
+        val over = own.copy(theme = "Glass").themesFor(shared).getJSONObject("themes").getJSONObject("Parity case c")
+        assertEquals("red", over.getString("primary-color"))
+        assertEquals("12px", over.getString("ha-section-grid-row-gap"))
+        assertEquals("Parity case c", own.copy(theme = "Glass").viewTheme)
+        assertEquals("Glass", plain.copy(theme = "Glass").viewTheme)
+    }
+
     // ---- verdicts and the baseline ----
 
     private val frame = ParityFrame("s1", "S1", 960, 480, 1.5f, "w960dp-h480dp-land-hdpi")
@@ -205,6 +242,17 @@ class ParityHarnessSelfTest {
         assertTrue(measure(bounds = 3.0).over(Threshold()).isEmpty())
         assertEquals(listOf("bounds Δ3.1 px > 3.0"), measure(bounds = 3.1).over(Threshold()))
         assertEquals(3.0, Threshold.parse(JSONObject()).bounds, 0.0)
+    }
+
+    @Test
+    fun cornersOnlyOneSideSaysAreAStructuralFailure() {
+        val pill = slot.copy(corners = List(4) { 18.0 })
+        fun over(ha: List<CssRect>, vitro: List<CssRect>) = measure().copy(haSlots = ha, vitroSlots = vitro).over(Threshold())
+        assertEquals("cards, whose corners nobody says", emptyList<String>(), over(listOf(slot, slot), listOf(slot, slot)))
+        assertEquals(emptyList<String>(), over(listOf(slot, pill), listOf(slot, pill)))
+        // A reference captured from a release where the reader no longer finds the badge's element.
+        assertEquals(listOf("only Vitro says the corners of 1 slot(s): the page's reader didn't find HA's"), over(listOf(slot, slot), listOf(slot, pill)))
+        assertEquals(listOf("only HA says the corners of 1 slot(s)"), over(listOf(slot, pill), listOf(slot, slot)))
     }
 
     @Test
@@ -433,6 +481,27 @@ class ParityHarnessSelfTest {
         assertEquals(ParityRoute.NATIVE, route("/history?entity_id=light.desk", "historyPickedValue", JSONObject().put("area_id", "kitchen")))
     }
 
+    @Test
+    fun energyUsesItsGeneratorToDecideTheRoute() {
+        val root = ParityFiles.committed
+        val panels = java.io.File(root, "corpus").listFiles()!!.filter { it.name.startsWith("energy-panel-") && it.extension == "json" }
+        for (file in panels) {
+            val panel = ParityCase.parse(file.nameWithoutExtension, JSONObject(file.readText()))
+            assertEquals(file.name, panel.route, ParityRoute.of(panel, root)?.first)
+        }
+        val id = "energy-panel-grid-wide"
+        val raw = JSONObject(java.io.File(root, "corpus/$id.json").readText())
+        val case = ParityCase.parse(id, raw)
+        assertEquals(ParityRoute.NATIVE, ParityRoute.of(case, root)?.first)
+        for (release in listOf("2026.10", "2026.11", "2026.12")) {
+            val expected = if (release == "2026.12") ParityRoute.NATIVE else ParityRoute.FRONTEND
+            val pinned = ParityCase.parse(id, raw.put("ha", release))
+            assertEquals(release, expected, ParityRoute.of(pinned, root)?.first)
+        }
+        assertEquals(ParityRoute.NATIVE, ParityRoute.of(case.copy(panel = "/energy"), root)?.first)
+        assertEquals(ParityRoute.FRONTEND, ParityRoute.of(case.copy(frontendFixture = JSONObject()), root)?.first)
+    }
+
     /** A `panel` case (#1736): a page of HA's frontend by its URL, which Vitro hands to HA's frontend for now. */
     @Test
     fun aPanelCaseIsRoutedWhereVitroDrawsIt() {
@@ -465,6 +534,35 @@ class ParityHarnessSelfTest {
         val ids = setOf("s1", "tablet", "mirror")
         assertEquals(listOf("sl"), ParityCase.parse("x", JSONObject().put("frames", org.json.JSONArray().put("sl").put("tablet"))).unknownFrames(ids))
         assertTrue(ParityCase.parse("x", JSONObject()).unknownFrames(ids).isEmpty())
+    }
+
+    @Test
+    fun themeVarsValidationMatchesBatchesJs() {
+        // #3466 review: absent theme_vars is valid, while a present non-object (such as []), non-string value, empty
+        // object or key starting with `--` must be rejected just as batches.mjs does.
+        val card = JSONObject().put("type", "tile").put("entity", "sensor.a")
+        assertEquals(null, ParityCase.parse("plain", JSONObject().put("card", card)).themeVars)
+        assertEquals(
+            "64px",
+            ParityCase.parse("ok", JSONObject().put("card", card).put("theme_vars", JSONObject().put("ha-section-grid-row-height", "64px")))
+                .themeVars?.getString("ha-section-grid-row-height"),
+        )
+        fun refused(o: JSONObject) = runCatching { ParityCase.parse("bad", o) }.isFailure
+        assertTrue("array", refused(JSONObject().put("card", card).put("theme_vars", org.json.JSONArray())))
+        assertTrue("string", refused(JSONObject().put("card", card).put("theme_vars", "red")))
+        assertTrue("empty object", refused(JSONObject().put("card", card).put("theme_vars", JSONObject())))
+        assertTrue("leading --", refused(JSONObject().put("card", card).put("theme_vars", JSONObject().put("--primary-color", "red"))))
+        assertTrue("non-string value", refused(JSONObject().put("card", card).put("theme_vars", JSONObject().put("primary-color", 42))))
+        assertTrue("boolean value", refused(JSONObject().put("card", card).put("theme_vars", JSONObject().put("primary-color", true))))
+        val viewCase = ParityCase.parse(
+            "wide",
+            JSONObject()
+                .put("view_config", JSONObject().put("type", "sections").put("sections", org.json.JSONArray()))
+                .put("theme_vars", JSONObject().put("ha-view-sections-column-min-width", "150px")),
+        )
+        assertEquals("150px", viewCase.themeVars?.getString("ha-view-sections-column-min-width"))
+        assertEquals("Parity case wide", viewCase.dashboardJson(File(".")).getJSONArray("views").getJSONObject(0).getString("theme"))
+        assertTrue("panel case", refused(JSONObject().put("panel", "/history").put("theme_vars", JSONObject().put("primary-color", "red"))))
     }
 
     @Test
@@ -682,6 +780,156 @@ class ParityHarnessSelfTest {
         }
     }
 
+    @Test
+    fun aFontJobAnEarlierTestLeftBehindDoesntHoldUpARender() {
+        // #4889: an earlier test whose WebFonts job posted its result to a dropped Robolectric looper leaves
+        // WebFonts.pending up by 1; the next parity render must still settle.
+        val count = dev.glassworks.engine.vitro.fonts.WebFonts.pending
+        val known = dev.glassworks.engine.vitro.fontJobsLost
+        val timeout = ParityRenderer.settleTimeoutMs
+        ParityRenderer.settleTimeoutMs = 1_500
+        count.incrementAndGet()
+        try {
+            tileRender()
+        } finally {
+            ParityRenderer.settleTimeoutMs = timeout
+            count.decrementAndGet()
+            dev.glassworks.engine.vitro.fontJobsLost = known
+        }
+    }
+
+    @Test
+    fun aFontJobStillInFlightWhenARenderStartsLandsBeforeItsFloorIsTaken() {
+        // #4889: a font job still on WebFonts' worker when the next render starts lands before that render takes its
+        // floor, rather than racing into the render's display/locale.
+        val realFetcher = dev.glassworks.engine.vitro.fonts.WebFonts.fetcher
+        val before = dev.glassworks.engine.vitro.fontWorkLeft()
+        val cache = java.nio.file.Files.createTempDirectory("parity-fonts-inflight").toFile()
+        dev.glassworks.engine.vitro.fonts.WebFonts.reset()
+        dev.glassworks.engine.vitro.fonts.WebFonts.fetcher = dev.glassworks.engine.vitro.fonts.WebFonts.Fetcher { _, _, _ ->
+            Thread.sleep(300)
+            null
+        }
+        try {
+            dev.glassworks.engine.vitro.fonts.WebFonts.configure(
+                "http://192.0.2.10:8123",
+                listOf(dev.glassworks.engine.vitro.model.LovelaceResource("/local/slow.css", "css")),
+                cache,
+            )
+            dev.glassworks.engine.vitro.fonts.WebFonts.lookup("SlowFace", 400, false)
+            val t0 = System.nanoTime()
+            tileRender()
+            assertTrue("the render waited for the in-flight font job to land", (System.nanoTime() - t0) / 1_000_000 >= 250)
+            assertEquals("no in-flight font job left after landing", before, dev.glassworks.engine.vitro.fonts.WebFonts.pending.get())
+        } finally {
+            dev.glassworks.engine.vitro.fonts.WebFonts.fetcher = realFetcher
+            dev.glassworks.engine.vitro.fonts.WebFonts.reset()
+            dev.glassworks.engine.vitro.awaitWebFontJobs(before)
+            cache.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun aRenderStillFailsWhenItsOwnFontJobDoesNotFinish() {
+        // #4889: even with a leftover font count from an earlier test in place, a render's own unfinished font job
+        // still times out and reports only its own count.
+        val count = dev.glassworks.engine.vitro.fonts.WebFonts.pending
+        val known = dev.glassworks.engine.vitro.fontJobsLost
+        val release = java.util.concurrent.CountDownLatch(1)
+        val realFetcher = dev.glassworks.engine.vitro.fonts.WebFonts.fetcher
+        val timeout = ParityRenderer.settleTimeoutMs
+        val before = dev.glassworks.engine.vitro.fontWorkLeft()
+        ParityRenderer.settleTimeoutMs = 500
+        dev.glassworks.engine.vitro.fonts.WebFonts.reset()
+        dev.glassworks.engine.vitro.fonts.WebFonts.fetcher = dev.glassworks.engine.vitro.fonts.WebFonts.Fetcher { _, _, _ ->
+            release.await(60, java.util.concurrent.TimeUnit.SECONDS)
+            null
+        }
+        count.incrementAndGet()
+        try {
+            org.robolectric.RuntimeEnvironment.setQualifiers(frame.qualifiers)
+            val activity = org.robolectric.Robolectric.buildActivity(android.app.Activity::class.java).setup().get()
+            val root = java.nio.file.Files.createTempDirectory("parity").toFile()
+            val fontCase = ParityCase.parse(
+                "held-font",
+                JSONObject()
+                    .put("card", JSONObject().put("type", "tile").put("entity", "sensor.x"))
+                    .put("resources", org.json.JSONArray().put(JSONObject().put("type", "css").put("url", "${ParityCase.FIXTURE_PREFIX}fonts/held.css"))),
+            )
+            val e = org.junit.Assert.assertThrows(IllegalStateException::class.java) {
+                ParityRenderer(activity, frame, root, null).render(fontCase, null)
+            }
+            val message = e.message.orEmpty()
+            assertTrue(message, "0 image, 1 font and 0 graph job(s) still pending" in message)
+            assertTrue(message, "; fonts: " in message)
+        } finally {
+            ParityRenderer.settleTimeoutMs = timeout
+            dev.glassworks.engine.vitro.fonts.WebFonts.fetcher = realFetcher
+            release.countDown()
+            dev.glassworks.engine.vitro.fonts.WebFonts.reset()
+            dev.glassworks.engine.vitro.awaitWebFontJobs(before + 1)
+            count.decrementAndGet()
+            dev.glassworks.engine.vitro.fontJobsLost = known
+        }
+    }
+
+    @Test
+    fun aDrainThatGivesUpCountsOnlyItsOwnFontJobs() {
+        // A drain without a render first (A11yCorpusRetentionTest) ignores an earlier test's leftover font count, and
+        // still fails on a font job started after the renderer was constructed.
+        val count = dev.glassworks.engine.vitro.fonts.WebFonts.pending
+        val known = dev.glassworks.engine.vitro.fontJobsLost
+        count.incrementAndGet()
+        try {
+            val activity = org.robolectric.Robolectric.buildActivity(android.app.Activity::class.java).setup().get()
+            val renderer = ParityRenderer(activity, frame, java.nio.file.Files.createTempDirectory("parity").toFile(), null)
+            renderer.drainPending(android.view.View(activity), 200)
+            count.incrementAndGet()
+            try {
+                val e = org.junit.Assert.assertThrows(IllegalStateException::class.java) {
+                    renderer.drainPending(android.view.View(activity), 200)
+                }
+                val message = e.message.orEmpty()
+                assertTrue(message, "0 image, 1 font and 0 graph job(s) still pending" in message)
+                assertTrue(message, "; fonts: " in message)
+            } finally {
+                count.decrementAndGet()
+            }
+        } finally {
+            count.decrementAndGet()
+            dev.glassworks.engine.vitro.fontJobsLost = known
+        }
+    }
+
+    @Test fun aTickDuringCaptureKeepsTheReferenceMinute() {
+        org.robolectric.RuntimeEnvironment.setQualifiers(frame.qualifiers)
+        val root = java.nio.file.Files.createTempDirectory("parity").toFile()
+        val case = ParityCase.parse("clock", JSONObject().put("card", JSONObject().put("type", "clock").put("time_zone", "UTC")))
+        val ref = ParityReference(File(root, "none.png"), JSONObject().put("now", 539_900L))
+        org.robolectric.Robolectric.buildActivity(android.app.Activity::class.java).setup().use { controller ->
+            val renderer = ParityRenderer(controller.get(), frame, root, null)
+            var checked = false
+            renderer.afterLayout = { view ->
+                val clock = ParityViews.all(view).filterIsInstance<ClockCardView>().single()
+                clock.renderAt(java.util.Date(ref.now))
+                val pinned = clock.renderedTime
+                // Both instants are 100 ms from a minute. Let the attached card's own tick run.
+                org.robolectric.shadows.ShadowLooper.idleMainLooper(100, java.util.concurrent.TimeUnit.MILLISECONDS)
+                assertEquals(pinned, clock.renderedTime)
+                checked = true
+                renderer.afterLayout = null
+            }
+            VitroClock.freeze(59_900L)
+            try {
+                renderer.render(case, ref)
+                assertTrue(checked)
+                assertFalse(VitroClock.isFrozen)
+            } finally {
+                VitroClock.reset()
+            }
+        }
+    }
+
     private fun tileRender(): VitroRender {
         org.robolectric.RuntimeEnvironment.setQualifiers(frame.qualifiers)
         val activity = org.robolectric.Robolectric.buildActivity(android.app.Activity::class.java).setup().get()
@@ -747,6 +995,12 @@ class ParityHarnessSelfTest {
             assertEquals(200, get(http, "/static/ok.png"))
             assertEquals(listOf("/static/stale.png"), http.missing.toList())
         }
+        // An image entity's address is its fixture's, which is there; the capture saved the address HA asked for.
+        FixtureHttp(dir, setOf("/api/image_proxy/image.gone"), imageAt = { "/static/ok.png" }).use { http ->
+            assertEquals(404, get(http, "/api/image_proxy/image.gone"))
+            assertEquals(200, get(http, "/api/image_proxy/image.door"))
+            assertEquals("named as HA's page asked for it", listOf("/api/image_proxy/image.gone"), http.missing.toList())
+        }
     }
 
     @Test
@@ -799,6 +1053,16 @@ class ParityHarnessSelfTest {
             assertEquals(404, get(http, "/api/history/period/2026-11-12T10:08:00.000Z$query").first)
             assertEquals(listOf("/api/history/period/2026-11-12T10:08:00.000Z"), http.missing.toList())
         }
+    }
+
+    @Test
+    fun aLogbooksEntitiesAreASetAndAHistorysAreNot() {
+        fun msg(type: String, vararg ids: String) = JSONObject().put("type", type).put("entity_ids", org.json.JSONArray(ids.toList()))
+        fun ws(type: String) = ParityWs(org.json.JSONArray().put(JSONObject().put("request", msg(type, "light.b", "light.a"))))
+        assertNotNull(ws("logbook/event_stream").find(msg("logbook/event_stream", "light.a", "light.b")))
+        assertNull("another entity", ws("logbook/event_stream").find(msg("logbook/event_stream", "light.a", "light.c")))
+        assertNull("one more", ws("logbook/event_stream").find(msg("logbook/event_stream", "light.a", "light.b", "light.c")))
+        assertNull(ws("history/stream").find(msg("history/stream", "light.a", "light.b")))
     }
 
     @Test
@@ -899,6 +1163,13 @@ class ParityHarnessSelfTest {
         assertEquals("source_list", FixtureScan.privateAttribute(fixture(""""source_list":"Demo Radio"""")))
         assertEquals("media_playlist", FixtureScan.privateAttribute(fixture("""$sources,"media_playlist":"Morning mix"""")))
         assertEquals("source_list", FixtureScan.privateAttribute(fixture("""$sources,"other":{$sources}""")))
+        // Transitions carry media_player.lounge in both before and after states (fixture+transition, states+statesBefore).
+        val transCorpus = """{"fixture":{"states":{"media_player.lounge":{"attributes":{$sources,$modes}}}},"transition":{"states":{"media_player.lounge":{"attributes":{$sources,$modes}}}}}"""
+        val transRef = """{"source":"fakeha","states":{"media_player.lounge":{"a":{$sources,$modes}}},"statesBefore":{"media_player.lounge":{"a":{$sources,$modes}}}}"""
+        assertEquals(null, FixtureScan.privateAttribute(transCorpus))
+        assertEquals(null, FixtureScan.privateAttribute(transRef))
+        assertEquals("source_list", FixtureScan.privateAttribute(transCorpus.replaceFirst("Demo Radio", "Office speaker")))
+        assertEquals("sound_mode_list", FixtureScan.privateAttribute(transRef.replaceFirst("Demo Live", "Living room")))
     }
 
     /** CLAUDE.md hard rule 2: no tokens, addresses, MACs or serials in fixtures, references or reports. */
@@ -1029,7 +1300,7 @@ class ParityHarnessSelfTest {
     fun frontendEntitySweepsStillWalkTheSensorSheetWithoutCaptures() {
         val (root, shared, frame) = A11yWalk.setUp()
         org.robolectric.RuntimeEnvironment.setQualifiers(frame.qualifiers)
-        val ids = listOf("s-entity-attribute-brightness", "s-entity-attribute-empty")
+        val ids = listOf("s-entity-color-empty", "s-entity-color-red")
         val cases = A11yWalk.corpus(root, frame, selected = false).filter { it.id in ids }
         assertEquals(ids, cases.map { it.id })
         val opened = mutableListOf<String>()
@@ -1061,13 +1332,89 @@ class ParityHarnessSelfTest {
         val typos = ParityCase.loadAll(root).associate { it.id to it.unknownFrames(frameIds) }.filterValues { it.isNotEmpty() }
         assertTrue("cases list frames frames.json doesn't have: $typos", typos.isEmpty())
         val missing = ParityCase.loadAll(root).flatMap { c ->
-            // A case Vitro hands off (HA's frontend draws it, or only its route is checked) is compared with nothing.
-            val handedOff = c.route == ParityRoute.FRONTEND || c.compareRouteOnly
+            // A case Vitro hands off (HA's frontend draws it, or only its route is checked) is compared with nothing, and
+            // one with `panel_words` with GeckoView alone.
+            val handedOff = c.route == ParityRoute.FRONTEND || c.compareRouteOnly || c.panelWords != null
             ParityFrame.load().filter { c.runsOn(it) && !handedOff && ParityReference.find(root, it, c) == null }.map { "${it.id}/${c.id}" }
         }
         assertTrue("no reference for: $missing (run tools/vitro-parity/run.sh)", missing.isEmpty())
         assertTrue(File(root, "refs/shared.json").isFile)
         assertTrue(JSONObject(File(root, "refs/shared.json").readText()).has("themes"))
+    }
+
+    /**
+     * #3441: host parity's [ParityViews.drawnTexts] reads canvas-drawn text sources beyond TextView and EntityRowView
+     * (such as `PictureStateBadge` since #3414), so a cut badge name ("Temperat…") is measured as a drawn text rather
+     * than falling back to `describedViews` (its uncut contentDescription).
+     */
+    @Test
+    @Config(qualifiers = "w960dp-h480dp-land-hdpi")
+    fun hostDrawnTextsReadsACutStateBadgeName() {
+        org.robolectric.Robolectric.buildActivity(android.app.Activity::class.java).setup().use { activity ->
+            val store = dev.glassworks.engine.vitro.data.EntityStore().apply {
+                putLocal(dev.glassworks.engine.vitro.data.EntityState("sensor.temp", "21.4", mapOf("friendly_name" to "Temperature", "unit_of_measurement" to "°C")))
+            }
+            val view = dev.glassworks.engine.vitro.ui.VitroView(activity.get(), store, 0xFF000000.toInt())
+            view.useTestSession(accessToken = { dev.glassworks.engine.vitro.FakeHaServer.TOKEN })
+            activity.get().setContentView(view)
+            view.holdFirstBuildForStatesMs = 0
+            val card = JSONObject("""{"type": "picture-elements", "image": "/x.png",
+                "elements": [{"type": "state-badge", "entity": "sensor.temp", "style": {"left": "50%", "top": "50%"}}]}""")
+            view.setDashboard(dev.glassworks.engine.vitro.model.LovelaceParser.parseDashboard(
+                JSONObject().put("views", org.json.JSONArray().put(JSONObject().put("type", "panel").put("cards", org.json.JSONArray().put(card))))
+            ), null)
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+            view.measure(android.view.View.MeasureSpec.makeMeasureSpec(960, android.view.View.MeasureSpec.EXACTLY),
+                android.view.View.MeasureSpec.makeMeasureSpec(480, android.view.View.MeasureSpec.EXACTLY))
+            view.layout(0, 0, 960, 480)
+            val d = view.resources.displayMetrics.density
+            val slotView = ParityViews.all(view).filterIsInstance<dev.glassworks.engine.vitro.cards.PictureElementsCardView>().single()
+            val slotCss = CssRect(0.0, 0.0, slotView.width / d.toDouble(), slotView.height / d.toDouble())
+            val render = VitroRender(Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888), d, listOf(slotCss), listOf(slotView), view, emptyList(), emptyList(), emptyList())
+            val runs = render.texts(0)
+            assertTrue("host drawnTexts reads the badge's cut name: ${runs.map { it.normalized }}", runs.any { it.normalized == "Temperat…" })
+            val badgeText = runs.single { it.normalized == "Temperat…" }
+            val (_, centerY, size) = render.rangeMetrics(badgeText, 0, badgeText.offsets.last())
+            val yCss = centerY - slotCss.y - size / 2.0
+            val pCase = ParityCase.parse("badge-cut", JSONObject().put("card", card))
+            fun ref(y: Double, cut: Int? = null): ParityReference {
+                val text = JSONObject().put("slot", 0).put("text", "Temperature").put("clipped", true)
+                    .put("x", 200.0).put("y", y).put("w", 71.0).put("h", size).put("size", 12.6).put("weight", 400).put("transform", "none")
+                if (cut != null) text.put("cut", cut)
+                return ParityReference(File("x.png"), JSONObject().put("textRev", ParityReference.TEXT_REV_ONE_LINE_CUT)
+                    .put("slots", org.json.JSONArray().put(JSONObject().put("x", slotCss.x).put("y", slotCss.y).put("w", slotCss.w).put("h", slotCss.h)))
+                    .put("texts", org.json.JSONArray().put(text)))
+            }
+            val ok = ParityCompare.measureStructure(pCase, ref(yCss, cut = 8), render)
+            assertEquals("matched as drawn text, not described fallback", false, ok.texts.single().described)
+            assertEquals("no false extra text for the cut badge name", emptyList<String>(), ok.extraTexts)
+            assertEquals("no wrap/cut diff when HA cuts at the same spot", null, ok.texts.single().wrap)
+            assertTrue("actual y offset measured: ${ok.texts.single().dy}", kotlin.math.abs(ok.texts.single().dy!!) < 2.0)
+            val shifted = ParityCompare.measureStructure(pCase, ref(yCss + 40.0, cut = 8), render)
+            assertTrue("a misplaced badge name is caught instead of falling back to description: ${shifted.texts.single().dy}",
+                kotlin.math.abs(shifted.texts.single().dy!!) > 30.0)
+            val wrongCut = ParityCompare.measureStructure(pCase, ref(yCss, cut = 4), render)
+            assertTrue("a differently cut badge name is caught: ${wrongCut.texts.single().wrap}", wrongCut.texts.single().wrap != null)
+        }
+    }
+
+    /** #3441: any custom [dev.glassworks.engine.vitro.cards.DrawnTextSource] is read by both host and device readers. */
+    @Test
+    fun hostAndDeviceReadersShareOneDrawnTextSourceContract() {
+        val ctx = org.robolectric.RuntimeEnvironment.getApplication()
+        val paint = android.text.TextPaint(Paint.ANTI_ALIAS_FLAG).apply { textSize = 14f }
+        val custom = object : android.view.View(ctx), dev.glassworks.engine.vitro.cards.DrawnTextSource {
+            override fun drawnTexts(): List<dev.glassworks.engine.vitro.cards.DrawnText> {
+                val layout = android.text.StaticLayout.Builder.obtain("Canvas run", 0, 10, paint, 120).build()
+                return listOf(dev.glassworks.engine.vitro.cards.DrawnText("Canvas run", layout, 4, 2, paint, 120, 24))
+            }
+        }
+        val slot = android.widget.FrameLayout(ctx).apply { addView(custom, android.widget.FrameLayout.LayoutParams(140, 40)) }
+        slot.measure(android.view.View.MeasureSpec.makeMeasureSpec(140, android.view.View.MeasureSpec.EXACTLY),
+            android.view.View.MeasureSpec.makeMeasureSpec(40, android.view.View.MeasureSpec.EXACTLY))
+        slot.layout(0, 0, 140, 40)
+        assertEquals(listOf("Canvas run"), ParityViews.drawnTexts(slot).map { it.second.text.toString() })
+        assertEquals(listOf("Canvas run"), dev.glassworks.engine.vitro.device.VitroDump.drawnTextStrings(slot))
     }
 }
 
@@ -1087,17 +1434,27 @@ internal object FixtureScan {
         if (keys.isEmpty()) return null
         keys.firstOrNull { it !in demoChoices }?.let { return it }
         val doc = JSONObject(text)
-        val attrs = when {
-            !doc.has("source") -> doc.optJSONObject("fixture")?.optJSONObject("states")
-                ?.optJSONObject("media_player.lounge")?.optJSONObject("attributes")
-            doc.optString("source") == "fakeha" -> doc.optJSONObject("states")
-                ?.optJSONObject("media_player.lounge")?.optJSONObject("a")
-            else -> null
+        val attrsList = when {
+            !doc.has("source") -> listOfNotNull(
+                doc.optJSONObject("fixture")?.optJSONObject("states")?.optJSONObject("media_player.lounge")?.optJSONObject("attributes"),
+                doc.optJSONObject("transition")?.optJSONObject("states")?.optJSONObject("media_player.lounge")?.optJSONObject("attributes"),
+            )
+            doc.optString("source") == "fakeha" -> listOfNotNull(
+                doc.optJSONObject("states")?.optJSONObject("media_player.lounge")?.optJSONObject("a"),
+                doc.optJSONObject("statesBefore")?.optJSONObject("media_player.lounge")?.optJSONObject("a"),
+            )
+            else -> emptyList()
         }
-        val seen = mutableSetOf<String>()
-        return keys.firstOrNull { key ->
-            !seen.add(key) || attrs?.optJSONArray(key)?.toString() !in demoChoices.getValue(key)
+        val expectedCounts = HashMap<String, Int>()
+        for (attrs in attrsList) {
+            for (key in demoChoices.keys) {
+                if (!attrs.has(key)) continue
+                if (attrs.optJSONArray(key)?.toString() !in demoChoices.getValue(key)) return key
+                expectedCounts[key] = (expectedCounts[key] ?: 0) + 1
+            }
         }
+        val actualCounts = keys.groupingBy { it }.eachCount()
+        return actualCounts.entries.firstOrNull { (key, count) -> expectedCounts[key] != count }?.key
     }
 
     private val TOKEN_PARAM = Regex("""[?&](token|access_token|authSig)=([^&"'\s#]*)""")

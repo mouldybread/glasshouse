@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: MIT
  *
- * Ported from button-card: custom-cards/button-card, tag v7.0.1. Copyright (c) 2018, Alexandre Garcia.
+ * Ported from button-card: custom-cards/button-card, tag v7.1.1. Copyright (c) 2018, Alexandre Garcia.
  * The licence text is in THIRD-PARTY-NOTICES.md and LICENSES/MIT.txt.
  * Changes: rewritten in Kotlin for Vitro's native views; its `styles:` lists read as lit's styleMap would, plus what Vitro draws. */
 
@@ -8,10 +8,13 @@ package dev.glassworks.engine.vitro.cards
 
 import dev.glassworks.engine.vitro.compat.VitroSupport
 import dev.glassworks.engine.vitro.theme.CssColors
+import dev.glassworks.engine.vitro.theme.CssShadow
+import dev.glassworks.engine.vitro.theme.CssVarCalls
 import dev.glassworks.engine.vitro.theme.ThemeResolver
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Locale
+import dev.glassworks.engine.vitro.ui.HostViewport
 
 /**
  * The CSS in button-card's `styles:` lists, read the way the browser reads lit's `styleMap` on each element: each
@@ -156,38 +159,23 @@ object ButtonCardCss {
     // ---------------------------------------------------------------------------------------------------------
 
     /** A CSS length: [value] in [unit] (`px`, `%`, `em`, `rem`, `vw`, `vh`), or `auto`. */
-    data class Length(val value: Float, val unit: String) {
+    data class Length(val value: Float, val unit: String, val page: HostViewport? = null) {
         val isAuto: Boolean get() = unit == "auto"
 
         /**
          * In CSS px: % of [percentOf], em of [fontPx], rem of HA's root font (14 px: button-card's `1.2rem` is 16.8 px),
-         * vw and vh of the viewport ([vwPx], [vhPx]).
+         * vw and vh of the window ([page]).
          */
-        fun px(percentOf: Float, fontPx: Float = 16f, vwPx: Float = viewportWidth, vhPx: Float = viewportHeight): Float = when (unit) {
+        fun px(percentOf: Float, fontPx: Float = 16f): Float = when (unit) {
             "%" -> value * percentOf / 100f
             "em" -> value * fontPx
             "rem" -> value * ROOT_FONT_PX
-            "vw" -> value * vwPx / 100f
-            "vh" -> value * vhPx / 100f
+            "vw" -> value * (page?.widthCss ?: 0f) / 100f
+            "vh" -> value * (page?.heightCss ?: 0f) / 100f
             "pt" -> value * 4f / 3f
             "auto" -> Float.NaN
             else -> value
         }
-    }
-
-    /** The viewport `vw` and `vh` are a hundredth of, in CSS px: the panel's screen ([viewport]). */
-    @Volatile
-    var viewportWidth = 0f
-        private set
-
-    @Volatile
-    var viewportHeight = 0f
-        private set
-
-    /** Sets the viewport (the kiosk shows the dashboard full screen): the panel's screen in CSS px. */
-    fun viewport(widthCss: Float, heightCss: Float) {
-        viewportWidth = widthCss
-        viewportHeight = heightCss
     }
 
     /** HA's root font size: `html { font-size }` in its frontend (`1.2rem` measures 16.8 px, 2026-11-24). */
@@ -195,22 +183,33 @@ object ButtonCardCss {
 
     private val LENGTH = Regex("""^([+-]?(?:\d+\.?\d*|\.\d+))(px|%|em|rem|vw|vh|pt)?$""", RegexOption.IGNORE_CASE)
 
+    /** The card itself goes through the CSS corner reader, which also knows these fixed lengths. */
+    private val EXTRA_RADIUS = Regex("""^[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:pc|in|cm|mm|q)$""")
+
+    private fun cardRadius(value: String): Boolean {
+        val axes = value.split('/', limit = 3)
+        return axes.size <= 2 && axes.all { axis ->
+            val parts = axis.trim().split(SPACES)
+            parts.size in 1..4 && parts.all { length(it) != null || EXTRA_RADIUS.matches(it) }
+        }
+    }
+
     /** A single length (`12px`, `40%`, `1.2em`, `0`), `auto` when [auto], else null. A unitless number is only 0. */
-    fun length(raw: String, auto: Boolean = false): Length? {
+    fun length(raw: String, auto: Boolean = false, page: HostViewport? = null): Length? {
         val s = raw.trim().lowercase(Locale.ROOT)
         if (auto && s == "auto") return Length(0f, "auto")
         val m = LENGTH.matchEntire(s) ?: return null
         val n = m.groupValues[1].toFloatOrNull() ?: return null
         val unit = m.groupValues[2]
         if (unit.isEmpty() && n != 0f) return null
-        return Length(n, unit.ifEmpty { "px" })
+        return Length(n, unit.ifEmpty { "px" }, page)
     }
 
     /** One to four lengths (`padding: 4px 8px`), as top, right, bottom, left. */
-    fun box(raw: String, auto: Boolean = false): List<Length>? {
+    fun box(raw: String, auto: Boolean = false, page: HostViewport? = null): List<Length>? {
         val parts = raw.trim().split(SPACES).filter { it.isNotEmpty() }
         if (parts.isEmpty() || parts.size > 4) return null
-        val l = parts.map { length(it, auto) ?: return null }
+        val l = parts.map { length(it, auto, page) ?: return null }
         return when (l.size) {
             1 -> listOf(l[0], l[0], l[0], l[0])
             2 -> listOf(l[0], l[1], l[0], l[1])
@@ -260,11 +259,13 @@ object ButtonCardCss {
         if (lv in GLOBAL_KEYWORDS && name !in INHERITING) return null
         val allowed = VitroSupport.BUTTON_CARD_STYLE_PROPERTIES[part] ?: return "a style part Vitro doesn't draw natively"
         if (name !in allowed) return "`${propertyName(name)}`, which Vitro doesn't draw natively"
-        if ("var(" in lv) return null
+        if (CssVarCalls.contains(v)) return null
         val ok = when (name) {
             "color", "background-color", "border-color" -> colorLike(v)
-            "background" -> colorLike(v) || lv == "none" || backgroundOk(lv)
-            "background-image" -> lv == "none" || backgroundOk(lv)
+            "background" -> colorLike(v) || lv == "none" || backgroundOk(lv) || part == "card" && ButtonCardPicture.url(v) != null
+            "background-image" -> lv == "none" || backgroundOk(lv) || part == "card" && ButtonCardPicture.url(v) != null
+            "background-size" -> ButtonCardPicture.size(v) != null
+            "background-repeat" -> ButtonCardPicture.repeat(v) != null
             "opacity" -> lv.removeSuffix("%").toFloatOrNull() != null
             "font-size" -> length(lv) != null || lv in FONT_SIZE_WORDS
             "font-weight" -> lv in FONT_WEIGHTS || lv.toIntOrNull()?.let { it in 1..1000 } == true
@@ -284,11 +285,11 @@ object ButtonCardCss {
             "margin", "margin-top", "margin-right", "margin-bottom", "margin-left" -> box(lv, auto = true) != null
             "width", "height", "min-height", "min-width", "max-width", "max-height", "top", "right", "bottom", "left" ->
                 length(lv, auto = true) != null || (name.startsWith("max-") && lv == "none") || lv == "fit-content"
-            "border-radius" -> box(lv) != null
+            "border-radius" -> if (part == "card") cardRadius(lv) else box(lv) != null
             "border" -> lv == "none" || lv == "0" || borderOk(lv)
             "border-width" -> length(lv) != null
             "border-style" -> lv in setOf("solid", "none", "hidden")
-            "box-shadow" -> lv == "none" || shadowOk(lv)
+            "box-shadow" -> CssShadow.kind(v) != CssShadow.Kind.BROWSER
             "transform" -> lv == "none" || TRANSFORM_TRANSLATE.matchEntire(lv)?.groupValues?.get(2)?.split(',')?.all { length(it.trim()) != null } == true
             "animation" -> lv == "none" || animation(lv) != null
             "position" -> lv in setOf("absolute", "relative", "static")
@@ -302,8 +303,17 @@ object ButtonCardCss {
         }
         // The property, never its value: a value is the dashboard's text (an address with a signature, a CSS escape that
         // hides one), and diagnostics go to logcat and the HUD.
-        return if (ok) null else "`${propertyName(name)}` to a value Vitro doesn't draw natively"
+        return if (ok) null else notDrawn(name)
     }
+
+    /** Whether a card whose styles are [decls], in any of its states, may lay a gradient out by `background-size` or `background-repeat`. */
+    fun placesGradient(decls: List<Decl>): Boolean {
+        val lower = decls.map { it.name.lowercase(Locale.ROOT) to it.value.lowercase(Locale.ROOT) }
+        return lower.any { (n, _) -> n == "background-size" || n == "background-repeat" } && lower.any { (n, v) -> (n == "background" || n == "background-image") && ("gradient(" in v || "var(" in v) }
+    }
+
+    /** Why a value of [name] isn't drawn. */
+    fun notDrawn(name: String): String = "`${propertyName(name)}` to a value Vitro doesn't draw natively"
 
     private val PROPERTY_NAME = Regex("""^-?[a-z][a-z-]{0,39}$""")
 
@@ -341,24 +351,26 @@ object ButtonCardCss {
         return Triple(width, style, color)
     }
 
-    /** `box-shadow` layers Vitro draws as an elevation (outer, not inset). */
-    private fun shadowOk(lv: String): Boolean = "inset" !in lv
+    /** One of button-card's own keyframes ([name]), [ms] long and run [times] over, null for `infinite`. */
+    data class Animation(val name: String, val ms: Long, val times: Int?)
 
-    /** `animation: blink 2s ease infinite`: button-card's own keyframes, as the name and its duration in ms. */
-    fun animation(lv: String): Pair<String, Long>? {
+    /** `animation: blink 2s ease infinite`. A part of a run counts as one: `animation-iteration-count: 1.5` is two. */
+    fun animation(lv: String): Animation? {
         var name: String? = null
         var ms = 0L
+        var times: Int? = 1
         for (t in lv.trim().split(SPACES)) {
             when {
                 t in VitroSupport.BUTTON_CARD_ANIMATIONS -> name = t
                 t.endsWith("ms") && t.removeSuffix("ms").toFloatOrNull() != null -> if (ms == 0L) ms = t.removeSuffix("ms").toFloat().toLong()
                 t.endsWith("s") && t.removeSuffix("s").toFloatOrNull() != null -> if (ms == 0L) ms = (t.removeSuffix("s").toFloat() * 1000).toLong()
-                t in setOf("infinite", "linear", "ease", "ease-in", "ease-out", "ease-in-out", "normal", "both", "forwards") -> Unit
-                t.toFloatOrNull() != null -> Unit
+                t == "infinite" -> times = null
+                t in setOf("linear", "ease", "ease-in", "ease-out", "ease-in-out", "normal", "both", "forwards") -> Unit
+                t.toFloatOrNull() != null -> times = kotlin.math.ceil(t.toFloat()).toInt()
                 else -> return null
             }
         }
-        return name?.let { it to ms }
+        return name?.let { Animation(it, ms, times) }
     }
 
     /** Splits on spaces outside brackets (`1px solid rgba(0, 0, 0, 0.4)` is three tokens). */
@@ -408,8 +420,8 @@ object CssGridSpec {
         return rows
     }
 
-    /** Track sizes (`40% 1fr`, `1fr min-content min-content`, `repeat(2, 1fr)`), or null for one Vitro doesn't size. */
-    fun tracks(raw: String): List<Track>? {
+    /** Track sizes (`40% 1fr`, `1fr min-content min-content`, `repeat(2, 1fr)`), or null for one Vitro doesn't size. [length] reads a fixed one. */
+    fun tracks(raw: String, length: (String) -> ButtonCardCss.Length? = { ButtonCardCss.length(it) }): List<Track>? {
         val s = raw.trim().lowercase(Locale.ROOT)
         if (s == "none" || s.isEmpty()) return null
         val out = ArrayList<Track>()
@@ -417,7 +429,7 @@ object CssGridSpec {
             out += when {
                 t.endsWith("fr") -> Track(fr = t.removeSuffix("fr").toFloatOrNull()?.takeIf { it >= 0f } ?: return null)
                 t == "auto" || t == "min-content" || t == "max-content" || t == "fit-content" -> Track(content = t)
-                else -> Track(fixed = ButtonCardCss.length(t)?.takeIf { it.value >= 0f } ?: return null)
+                else -> Track(fixed = length(t)?.takeIf { it.value >= 0f } ?: return null)
             }
         }
         return out.takeIf { it.isNotEmpty() }
@@ -435,5 +447,34 @@ object CssGridSpec {
             if (n == null || n > MAX_REPEAT) { bad = true; "" } else List(n) { m.groupValues[2].trim() }.joinToString(" ")
         }
         return if (bad || "(" in out) null else out
+    }
+}
+
+/** One card's lengths and boxes: one in `vw` or `vh` is of its page's window ([page]), and the card then follows that ([askPage]). */
+internal class PageLengths(private val page: () -> HostViewport) {
+    var askPage = false
+        private set
+
+    fun length(raw: String, auto: Boolean = false) = ButtonCardCss.length(raw, auto, page())?.also(::note)
+    fun box(raw: String, auto: Boolean = false) = ButtonCardCss.box(raw, auto, page())?.onEach(::note)
+    fun tracks(raw: String) = CssGridSpec.tracks(raw) { length(it) }
+
+    /** A fluid length (`vw`/`vh`, `clamp`/`min`/`max`, [dev.glassworks.engine.vitro.theme.CssFluidLength]), noting if it read the page's size. */
+    fun fluid(raw: String, em: Float): Float? = page().let { p ->
+        dev.glassworks.engine.vitro.theme.CssFluidLength.dp(raw, em, p.widthCss, p.heightCss) { askPage = true }
+    }
+
+    private fun note(length: ButtonCardCss.Length) { if (length.unit == "vw" || length.unit == "vh") askPage = true }
+
+    /** A `transform` of one `translate()`, across and down; null for any other. */
+    fun translate(v: String): Pair<ButtonCardCss.Length, ButtonCardCss.Length>? {
+        val m = Regex("""^translate(x|y)?\(([^)]*)\)$""", RegexOption.IGNORE_CASE).matchEntire(v.trim()) ?: return null
+        val parts = m.groupValues[2].split(',').map { length(it.trim()) ?: return null }
+        val zero = ButtonCardCss.Length(0f, "px")
+        return when (m.groupValues[1].lowercase(Locale.ROOT)) {
+            "x" -> parts[0] to zero
+            "y" -> zero to parts[0]
+            else -> parts[0] to (parts.getOrNull(1) ?: zero)
+        }
     }
 }

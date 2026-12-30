@@ -222,6 +222,31 @@ test("visible text: a middle exactly half a device px from the clip's edge is on
   }
 });
 
+// #3495: the band is at the clip's top and bottom too: a line whose middle is within half a device px of the bottom may
+// show or not, one that clearly shows has no band, and one past it isn't read.
+test("visible text: a line on the clip's bottom edge has a band there too (#3495)", { skip: !run && 'GW_VITRO_DEVICEPAGE_E2E=1 runs it' }, async () => {
+  const { launch } = await import('../lib/browser.mjs');
+  const browser = await launch();
+  try {
+    const page = await browser.newPage({ viewport: { width: 400, height: 400 } });
+    await page.setContent(`<style>body{margin:0;font:16px/20px sans-serif}.c{overflow:hidden;white-space:nowrap;margin-bottom:30px}</style>
+      <masonry-layout><hui-card id="a"><div><div class="c">Novem</div><div class="c">Novem</div><div class="c">Novem</div>
+      </div></hui-card></masonry-layout>`);
+    await page.evaluate(() => {
+      const cs = [...document.querySelectorAll('.c')];
+      const r = document.createRange();
+      r.selectNodeContents(cs[0].firstChild);
+      const b = r.getBoundingClientRect();
+      const mid = (b.top + b.bottom) / 2 - cs[0].getBoundingClientRect().top;
+      [0.25, 2, -2].forEach((past, i) => { cs[i].style.height = `${mid + past}px`; });
+    });
+    const r = await page.evaluate(`(${probeSource(topLevelViewCards)})({})`);
+    assert.deepEqual(r.texts.map((t) => [t.visible, t.inner, t.outer]), [['Novem', '', 'Novem'], ['Novem', undefined, undefined]]);
+  } finally {
+    await browser.close();
+  }
+});
+
 // #3089: `inner` and `outer` keep each line apart, a "\n" between them, as Vitro's dump does: a wrapped line whose only
 // character is just past the edge shows nothing and may show that character, so the report counts it as a line that
 // may show. A run shown on two lines keeps them too. And each character is cased where it sits in the whole text: a capitalized "kitchen pendant" scrolled past
@@ -583,6 +608,48 @@ test('visible text: a right-to-left cut after a space keeps the space, and its "
   }
 });
 
+test("visible text: a text under its row's fade says so, as HA's scrolling rows fade", { skip: !run && 'GW_VITRO_DEVICEPAGE_E2E=1 runs it' }, async () => {
+  const { launch } = await import('../lib/browser.mjs');
+  const browser = await launch();
+  try {
+    const page = await browser.newPage({ viewport: { width: 400, height: 400 } });
+    // scroll-fade-controller.ts's mask, 24 px at the row's end and none at its start; `to left` as on a right-to-left page.
+    const mask = (dir) => `linear-gradient(${dir}, transparent 0%, black 0px, black calc(100% - 24px), transparent 100%)`;
+    await page.setContent(`<style>body{margin:0;font:16px/20px sans-serif}.r{position:relative;width:200px;height:20px;overflow:auto;scrollbar-width:none}
+        .r span{position:absolute;white-space:nowrap}.a{left:40px}.b{left:170px}.c{left:2px}</style>
+      <masonry-layout><hui-card>
+        <div class="r" style="mask-image:${mask('90deg')}"><span class="a">In</span><span class="b">Un</span></div>
+        <div class="r" style="mask-image:${mask('270deg')}"><span class="a">In</span><span class="c">Un</span></div>
+        <div class="r" style="mask-image:linear-gradient(black 25%, transparent 100%)"><span class="a">Un</span></div>
+        <div class="r" style="mask-image:radial-gradient(black, transparent)"><span class="a">Un</span></div>
+        <div class="r" style="mask-image:linear-gradient(90deg, black, black)"><span class="a">In</span></div>
+        <div class="r"><span class="b">In</span></div>
+      </hui-card></masonry-layout>`);
+    const r = await page.evaluate(`(${probeSource(topLevelViewCards)})({})`);
+    assert.equal(r.texts.length, 8);
+    for (const [i, t] of r.texts.entries()) assert.equal(t.faded, t.visible === 'Un' ? true : undefined, `text ${i} (${t.visible})`);
+  } finally {
+    await browser.close();
+  }
+});
+
+test('visible text: a line something above or below cuts into says so, as a scrolled calendar\'s days under its header', { skip: !run && 'GW_VITRO_DEVICEPAGE_E2E=1 runs it' }, async () => {
+  const { launch } = await import('../lib/browser.mjs');
+  const browser = await launch();
+  try {
+    const page = await browser.newPage({ viewport: { width: 400, height: 400 } });
+    // Each row scrolls its line by some px: 20 px of font in a 24 px line, so the middle still shows at 9 and is gone at 16.
+    const row = (name, top, height = 24) => `<div class="r" style="height:${height}px"><span style="top:${top}px">${name}</span></div>`;
+    await page.setContent(`<style>body{margin:0;font:20px/24px sans-serif}.r{position:relative;width:200px;overflow:hidden}
+        .r span{position:absolute;left:0;white-space:pre}</style>
+      <masonry-layout><hui-card>${row('whole', 0)}${row('blank', -2)}${row('top', -9)}${row('gone', -16)}${row('bottom', 0, 15)}${row('two\nlines', -9, 48)}</hui-card></masonry-layout>`);
+    const r = await page.evaluate(`(${probeSource(topLevelViewCards)})({})`);
+    assert.deepEqual(r.texts.map((t) => [t.visible, t.cut]), [['whole', undefined], ['blank', undefined], ['top', true], ['bottom', true], ['two lines', undefined]]);
+  } finally {
+    await browser.close();
+  }
+});
+
 test("visible text: a text whose line-height is well under its font's height reads its line box, as Vitro's dump does", { skip: !run && 'GW_VITRO_DEVICEPAGE_E2E=1 runs it' }, async () => {
   const { launch } = await import('../lib/browser.mjs');
   const browser = await launch();
@@ -834,6 +901,8 @@ test('align: every card moved to a whole device pixel, and nothing else', { skip
     const after = await probe({ align: true });
     assert.ok(after.slots.every((s) => frac(s.y) < 0.02 && frac(s.x) < 0.02), `whole after: ${after.slots.map((s) => s.y * 1.5)}`);
     assert.equal(after.alignedCards, 2);
+    // Each says so, for Vitro to start its card from the same whole pixel (WholeTops.kt), and still does once nothing moves.
+    assert.deepEqual([before, after].map((r) => r.slots.map((s) => s.wholeTop)), [[undefined, undefined], [true, true]]);
     // Under a device pixel each, the cards' sizes as they were, and the second section where it was: the offsets move
     // a card's paint, not the layout around it.
     after.slots.forEach((s, i) => assert.ok(Math.abs(s.y - before.slots[i].y) * 1.5 <= 0.5 + 1e-6, `moved ${(s.y - before.slots[i].y) * 1.5} px`));
@@ -843,6 +912,7 @@ test('align: every card moved to a whole device pixel, and nothing else', { skip
     // Probed again: already whole, nothing moves; then a layout above changes, and the next probe aligns again.
     const again = await probe({ align: true });
     assert.deepEqual(again.slots.map((s) => s.y), after.slots.map((s) => s.y));
+    assert.deepEqual(again.slots.map((s) => s.wholeTop), [true, true]);
     await page.evaluate(() => { document.querySelector('div').style.height = '11.1px'; });
     const moved = await probe({ align: true });
     assert.ok(moved.slots.every((s) => frac(s.y) < 0.02), `whole after a change: ${moved.slots.map((s) => s.y * 1.5)}`);
@@ -850,6 +920,7 @@ test('align: every card moved to a whole device pixel, and nothing else', { skip
     await page.evaluate(() => { document.querySelector('hui-grid-section').shadowRoot.querySelector('.card').style.position = 'fixed'; });
     const pinned = await probe({ align: true });
     assert.equal(pinned.alignedCards, 1);
+    assert.deepEqual(pinned.slots.map((s) => s.wholeTop), [true]);
   } finally {
     await browser.close();
   }
@@ -1411,6 +1482,24 @@ test("moreInfo: a spinner showing in the dialog is a dialog still loading (dialo
     const done = await probe({ moreInfo: 'update.home_assistant_core_update' });
     assert.equal(done.dialogPending, 0);
     assert.ok(done.texts.some((t) => t.visible === 'Release notes'));
+    // A camera's Talk button turns a spinner for as long as it connects: that state's own look, nothing loading (#3967).
+    // Any other spinner of that dialog still counts, one in another button too.
+    await page.evaluate(() => {
+      const notes = document.querySelector('ha-more-info-dialog').shadowRoot.querySelector('#notes');
+      notes.innerHTML = '<more-info-camera></more-info-camera><ha-button><ha-spinner id="other" style="display:none;width:16px;height:16px"></ha-spinner>Install</ha-button>';
+      notes.firstChild.attachShadow({ mode: 'open' }).innerHTML = '<div><ha-spinner id="player" style="display:none;width:40px;height:40px"></ha-spinner></div>'
+        + '<ha-button><ha-spinner slot="start" style="display:block;width:16px;height:16px"></ha-spinner>Stop talking</ha-button>';
+    });
+    const pending = async (shown) => {
+      await page.evaluate((id) => {
+        const notes = document.querySelector('ha-more-info-dialog').shadowRoot.querySelector('#notes');
+        for (const e of [notes.querySelector('#other'), notes.firstChild.shadowRoot.querySelector('#player')]) e.style.display = e.id === id ? 'block' : 'none';
+      }, shown);
+      return (await probe({ moreInfo: 'update.home_assistant_core_update' })).dialogPending;
+    };
+    assert.equal(await pending('neither'), 0);
+    assert.equal(await pending('player'), 1);
+    assert.equal(await pending('other'), 1);
   } finally {
     await browser.close();
   }
@@ -1886,6 +1975,7 @@ test('align: a bare tile keeps its exact top; a stack, stack-in-card, grid or co
       assert.ok(frac(s.y) < 0.02, `${name} is aligned: ${s.y * 1.5}`);
     }
     assert.equal(r.alignedCards, 6);
+    assert.deepEqual(r.slots.map((s) => s.wholeTop), [undefined, true, true, true, true, true, true]);
   } finally {
     await browser.close();
   }
@@ -1938,4 +2028,79 @@ test('align: a cell aligned on an earlier probe that now holds a tile gets its e
   } finally {
     await browser.close();
   }
+});
+
+test('visible text: a nested ha-card is clipped by an outer ha-card with overflow hidden', { skip: !run && 'GW_VITRO_DEVICEPAGE_E2E=1 runs it' }, async () => {
+  const { launch } = await import('../lib/browser.mjs');
+  const browser = await launch();
+  try {
+    const page = await browser.newPage({ viewport: { width: 400, height: 400 } });
+    // Mimics hui-picture-elements-card (<ha-card overflow:hidden>) containing a hui-error-card
+    // (<ha-card>) placed half past the outer card's left edge, plus a second card whose outer
+    // <ha-card> does not clip (`overflow: visible`), and a position:fixed element inside a clipping card.
+    await page.setContent(`<style>
+      body{margin:0;font:16px/20px sans-serif}
+      ha-card{display:block;position:relative}
+      .outer-clip{width:120px;height:60px;margin-left:100px;overflow:hidden}
+      .outer-open{width:120px;height:60px;margin-left:100px;margin-top:20px;overflow:visible}
+      .inner{position:absolute;left:-60px;top:10px;width:160px;white-space:nowrap}
+      .pinned{position:fixed;left:10px;top:200px;white-space:nowrap}
+    </style>
+    <masonry-layout>
+      <hui-card id="clipped"><ha-card class="outer-clip"><div class="inner"><ha-card>Configuration error</ha-card></div><div class="pinned"><ha-card>Pinned label</ha-card></div></ha-card></hui-card>
+      <hui-card id="open"><ha-card class="outer-open"><div class="inner"><ha-card>Unclipped label</ha-card></div></ha-card></hui-card>
+    </masonry-layout>`);
+    const r = await page.evaluate(`(${probeSource(topLevelViewCards)})({})`);
+    const byRaw = new Map(r.texts.map((t) => [t.text, t.visible]));
+    const clippedVis = byRaw.get('Configuration error');
+    assert.ok(clippedVis && clippedVis.endsWith('error'), `expected clipped error text in ${JSON.stringify(r.texts)}`);
+    assert.notEqual(clippedVis, 'Configuration error', 'outer ha-card overflow:hidden clips text hanging past its left edge');
+    assert.equal(byRaw.get('Pinned label'), 'Pinned label', 'position:fixed inside outer ha-card is not clipped by it');
+    assert.equal(byRaw.get('Unclipped label'), 'Unclipped label', 'outer ha-card overflow:visible leaves nested ha-card text whole');
+  } finally {
+    await browser.close();
+  }
+});
+
+test("a panel view's card that drew without its layout is told again, and the page waits for it (#4404)", { skip: !run }, async (t) => {
+  const { launch } = await import('../lib/browser.mjs');
+  const browser = await launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 700, height: 900 } });
+  await page.setContent('<style>body{margin:0;height:900px}</style><hui-panel-view style="display:block;height:100%"></hui-panel-view>');
+  await page.evaluate(() => {
+    // The energy sankey's own rules: 400 px, or its panel's height once it has drawn with `layout: panel`.
+    const define = (tag, declares) => customElements.define(tag, class extends HTMLElement {
+      static elementProperties = new Map(declares ? [['layout', {}]] : []);
+      isUpdatePending = false;
+      drawn = 0;
+      connectedCallback() { this.attachShadow({ mode: 'open' }).innerHTML = '<style>:host{display:block;height:100%}ha-card{display:block;height:400px}ha-card.is-panel{height:100%}</style><ha-card></ha-card>'; }
+      requestUpdate() {
+        this.isUpdatePending = true;
+        setTimeout(() => { this.drawn++; this.shadowRoot.querySelector('ha-card').className = this.layout === 'panel' ? 'is-panel' : ''; this.isUpdatePending = false; }, 50);
+      }
+    });
+    define('sankey-like', true);
+    define('own-idea', false);
+    const root = document.querySelector('hui-panel-view').attachShadow({ mode: 'open' });
+    for (const tag of ['sankey-like', 'own-idea']) {
+      const card = document.createElement('hui-card');
+      card.style.cssText = 'display:block;height:100%';
+      card.layout = 'panel';
+      card.appendChild(document.createElement(tag));
+      root.append(card);
+    }
+  });
+  const probe = (o) => page.evaluate(`(${probeSource(topLevelViewCards)})(${JSON.stringify(o)})`);
+  const state = () => page.evaluate(() => [...document.querySelector('hui-panel-view').shadowRoot.querySelectorAll('hui-card')].map((c) => {
+    const e = c.firstElementChild;
+    return [e.localName, e.shadowRoot.querySelector('ha-card').clientHeight, e.drawn];
+  }));
+  assert.deepEqual(await state(), [['sankey-like', 400, 0], ['own-idea', 400, 0]]);
+  assert.equal((await probe({})).chartsPending, 1, 'the page waits');
+  await page.waitForTimeout(120);
+  assert.equal((await probe({})).chartsPending, 0);
+  assert.equal((await probe({ freeze: true })).chartsPending, 0);
+  // Drawn once more, at the panel's height; a card without a layout of its own is left alone.
+  assert.deepEqual(await state(), [['sankey-like', 900, 1], ['own-idea', 400, 0]]);
 });

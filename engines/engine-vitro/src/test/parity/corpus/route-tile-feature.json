@@ -1,35 +1,34 @@
 {
- "title": "A tile with a feature Vitro doesn't draw (light-effect): HA's frontend draws the view",
+ "title": "A tile with a lawn mower command Home Assistant doesn't have: HA's frontend draws the view",
  "route": "frontend",
  "card": {
   "type": "tile",
-  "entity": "light.desk_lamp",
+  "entity": "lawn_mower.garden",
   "features": [
    {
-    "type": "light-effect"
+    "type": "lawn-mower-commands",
+    "commands": [
+     "mulch"
+    ]
    }
   ]
  },
  "fixture": {
   "states": {
-   "light.desk_lamp": {
-    "state": "on",
+   "lawn_mower.garden": {
+    "state": "docked",
     "last_changed": "-230m",
     "attributes": {
-     "effect_list": [
-      "colorloop",
-      "rainbow"
-     ],
-     "friendly_name": "Desk Lamp",
-     "supported_features": 4
+     "friendly_name": "Garden Mower",
+     "supported_features": 7
     }
    }
   },
   "entities": [
    {
-    "ei": "light.desk_lamp",
-    "pl": "template",
-    "en": "Desk Lamp"
+    "ei": "lawn_mower.garden",
+    "pl": "demo",
+    "en": "Garden Mower"
    }
   ]
  }

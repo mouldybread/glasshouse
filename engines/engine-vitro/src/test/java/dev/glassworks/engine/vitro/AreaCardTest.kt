@@ -66,12 +66,23 @@ class AreaCardTest {
         return true
     }
 
-    private fun card(config: String, cardLayout: String? = null, haVersion: String? = null, fontScale: Float = 1f): AreaCardView {
+    private fun card(
+        config: String,
+        cardLayout: String? = null,
+        haVersion: String? = null,
+        fontScale: Float = 1f,
+        dark: Boolean = true,
+        vars: Map<String, String> = emptyMap(),
+        actions: MutableList<String> = mutableListOf(),
+    ): AreaCardView {
+        val base = ThemeResolver.resolve(ThemeCatalog(), dark)
         val ctx = VitroCardContext(
             context = activity, haBase = FakeHaServer.BASE, store = store,
-            theme = ThemeResolver.resolve(ThemeCatalog(), true).copy(fontScale = fontScale), resources = emptyList(),
+            theme = base.copy(fontScale = fontScale, vars = base.vars + vars), resources = emptyList(),
+            // The warnings' words are for an administrator.
+            haUser = { JSONObject().put("is_admin", true) },
             haConfig = { haVersion?.let { JSONObject().put("version", it) } ?: JSONObject() },
-            accessToken = { FakeHaServer.TOKEN }, callService = { _, _, _, _ -> }, navigate = {}, openMoreInfo = {},
+            accessToken = { FakeHaServer.TOKEN }, callService = { _, _, _, _ -> }, navigate = { actions += it }, openMoreInfo = { actions += it },
             fetchHistory = { _, _, _ -> }, subscribeTemplate = { _, _ -> {} },
         ).apply { this.cardLayout = cardLayout }
         return AreaCardView(ctx, LovelaceParser.parseCard(JSONObject(config)))
@@ -86,6 +97,42 @@ class AreaCardTest {
         v.layout(0, 0, w, h)
     }
 
+    /** #4654: like every other card, it waits off screen, and a burst of changes renders once. */
+    @Test
+    fun itRendersOnceForABurstAndWaitsOffScreen() {
+        kitchen()
+        HaDisplay.applyRegistry(JSONObject().put("entities", JSONArray()
+            .put(JSONObject().put("ei", "sensor.power").put("ai", "kitchen")).put(JSONObject().put("ei", "binary_sensor.leak").put("ai", "kitchen"))))
+        fun power(w: Int) = store.putLocal(EntityState("sensor.power", "$w", mapOf("device_class" to "power", "unit_of_measurement" to "W")))
+        fun shown(card: AreaCardView) = shownTexts(card).last().replace('\u00A0', ' ')
+        fun idle() = shadowOf(Looper.getMainLooper()).idle()
+        power(1)
+        val card = card("""{"type": "area", "area": "kitchen", "sensor_classes": ["power"], "alert_classes": ["moisture"]}""")
+        assertEquals("built", 1, card.renders)
+        activity.setContentView(card)
+        idle()
+        val built = card.renders
+        for (w in 2..9) power(w)
+        store.putLocal(EntityState("binary_sensor.leak", "on", mapOf("device_class" to "moisture")))
+        idle()
+        assertEquals("a burst", 1, card.renders - built)
+        assertEquals("9 W", shown(card))
+        store.putLocal(EntityState("sensor.elsewhere", "1", emptyMap()))
+        idle()
+        assertEquals("not of this area", 1, card.renders - built)
+        for ((what, hide) in listOf<Pair<String, (Boolean) -> Unit>>("another view shows" to card::setViewHidden, "scrolled away" to card::setCulled)) {
+            val before = card.renders
+            hide(true)
+            for (w in 10..19) { power(w); idle() }
+            assertEquals(what, before, card.renders)
+            power(before + 100)
+            hide(false)
+            idle()
+            assertEquals("$what: once as it's back", before + 1, card.renders)
+            assertEquals("${before + 100} W", shown(card))
+        }
+    }
+
     private fun pictureGrid(width: Int, track: Float): AreaCardView {
         kitchen()
         return card("""{"type":"area","area":"kitchen","color":"red"}""", cardLayout = "grid").apply {
@@ -97,6 +144,29 @@ class AreaCardTest {
     private fun bounds(card: AreaCardView, child: View) = android.graphics.Rect().also {
         child.getDrawingRect(it)
         card.offsetDescendantRectToMyCoords(child, it)
+    }
+
+    @Test
+    fun aDeletedAreaIsAWarningOnceTheAreaListIsIn() {
+        // #3740: hui-area-card's `if (!area)`.
+        HaDisplay.reset()
+        val said = dev.glassworks.engine.vitro.data.HaText.ui("ui.card.area.area_not_found")
+        val card = card("""{"type": "area", "area": "kitchen", "display_type": "compact"}""")
+        activity.setContentView(card)
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals("the list is on its way: no warning", listOf("Kitchen"), shownTexts(card).filter { it.isNotEmpty() })
+        kitchen()
+        store.renotifyAll()
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals(listOf("Kitchen"), shownTexts(card).filter { it.isNotEmpty() })
+        HaDisplay.applyAreas(JSONArray().put(JSONObject().put("area_id", "hall").put("name", "Hall")))
+        store.renotifyAll()
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals("deleted while the card is on screen", listOf(said), shownTexts(card).filter { it.isNotEmpty() })
+        kitchen()
+        store.renotifyAll()
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals("and back", listOf("Kitchen"), shownTexts(card).filter { it.isNotEmpty() })
     }
 
     @Test
@@ -180,6 +250,18 @@ class AreaCardTest {
     }
 
     @Test
+    fun powerTotalRequiresAUnitOrStateClassEvenWhenTheStateParses() {
+        kitchen()
+        HaDisplay.applyRegistry(JSONObject().put("entities", JSONArray()
+            .put(JSONObject().put("ei", "sensor.raw").put("ai", "kitchen"))
+            .put(JSONObject().put("ei", "sensor.meter").put("ai", "kitchen"))))
+        store.putLocal(EntityState("sensor.raw", "20", mapOf("device_class" to "power")))
+        store.putLocal(EntityState("sensor.meter", "80", mapOf("device_class" to "power", "unit_of_measurement" to "W")))
+        val card = card("""{"type":"area","area":"kitchen","sensor_classes":["power"]}""")
+        assertEquals("80 W", shownTexts(card).last().replace('\u00A0', ' '))
+    }
+
+    @Test
     fun sensorClassesShowTheMedianOfTheAreasSensorsByTheirOwnOrTheirDevicesArea() {
         kitchen()
         HaDisplay.applyDevices(JSONArray().put(JSONObject().put("id", "dev1").put("name", "Hygrometer").put("area_id", "kitchen")))
@@ -232,6 +314,27 @@ class AreaCardTest {
     /** The header's own button (`.picture`, role="button"). */
     private fun header(card: AreaCardView): View =
         AreaCardView::class.java.getDeclaredField("header").also { it.isAccessible = true }.get(card) as View
+
+    @Test
+    fun januaryImageTapsUseTheCardActionUnlessTheImageHasAnActionAndATarget() {
+        kitchen()
+        fun tap(image: String = "", version: String = "2027.1.0"): List<String> {
+            val actions = mutableListOf<String>()
+            val config = JSONObject().put("type", "area").put("area", "kitchen").put("display_type", "camera")
+                .put("tap_action", JSONObject().put("action", "more-info").put("entity", "light.kitchen"))
+            if (image.isNotEmpty()) config.put("image_tap_action", JSONObject(image))
+            header(card(config.toString(), haVersion = version, actions = actions)).performClick()
+            return actions
+        }
+        assertEquals(emptyList<String>(), tap(version = "2026.12.0"))
+        assertEquals(listOf("light.kitchen"), tap())
+        assertEquals(listOf("/kitchen"), tap("""{"action":"navigate","navigation_path":"/kitchen"}"""))
+        HaDisplay.applyRegistry(JSONObject().put("entities", JSONArray().put(JSONObject().put("ei", "camera.stove").put("ai", "kitchen"))))
+        store.putLocal(EntityState("camera.stove", "idle", emptyMap()))
+        assertEquals(listOf("camera.stove"), tap())
+        assertEquals(listOf("camera.porch"), tap("""{"action":"more-info","entity":"camera.porch"}"""))
+        assertEquals(listOf("light.kitchen"), tap("""{"action":"none"}"""))
+    }
 
     @Test
     fun theHeadersButtonIsReadByTheCameraItOpensElseTheArea() {
@@ -390,6 +493,35 @@ class AreaCardTest {
             assertEquals("$version horizontal compact right padding", p10, row.paddingRight)
             assertEquals("$version horizontal compact top padding", 0, row.paddingTop)
             assertEquals("$version horizontal compact bottom padding", 0, row.paddingBottom)
+        }
+    }
+
+    @Test
+    fun areaColorResolvesNewHaNamesAndThemeOverrides() {
+        // #3387 review: @cssColor is shared with the area card, so light-grey, dark-grey, primary-text and
+        // secondary-text (plus disabled in light/dark and theme overrides like red-color) resolve via HaStateColor.cssColor.
+        kitchen()
+        for (dark in listOf(false, true)) {
+            val theme = ThemeResolver.resolve(ThemeCatalog(), dark)
+            val cases = listOf(
+                "light-grey" to 0xFFBDBDBD.toInt(),
+                "dark-grey" to 0xFF606060.toInt(),
+                "primary-text" to theme.primaryTextColor,
+                "secondary-text" to theme.secondaryTextColor,
+                "disabled" to if (dark) 0xFF464646.toInt() else 0xFFBDBDBD.toInt(),
+            )
+            for ((name, want) in cases) {
+                val c = card("""{"type": "area", "area": "kitchen", "color": "$name"}""", dark = dark)
+                val icons = shownIcons(c)
+                assertEquals("$name header icon (dark=$dark)", want, icons.first().tintColor)
+                assertEquals("$name tile icon (dark=$dark)", want, icons.last().tintColor)
+                val hdrBg = (header(c).background as android.graphics.drawable.ColorDrawable).color
+                assertEquals("$name header tint (dark=$dark)", dev.glassworks.engine.vitro.ui.CardSurface.withAlpha(want, 0.12f), hdrBg)
+            }
+            val overridden = card("""{"type": "area", "area": "kitchen", "color": "red"}""", dark = dark, vars = mapOf("red-color" to "#123456"))
+            assertEquals("theme red-color override (dark=$dark)", 0xFF123456.toInt(), shownIcons(overridden).last().tintColor)
+            val fallback = card("""{"type": "area", "area": "kitchen", "color": "not-a-color"}""", dark = dark)
+            assertEquals("unknown color falls back to stateIconColor (dark=$dark)", theme.stateIconColor, shownIcons(fallback).last().tintColor)
         }
     }
 }

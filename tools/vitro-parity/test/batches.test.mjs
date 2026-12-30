@@ -1,8 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
-import { aliasTransitions, batchManifest, batchManifestPath, fixtureForEngine, buttonCardTemplates, caseViewports, culprits, ISLAND_WIDTHS, rowsOf, widthsOf, absentEntities, batchKey, batchSections, batchView, customCards, flowRows, gridTheme, holdsClock, GRID, GRID_THEME, halves, islandArea, islandCards, MAX_ISLAND_AREA, MAX_ISLANDS, mergeFixture, planBatches, profileLanguage, ROW_COLUMNS, DIALOG_KEY, screenExtras, sectionOrder, shard, shardPlan, screenCost, SCREENS_PER_SHARD, sizedCard, skipReason, sortByViewport, spillsRight, VIEWPORTS, widthKey, withGridThemes, CANVAS, WIDTHS } from '../lib/batches.mjs';
-import { heightOf as planHeightOf, loadCases, refOf } from '../lib/corpus.mjs';
+import { aliasTransitions, batchManifest, batchSlots, caseTheme, CASE_THEME_PREFIX, viewThemeOf, withCaseThemes, batchManifestPath, fixtureForEngine, buttonCardTemplates, caseViewports, culprits, ISLAND_WIDTHS, rowsOf, widthsOf, absentEntities, batchKey, batchSections, batchView, customCards, flowRows, gridTheme, holdsClock, GRID, GRID_THEME, halves, islandArea, islandCards, islandLoad, MAX_ISLAND_AREA, MAX_ISLAND_LOAD, MAX_ISLANDS, mergeFixture, planBatches, profileLanguage, ROW_COLUMNS, DIALOG_KEY, screenExtras, sectionOrder, shard, shardPlan, screenCost, SCREENS_PER_SHARD, sizedCard, skipReason, sortByViewport, spillsRight, VIEWPORTS, widthKey, withGridThemes, CANVAS, WIDTHS } from '../lib/batches.mjs';
+import { devicePlan, heightOf as planHeightOf, loadCases, refOf } from '../lib/corpus.mjs';
 
 const light = (id, state, extra = {}) => ({
   id, card: { type: 'tile', entity: 'light.desk' },
@@ -61,6 +61,12 @@ test('fixtures that agree merge; a disagreement leaves the batch alone', () => {
   assert.equal(mergeFixture(structuredClone(into), other.fixture), false);
 });
 
+test("a devices chart that is a donut alone never shares a screen with the others: HA's take its shape", () => {
+  const chart = (id, modes) => ({ ...sensor(id), card: { type: 'energy-devices-graph', ...(modes ? { modes } : {}) } });
+  const screens = planBatches([chart('both'), chart('donut', ['pie']), chart('bars', ['bar', 'pie'])], { heightOf: () => 100, budget: 2400 });
+  assert.deepEqual(screens.map((s) => s.cases).sort(), [['bars', 'both'], ['donut']]);
+});
+
 test('the same entity in two states never shares a screen', () => {
   const b = planBatches([light('a', 'on'), light('b', 'off'), sensor('c')], { heightOf: () => 100, budget: 2400 });
   assert.equal(b.length, 2);
@@ -101,7 +107,7 @@ test('a screen holds a few island pages at most: each island is a browser page, 
   assert.equal(islandCards(stack), 0);
   assert.equal(islandCards({ ...stack, islands: true }), 2 * ISLAND_WIDTHS.length);
   assert.equal(islandCards(bubble('0')), ISLAND_WIDTHS.length);
-  const b = planBatches(Array.from({ length: 9 }, (_, i) => bubble(String(i).padStart(2, '0'))), { heightOf: () => 50, budget: 5000 });
+  const b = planBatches(Array.from({ length: 9 }, (_, i) => bubble(String(i).padStart(2, '0'))), { heightOf: () => 50, budget: 5000, maxIslandLoad: Infinity });
   assert.deepEqual(b.map((x) => x.cases.length), [6, 3]); // 12 island pages a screen (two widths a card), Vitro's own budget
   // A native port of a community card costs nothing extra.
   const native = (i) => ({ ...bubble(i), route: undefined });
@@ -117,7 +123,7 @@ test("the five mini-media-player island cases of shard 6's b138 take two screens
   const five = ['background-empty', 'background-false', 'background-lounge', 'collapse-false', 'collapse-true'].map(mmp);
   const heightOf = (c) => 180 * rowsOf(c);
   assert.equal(five.reduce((a, c) => a + islandArea(c, 180), 0), 583_200);
-  const screens = planBatches(five, { heightOf, budget: 5400 });
+  const screens = planBatches(five, { heightOf, budget: 5400, maxIslandLoad: Infinity }); // by their surface alone
   assert.deepEqual(screens.map((x) => x.cases), [
     ['s-mini-media-player-background-empty', 's-mini-media-player-background-false', 's-mini-media-player-background-lounge'],
     ['s-mini-media-player-collapse-false', 's-mini-media-player-collapse-true'],
@@ -144,14 +150,76 @@ test("a screen holds so much island surface at most: tall chart islands split wh
   // [maxIslandArea] can say otherwise.
   assert.deepEqual(planBatches(charts, { heightOf: () => row(360), budget: 5400, maxIslandArea: Infinity }).map((x) => x.cases.length), [6]);
   assert.deepEqual(planBatches(charts, { heightOf: () => row(80), budget: 5400, islandAreaOf: () => MAX_ISLAND_AREA / 3 }).map((x) => x.cases.length), [3, 3]);
-  // A case whose islands alone are past the budget still gets a screen, and native cases still join it.
+  // A case whose islands alone are past the budget still gets a screen, and native cases still join it when ungrouped.
   const native = { id: 'tile-x', card: { type: 'tile', entity: 'sensor.p' }, fixture: { states: { 'sensor.p': { state: '1' } } } };
-  const b = planBatches([island('big'), native], { heightOf: () => 100, budget: 5400, islandAreaOf: (c) => (c.id === 'big' ? 2 * MAX_ISLAND_AREA : 0) });
+  const b = planBatches([island('big'), native], { heightOf: () => 100, budget: 5400, islandAreaOf: (c) => (c.id === 'big' ? 2 * MAX_ISLAND_AREA : 0), groupBy: () => '' });
   assert.deepEqual(b.map((x) => x.cases), [['big', 'tile-x']]);
   // A limit that isn't a number (`--max-island-area abc`) is refused, not taken as no limit.
   for (const bad of [NaN, 0, -1, 'abc']) {
     assert.throws(() => planBatches(charts, { heightOf: () => 100, maxIslandArea: bad }), /maxIslandArea/);
     assert.throws(() => planBatches(charts, { heightOf: () => 100, maxIslands: bad }), /maxIslands/);
+  }
+});
+
+test('a screen holds so much island work at most: Bubble Card and mini-media-player pages count for three (#3564)', () => {
+  const island = (type) => (_, i) => ({ id: `c-${String(i).padStart(2, '0')}`, route: 'island', card: { type, entity: 'light.a' }, fixture: { states: { 'light.a': { state: 'on' } } } });
+  const plan = (cases, o = {}) => planBatches(cases, { heightOf: () => 50, budget: 5400, ...o });
+  const pages = (screens, cases) => screens.map((b) => b.cases.reduce((n, id) => n + islandCards(cases.find((c) => c.id === id)), 0));
+  for (const [type, most] of [['custom:bubble-card', 4], ['custom:mini-media-player', 4], ['custom:mushroom-light-card', MAX_ISLANDS]]) {
+    const cases = Array.from({ length: 12 }, island(type));
+    const screens = plan(cases);
+    assert.equal(Math.max(...pages(screens, cases)), most, type);
+    assert.deepEqual(screens.flatMap((b) => b.cases).sort(), cases.map((c) => c.id), `${type}: each case once`);
+  }
+  // Drawn natively it's no page, and no work.
+  const native = Array.from({ length: 12 }, island('custom:bubble-card')).map((c) => ({ ...c, route: undefined }));
+  assert.equal(islandLoad(native[0]), 0);
+  assert.equal(plan(native).length, 1);
+  // Together they share the budget, and a native case costs nothing.
+  const mixed = [...Array.from({ length: 1 }, island('custom:bubble-card')), ...Array.from({ length: 5 }, island('custom:mushroom-light-card')), native[7]].map((c, i) => ({ ...c, id: `m-${i}` }));
+  assert.deepEqual(plan(mixed, { groupBy: () => '' }).map((b) => b.cases.length), [5, 2]); // 6 + 3 x 2 (and the native one), then the rest
+  // One case past the budget by itself still gets a screen.
+  const stack = { ...island('custom:bubble-card')(null, 0), id: 'stack', card: { type: 'vertical-stack', cards: Array.from({ length: 4 }, () => ({ type: 'custom:bubble-card' })) } };
+  assert.ok(islandLoad(stack) > MAX_ISLAND_LOAD);
+  assert.deepEqual(plan([stack, ...native.slice(1, 3)], { groupBy: () => '' }).flatMap((b) => b.cases).sort(), ['c-01', 'c-02', 'stack']);
+  for (const bad of [NaN, 0, -1]) assert.throws(() => plan([], { maxIslandLoad: bad }), /maxIslandLoad/);
+});
+
+test('only panels asking for a transition change, with one slot before and after', () => {
+  const panels = aliasTransitions(loadCases(corpusDir).filter((c) => c.panel));
+  const plan = (cases) => planBatches(cases, { heightOf: () => 100 });
+  const plain = plan(panels.map(({ transition, ...c }) => c));
+  const screens = plan(panels);
+  const byId = new Map(panels.map((c) => [c.id, c]));
+  assert.equal(screens.length, plain.length);
+  assert.ok(panels.some((c) => c.transition));
+  assert.ok(panels.some((c) => !c.transition));
+  for (const [i, batch] of screens.entries()) {
+    const c = byId.get(batch.cases[0]);
+    const noCards = () => assert.fail('a panel never counts individual cards');
+    assert.deepEqual(batchSlots(batch, c, noCards, noCards), { expectSlots: 1, expectBefore: c.transition ? 1 : null });
+    if (!c.transition) {
+      assert.deepEqual(batch, plain[i], c.id);
+      continue;
+    }
+    assert.deepEqual(batch.transition, c.transition.states, c.id);
+    assert.deepEqual(batch.fixture, plain[i].fixture, c.id);
+    for (const engine of ['web', 'vitro']) {
+      assert.deepEqual(fixtureForEngine(batch, engine).states, batch.fixture.states, c.id);
+    }
+  }
+});
+
+test('the corpus loses no case and draws none twice for its island work', () => {
+  const drawn = (o) => devicePlan(corpusDir, loadCases(corpusDir), o);
+  const key = ({ screens }) => screens.flatMap((b) => b.cases.map((id) => [id, b.viewport, b.onlyWidth?.css].join('|'))).sort();
+  const now = drawn({});
+  assert.deepEqual(key(now), key(drawn({ maxIslandLoad: Infinity })));
+  assert.equal(new Set(key(now)).size, key(now).length);
+  const byId = new Map(now.cases.map((c) => [c.id, c]));
+  for (const b of now.screens) {
+    const load = b.cases.reduce((n, id) => n + islandLoad(byId.get(id), b.onlyWidth), 0);
+    assert.ok(load <= MAX_ISLAND_LOAD || b.cases.filter((id) => islandLoad(byId.get(id), b.onlyWidth)).length === 1, `${b.id}: ${load} pages' work`);
   }
 });
 
@@ -183,6 +251,19 @@ test('every case is a section a width, three cases filling whole rows of six col
   assert.equal(themes[gridTheme('Glass').name]['primary-color'], 'red');
   assert.equal(themes[gridTheme('Glass').name]['ha-view-sections-column-max-width'], `${GRID.column}px`);
   assert.equal(themes[GRID_THEME]['ha-view-sections-column-min-width'], `${GRID.column}px`);
+  // A case's own theme variables (#3438) are a theme named after it, with the grid over it, and a screen of their own.
+  const themeRows = { 'ha-section-grid-row-height': '64px', 'ha-section-grid-row-gap': '12px' };
+  const own = { ...sensor('r'), theme_vars: themeRows };
+  assert.equal(batchView('b4', [own]).theme, gridTheme(`${CASE_THEME_PREFIX}r`).name);
+  assert.notEqual(batchKey(own), batchKey(sensor('a')));
+  assert.notEqual(batchKey(own), batchKey({ ...sensor('a'), theme_vars: themeRows }));
+  const withOwn = withGridThemes(withCaseThemes([own, sensor('a')], { Glass: { 'primary-color': 'red' } }));
+  assert.deepEqual(withOwn[gridTheme(`${CASE_THEME_PREFIX}r`).name], { ...themeRows, ...withOwn[GRID_THEME] });
+  assert.equal(withOwn.Glass['primary-color'], 'red');
+  assert.throws(
+    () => withCaseThemes([own], { [`${CASE_THEME_PREFIX}r`]: { 'primary-color': 'red' } }),
+    /collides with a shared theme/,
+  );
   // A whole view is its own screen, as written, at the canvas's width.
   const view = { id: 'd-x', view_config: { type: 'masonry', cards: [] }, fixture: { states: {} } };
   assert.equal(batchView('b2', [view]).type, 'masonry');
@@ -198,9 +279,17 @@ const grid = (id, extra = {}) => ({
 /** The spilling sections of [order] with another section after them in their row, as HA and Vitro lay it out. */
 const blocked = (order, byId) => flowRows(order).flatMap((r) => r.items.slice(0, -1)).filter((s) => spillsRight(byId(s.case), s.width));
 
-test("a layout-card grid of two or more cards or a Bubble separator with sub-buttons spills past its 150 px section", () => {
+test("a layout-card grid, a media player's speech row, a Bubble separator with sub-buttons and timer presets spill past a narrow section", () => {
   assert.ok(spillsRight(grid('g'), 150));
-  assert.ok(!spillsRight(grid('g'), 324), 'wider sections hold its columns');
+  assert.ok(spillsRight(grid('g'), 324), 'two tiles with long names run past 324 px');
+  assert.ok(!spillsRight(grid('g'), 498), 'wider sections hold its columns');
+  const query = grid('q'); query.card.layout.mediaquery = { '(min-width: 0px)': { 'grid-template-columns': '1fr 1fr 1fr' } };
+  assert.ok(spillsRight(query, 498), 'more columns by a media query');
+  assert.ok(!spillsRight(query, 672));
+  const speech = (tts) => ({ id: 'm', card: { type: 'vertical-stack', cards: [{ type: 'custom:mini-media-player', entity: 'media_player.t', ...(tts && { tts }) }] } });
+  assert.ok(spillsRight(speech({ platform: 'alexa' }), 150), 'the Send button ends past the card');
+  assert.ok(!spillsRight(speech({ platform: 'alexa' }), 324));
+  assert.ok(!spillsRight(speech(null), 150));
   assert.ok(!spillsRight(sensor('s'), 150));
   const one = grid('g'); one.card.cards = one.card.cards.slice(0, 1);
   assert.ok(!spillsRight(one, 150), 'one card: one column');
@@ -211,6 +300,12 @@ test("a layout-card grid of two or more cards or a Bubble separator with sub-but
   assert.ok(!spillsRight(sep, 498), 'wider section holds the separator sub-buttons');
   assert.ok(!spillsRight({ id: 'sep1', card: { type: 'custom:bubble-card', card_type: 'separator', sub_button: [{ entity: 'sensor.t' }] } }, 150), 'one sub-button fits');
   assert.ok(!spillsRight({ id: 'btn', card: { type: 'custom:bubble-card', card_type: 'button', sub_button: [{ entity: 'sensor.t' }, { entity: 'binary_sensor.d' }] } }, 150), 'only separator spills horizontally');
+  const timer = (feature) => ({ id: 't', card: { type: 'vertical-stack', cards: [{ type: 'tile', entity: 'timer.oven', features: [{ type: 'timer-actions' }, feature] }] } });
+  assert.deepEqual(WIDTHS.map((w) => spillsRight(timer({ type: 'timer-presets' }), w.css)), WIDTHS.map((w) => w.css <= 324), 'a row of presets runs past 324 px');
+  assert.ok(!spillsRight(timer({ type: 'timer-presets', style: 'dropdown' }), 150), 'a dropdown stays in its card');
+  assert.ok(spillsRight({ id: 'h-sv', card: { type: 'custom:horizon-card', language: 'sv' } }, 150), 'long translated horizon labels run past 150 px');
+  assert.ok(!spillsRight({ id: 'h-sv', card: { type: 'custom:horizon-card', language: 'sv' } }, 324));
+  assert.ok(!spillsRight({ id: 'h-en', card: { type: 'custom:horizon-card' } }, 150));
 });
 
 test("a spilling section ends its row, so its spill runs onto no other case; the rest pack as before", () => {
@@ -236,7 +331,7 @@ const corpusDir = decodeURIComponent(parityRoot.pathname).replace(/^\/([A-Za-z]:
 const corpusCase = (id) => ({ id, ...JSON.parse(readFileSync(new URL(`corpus/${id}.json`, parityRoot), 'utf8')) });
 
 function planPair(pair) {
-  const screens = planBatches(pair, { heightOf: (c) => planHeightOf(c, refOf(corpusDir, c.id)) });
+  const screens = planBatches(pair, { heightOf: (c) => planHeightOf(c, refOf(corpusDir, c.id)), groupBy: () => '' });
   const orders = screens.map((b) => sectionOrder(pair.filter((c) => b.cases.includes(c.id)), b.onlyWidth));
   for (const c of pair) {
     const widths = orders.flat().filter((s) => s.case === c.id).map((s) => s.width);
@@ -338,7 +433,7 @@ test("on the whole corpus, as the device run packs it, no spilling section has a
     spilling += order.filter((s) => spillsRight(byId.get(s.case), s.width)).length;
     assert.deepEqual(blocked(order, (id) => byId.get(id)).map((s) => `${b.id}: w${s.width}/${s.case}`), []);
   }
-  assert.ok(spilling >= 20, `${spilling} spilling sections`);
+  assert.ok(spilling >= 50, `${spilling} spilling sections`);
 });
 
 test('a card sized to a section: full width, or the same share of it when it sets its own columns', () => {
@@ -545,7 +640,7 @@ test("every case's clock stands still, unless it says so", () => {
 
 test("a case on the running clock gets a screen of its own kind, and only that screen says so", () => {
   const live = light('b', 'on', { freeze_clock: false });
-  const b = planBatches([light('a', 'on'), { id: 'clock', card: { type: 'clock' }, fixture: { states: {} } }, timer('tile-timer', 'active'), sensor('s'), live], { heightOf: () => 100, budget: 2400 });
+  const b = planBatches([light('a', 'on'), { id: 'clock', card: { type: 'clock' }, fixture: { states: {} } }, timer('tile-timer', 'active'), sensor('s'), live], { heightOf: () => 100, budget: 2400, groupBy: () => '' });
   assert.equal(b.length, 2);
   const running = b.find((x) => x.live_clock);
   const held = b.find((x) => !x.live_clock);
@@ -555,6 +650,14 @@ test("a case on the running clock gets a screen of its own kind, and only that s
   assert.notEqual(batchKey(live), batchKey(light('a', 'on')));
   // A clock and a light share a screen now: both are held.
   assert.equal(batchKey({ id: 'clock', card: { type: 'clock' }, fixture: { states: {} } }), batchKey(light('a', 'on')));
+});
+
+test('packed screens group by card type so adding a case does not shift unrelated types', () => {
+  const pe = (id) => ({ id, card: { type: 'picture-elements', image: '/local/a.png', elements: [] }, fixture: { states: {} } });
+  const before = planBatches([sensor('tile-a'), sensor('tile-b')], { heightOf: () => 100, budget: 2400 });
+  const after = planBatches([pe('picture-elements-new'), sensor('tile-a'), sensor('tile-b')], { heightOf: () => 100, budget: 2400 });
+  assert.deepEqual(after.map((x) => x.cases), [['picture-elements-new'], ['tile-a', 'tile-b']]);
+  assert.deepEqual(before.map((x) => x.cases), [['tile-a', 'tile-b']]);
 });
 
 test("no corpus case keeps the running clock (one that does needs a reason in its title)", () => {
@@ -603,13 +706,18 @@ test('the cases\' button-card templates go at the top of the device dashboard, a
   assert.ok(device.indexOf('buttonCardTemplates(cases)') < device.indexOf('await startFakeServer('), 'before the fake server starts');
 });
 
-test('panel and bottom-sheet viewports fit inside the emulator skin and sort to at most three switches per shard (#2122)', () => {
-  // All three viewport profiles fit inside CANVAS (1080x5400 CSS at 1.5 = 1620x8100 px) with no density change.
-  assert.deepEqual(Object.keys(VIEWPORTS).sort(), ['compact', 'narrow', 'wide']);
+test('panel and bottom-sheet viewports fit inside the emulator skin and stay grouped by size (#2122)', () => {
+  // All viewport profiles fit inside CANVAS (1080x5400 CSS at 1.5 = 1620x8100 px) with no density change.
+  assert.deepEqual(Object.keys(VIEWPORTS).sort(), ['compact', 'handset', 'narrow', 'phone', 'phone-tall', 'square', 'wide', 'wide-tall']);
   for (const vp of Object.values(VIEWPORTS)) {
     assert.equal(vp.density, CANVAS.density);
     assert.ok(vp.width <= CANVAS.width, `${vp.id} width ${vp.width} <= ${CANVAS.width}`);
     assert.ok(vp.height <= CANVAS.height, `${vp.id} height ${vp.height} <= ${CANVAS.height}`);
+  }
+  for (const width of ['phone', 'wide']) {
+    const tall = VIEWPORTS[`${width}-tall`];
+    assert.equal(tall.width, VIEWPORTS[width].width);
+    assert.ok(tall.height > VIEWPORTS[width].height);
   }
   const narrowPanel = { id: 'history-panel-narrow', panel: '/history?entity_id=sensor.t', frames: ['mirror'], fixture: { states: {} } };
   const widePanel = { id: 'history-panel', panel: '/history?entity_id=sensor.t', frames: ['s1', 'tablet'], fixture: { states: {} } };
@@ -655,6 +763,22 @@ test('panel and bottom-sheet viewports fit inside the emulator skin and sort to 
   const transitions = ordered.reduce((n, b, i) => (i > 0 && (b.viewport || null) !== (ordered[i - 1].viewport || null) ? n + 1 : n), 0);
   assert.equal(transitions, 3);
   assert.equal(ordered[0].viewport || null, null);
+});
+
+test('a zoomed case keeps its device pixels, shares no screen with another zoom, and comes last (#4239)', () => {
+  const cards = { ...sensor('b'), frames: [], zoom: 1.25 };
+  const chrome = { ...sensor('c'), card: undefined, frames: [], zoom: 2, device_viewports: ['wide'], chrome: { sidebar: 'docked' }, view_config: { cards: [] } };
+  const batches = sortByViewport(planBatches([chrome, cards, sensor('a'), { ...sensor('d'), device_viewports: undefined }], { heightOf: () => 200, budget: 5400 }));
+  assert.deepEqual(batches.map((b) => [b.cases, b.zoom ?? 0]), [[['a', 'd'], 0], [['b'], 1.25], [['c'], 2]]);
+  assert.deepEqual(batches.map((b) => b.canvas), [undefined,
+    { width: 1296, height: 6480, density: 1.25 }, { id: 'wide', width: 810, height: 540, density: 2 }]);
+  const plain = { ...sensor('b'), frames: [] };
+  assert.equal(planBatches([plain], { heightOf: () => 200, budget: 5400 })[0].zoom, undefined);
+  for (const bad of [{ zoom: '2' }, { zoom: 9 }, { zoom: 2 }, { zoom: 1.25, frames: ['s1'] }]) {
+    assert.throws(() => planBatches([{ ...plain, ...bad }], { heightOf: () => 200, budget: 5400 }), /`zoom`/);
+  }
+  const device = readFileSync(new URL('../device.mjs', import.meta.url), 'utf8');
+  assert.match(device, /if \(next && \(next\.zoom \|\| 0\) !== startZoom\)/);
 });
 
 test('chrome cases expand by device_viewports without a default canvas screen and carry a deterministic dashboard (#2211)', () => {
@@ -710,6 +834,17 @@ test('chrome cases expand by device_viewports without a default canvas screen an
   assert.equal(tabsBatch.chrome_dashboard.views[1].title, 'Climate');
 });
 
+test('both engines draw a selected sidebar row docked and in the drawer in both themes (#2859)', () => {
+  const sidebar = loadCases(corpusDir).filter((c) => c.id.startsWith('chrome-sidebar-'));
+  const { screens } = devicePlan(corpusDir, sidebar);
+  const selected = screens.filter((b) => ['web', 'vitro'].every((engine) => fixtureForEngine(b, engine).show_in_sidebar === true));
+  for (const dark of [false, true]) {
+    const theme = selected.filter((b) => sidebar.find((c) => c.id === b.cases[0]).dark === dark);
+    assert.ok(theme.some((b) => b.viewport === 'wide' && b.chrome.sidebar === 'docked'), `docked dark=${dark}`);
+    assert.ok(theme.some((b) => b.viewport === 'narrow' && b.chrome.action === 'drawer'), `drawer dark=${dark}`);
+  }
+});
+
 test('chrome_dashboard preserves button_card_templates and batchManifest preserves chrome (#2211)', () => {
   const templated = {
     id: 'chrome-header-templated',
@@ -747,6 +882,7 @@ test('every screen kind contributes positive draw time', () => {
     panel: { panel: '/history' }, chrome: { chrome: {} }, toast: { toast: { message: 'Saved' }, viewport: 'wide' },
     transition: { transition: {} },
     dialog: { more_info: 'light.demo' }, sheet: { more_info: 'light.demo', viewport: 'compact' },
+    cameraTalk: { more_info: 'camera.demo', camera_can_talk: true, viewport: 'wide' },
     actionDialog: { dialog: 'confirm' }, actionDialogViewport: { dialog: 'code-number', viewport: 'narrow' },
     view: { key: 'view:example' }, packed: { cases: ['a', 'b'] }, single: { cases: ['a'] },
   };
@@ -754,6 +890,8 @@ test('every screen kind contributes positive draw time', () => {
   assert.equal(screenCost(kinds.toast), 20);
   assert.equal(screenCost(kinds.actionDialog), 32);
   assert.equal(screenCost(kinds.actionDialogViewport), 32);
+  assert.ok(screenCost(kinds.cameraTalk) > screenCost(kinds.dialog));
+  assert.ok(screenCost({ cases: Array.from({ length: 30 }, (_, i) => `c${i}`) }) > screenCost(kinds.packed));
 });
 
 test('both count and cost limit a shard, with a separate charge for each sheet', () => {
@@ -804,7 +942,7 @@ test('view_config cases expand device_viewports alongside their default canvas s
   assert.equal(plainBatches[0].viewport, undefined);
 });
 
-test('real narrow-view corpus files (view-sidebar, view-masonry, sections-sidebar-tabs) plan narrow screens (#2227)', () => {
+test('real narrow-view corpus files (view-sidebar, view-masonry, sections-sidebar-tabs) plan narrow screens, and the two 500 px views a phone\'s (#2227, #3567)', () => {
   const ids = ['view-sidebar', 'view-masonry', 'sections-sidebar-tabs'];
   const cases = ids.map((id) => {
     const url = new URL(`../../../engines/engine-vitro/src/test/parity/corpus/${id}.json`, import.meta.url);
@@ -813,9 +951,45 @@ test('real narrow-view corpus files (view-sidebar, view-masonry, sections-sideba
   const batches = planBatches(cases, { heightOf: () => 200, budget: 5400 });
   for (const id of ids) {
     const forCase = batches.filter((b) => b.cases[0] === id);
-    assert.equal(forCase.length, 2, `${id}: expected default view plus narrow viewport screen`);
-    assert.equal(forCase[0].viewport, undefined, `${id}: default canvas view screen preserved`);
-    assert.equal(forCase[1].viewport, 'narrow', `${id}: narrow viewport screen planned`);
-    assert.deepEqual(forCase[1].canvas, VIEWPORTS.narrow, `${id}: narrow canvas dimensions`);
+    const want = id === 'sections-sidebar-tabs' ? ['narrow'] : ['phone', 'narrow'];
+    assert.deepEqual(forCase.map((b) => b.viewport), [undefined, ...want], `${id}: the default canvas view, then each viewport's screen`);
+    for (const b of forCase.slice(1)) assert.deepEqual(b.canvas, VIEWPORTS[b.viewport], `${id}: ${b.viewport} canvas dimensions`);
   }
+});
+
+test('a case\'s own theme is its theme_vars over its named theme, for a card or view_config case (#3438)', () => {
+  const rows = { 'ha-section-grid-row-height': '64px', 'ha-section-grid-row-gap': '12px' };
+  const themes = { Glass: { 'primary-color': 'red', 'ha-section-grid-row-gap': '4px' } };
+  const card = { id: 'c', card: { type: 'tile' } };
+  assert.equal(caseTheme(card, themes), null);
+  assert.equal(viewThemeOf(card), null);
+  assert.equal(viewThemeOf({ ...card, theme: 'Glass' }), 'Glass');
+  assert.deepEqual(caseTheme({ ...card, theme_vars: rows }, themes), { name: 'Parity case c', vars: rows });
+  // Over the named theme's variables: the case's win.
+  assert.deepEqual(caseTheme({ ...card, theme: 'Glass', theme_vars: rows }, themes).vars, { 'primary-color': 'red', ...rows });
+  assert.equal(viewThemeOf({ ...card, theme: 'Glass', theme_vars: rows }), 'Parity case c');
+  assert.deepEqual(withCaseThemes([card, { ...card, id: 'd', theme_vars: rows }], themes), { ...themes, 'Parity case d': rows });
+  for (const bad of [[], {}, 'x', { '--row-height': '64px' }, { 'row-height': 64 }]) {
+    assert.throws(() => caseTheme({ ...card, theme_vars: bad }), /theme/);
+  }
+  const viewCase = { id: 'v', view_config: { type: 'sections', sections: [] }, theme_vars: rows };
+  assert.deepEqual(caseTheme(viewCase, themes), { name: 'Parity case v', vars: rows });
+  assert.equal(batchView('b0', [viewCase]).theme, 'Parity case v');
+  assert.throws(() => caseTheme({ id: 'p', panel: '/history', theme_vars: rows }), /card or view/);
+});
+
+test('panel cases with chrome skip chrome_dashboard while preserving panel and chrome', () => {
+  const energyDocked = {
+    id: 'energy-panel-sidebar-docked',
+    frames: [],
+    device_viewports: ['wide'],
+    panel: '/energy',
+    chrome: { sidebar: 'docked' },
+    fixture: { states: {} },
+  };
+  const [batch] = planBatches([energyDocked], { heightOf: () => 200, budget: 5400 });
+  assert.equal(batch.panel, '/energy');
+  assert.deepEqual(batch.chrome, { sidebar: 'docked' });
+  assert.equal(batch.chrome_dashboard, undefined);
+  assert.equal(batch.viewport, 'wide');
 });

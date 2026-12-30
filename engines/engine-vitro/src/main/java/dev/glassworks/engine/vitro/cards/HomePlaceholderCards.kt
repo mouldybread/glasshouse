@@ -8,15 +8,23 @@ import android.view.Gravity
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.widget.LinearLayout
+import android.widget.TextView
+import dev.glassworks.engine.vitro.data.HaChange
+import dev.glassworks.engine.vitro.data.HaRelease
 import dev.glassworks.engine.vitro.data.HaText
 import dev.glassworks.engine.vitro.model.ActionConfig
 import dev.glassworks.engine.vitro.model.CardConfig
+import dev.glassworks.engine.vitro.model.actionOf
+import dev.glassworks.engine.vitro.model.truthy
 import dev.glassworks.engine.vitro.model.truthyText
 import dev.glassworks.engine.vitro.ui.CardSurface
+import dev.glassworks.engine.vitro.ui.ExactHeight
 import dev.glassworks.engine.vitro.ui.MdiIconView
 import dev.glassworks.engine.vitro.ui.VitroCardContext
 import dev.glassworks.engine.vitro.ui.setGuardedClickListener
 import dev.glassworks.ui.Inter
+import dev.glassworks.engine.vitro.ui.FollowsViewport
+import dev.glassworks.engine.vitro.ui.viewport
 
 /**
  * HA 2026's `empty-state` card (`hui-empty-state-card.ts`), what HA's Home dashboard shows a home with nothing set up
@@ -27,17 +35,39 @@ import dev.glassworks.ui.Inter
  * `content_only` the card has no background, border or shadow. A button's `icon` leads its label (`<ha-icon
  * slot="start">`).
  */
-class EmptyStateCardView(ctx: VitroCardContext, private val config: CardConfig) : CardSurface(ctx) {
+class EmptyStateCardView(ctx: VitroCardContext, private val config: CardConfig) : CardSurface(ctx), ExactHeight {
     private val raw = config.raw
+    private val column: LinearLayout
+
+    /** The title's and the content's lines are 1.6 of their size, unrounded (#3469): 22.4 CSS px for the content. */
+    override val exactHeightPx: Float
+        get() = paddingTop + paddingBottom + column.exactColumnPx { (it as? TextView)?.let { tv -> tv.exactTextPx(1.6f * tv.textSize) } }
 
     init {
-        if (raw.optBoolean("content_only", false)) {
+        // The pinned December ha-reads.json strips January's new key from raw. Read the original until the pin moves.
+        val placeholder = truthy(config.source.opt("placeholder")) && HaRelease.has(HaChange.EMPTY_STATE_PLACEHOLDER, ctx.haConfig())
+        if (placeholder || raw.optBoolean("content_only", false)) {
             dropSurface()
             elevation = 0f
         }
+        // .placeholder comes after .content-only in hui-empty-state-card.ts, so its dashed border wins.
+        if (placeholder) {
+            val width = borderPx(2f, ctx.dp)
+            setPadding(width, width, width, width)
+            val outline = android.graphics.drawable.GradientDrawable().apply {
+                cornerRadius = ctx.theme.cardBorderRadiusDp * ctx.dp
+            }
+            fun stroke() {
+                val color = ctx.colorOverride("divider-color") ?: ctx.theme.dividerColor
+                outline.setStroke(width, color, 3f * width, 3f * width)
+            }
+            stroke()
+            ctx.onColors(this) { stroke() }
+            background = outline
+        }
         // `.container { max-width: 640px; margin: 0 auto }`: as wide as the card up to 640 px, centered in it.
         val maxWidth = ctx.px(640f)
-        val column = object : LinearLayout(ctx.context) {
+        column = object : LinearLayout(ctx.context) {
             override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
                 val w = MeasureSpec.getSize(widthMeasureSpec)
                 val capped = if (MeasureSpec.getMode(widthMeasureSpec) != MeasureSpec.UNSPECIFIED && w > maxWidth) {
@@ -50,7 +80,8 @@ class EmptyStateCardView(ctx: VitroCardContext, private val config: CardConfig) 
         }.apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
-            setPadding(ctx.px(16f), ctx.px(32f), ctx.px(16f), ctx.px(32f))
+            val vertical = ctx.px(if (placeholder) 24f else 32f)
+            setPadding(ctx.px(16f), vertical, ctx.px(16f), vertical)
             clipChildren = false
             clipToPadding = false
         }
@@ -88,11 +119,25 @@ class EmptyStateCardView(ctx: VitroCardContext, private val config: CardConfig) 
                 .apply { clipChildren = false; clipToPadding = false }
             for (i in 0 until buttons.length()) {
                 val b = buttons.optJSONObject(i) ?: continue
-                val tap = ActionConfig.parse(b.optJSONObject("tap_action"), "none")
+                val tap = ActionConfig.parse(b.actionOf("tap_action"), "none")
                 // `appearance=${ifDefined(button.appearance)}`: none is webawesome's default, `accent` (the loud fill);
-                // `filled` is the tinted one, `plain` a label alone (ha-button.ts).
+                // `filled` is the tinted one, `outlined` a 1 px border on nothing, `plain` a label alone (ha-button.ts).
                 val appearance = b.truthyText("appearance") ?: "accent"
-                val button = HaButton(ctx, accent = appearance == "accent", filled = appearance == "filled", wraps = true).apply {
+                val variant = when (b.truthyText("variant")) {
+                    "neutral" -> HaButton.Variant.NEUTRAL
+                    "success" -> HaButton.Variant.SUCCESS
+                    "warning" -> HaButton.Variant.WARNING
+                    "danger" -> HaButton.Variant.DANGER
+                    else -> HaButton.Variant.BRAND
+                }
+                val button = HaButton(
+                    ctx,
+                    accent = appearance == "accent",
+                    filled = appearance == "filled",
+                    wraps = true,
+                    outlined = appearance == "outlined",
+                    variant = variant,
+                ).apply {
                     // `${button.text}`: Lit draws a missing or null text as nothing.
                     setLabel(b.nullishText("text").orEmpty())
                     // `button.icon ? html`<ha-icon slot="start" .icon=${button.icon}>``: an empty icon is none.
@@ -124,7 +169,9 @@ internal object EmptyStateCardSpec : CardSpec(
  * screen's height less the header's (`calc(100vh - var(--header-height))`). HA generates its view again once Home
  * Assistant has started (the card's `config-refresh`): that's the generating dashboard's to do, not the card's.
  */
-class StartingCardView(ctx: VitroCardContext, @Suppress("unused") private val config: CardConfig) : CardSurface(ctx) {
+class StartingCardView(ctx: VitroCardContext, @Suppress("unused") private val config: CardConfig) : CardSurface(ctx), FollowsViewport {
+    override fun viewportChanged() = requestLayout()
+
     init {
         dropSurface()
         elevation = 0f
@@ -144,7 +191,7 @@ class StartingCardView(ctx: VitroCardContext, @Suppress("unused") private val co
     override fun measureCard(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         // `height: calc(100vh - var(--header-height))`.
         val header = dev.glassworks.engine.vitro.theme.ThemeResolver.parseDimensionDp(ctx.theme.vars["header-height"], 56f)
-        val h = (resources.displayMetrics.heightPixels - ctx.px(header)).coerceAtLeast(0)
+        val h = (ctx.viewport.heightPx - ctx.px(header)).coerceAtLeast(0)
         super.measureCard(widthMeasureSpec, MeasureSpec.makeMeasureSpec(h, MeasureSpec.EXACTLY))
     }
 }

@@ -14,8 +14,10 @@ import dev.glassworks.engine.vitro.data.EntityState
 import dev.glassworks.engine.vitro.data.EntityStore
 import dev.glassworks.engine.vitro.model.LovelaceParser
 import dev.glassworks.engine.vitro.ui.GridCardLayout
+import dev.glassworks.engine.vitro.ui.HorizontalStackRow
 import dev.glassworks.engine.vitro.ui.VitroCardContext
 import dev.glassworks.engine.vitro.ui.VitroView
+import dev.glassworks.engine.vitro.ui.sectionsMaxColumns
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -25,6 +27,7 @@ import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.ShadowLooper
 import kotlin.math.abs
 
@@ -43,7 +46,7 @@ class StackGridLayoutTest {
         putLocal(EntityState("input_boolean.guest", "off", emptyMap()))
     }
 
-    private fun render(store: EntityStore, viewJson: String): VitroView {
+    private fun render(store: EntityStore, viewJson: String, width: Int = 1280): VitroView {
         val vv = VitroView(activity, store, 0xFF000000.toInt())
         vv.holdFirstBuildForStatesMs = 0
         vv.useTestSession(
@@ -51,9 +54,13 @@ class StackGridLayoutTest {
         )
         vv.setDashboard(LovelaceParser.parseDashboard(JSONObject("""{"views": [$viewJson]}""")), null)
         ShadowLooper.idleMainLooper()
-        vv.measure(View.MeasureSpec.makeMeasureSpec(1280, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(800, View.MeasureSpec.EXACTLY))
-        vv.layout(0, 0, 1280, 800)
+        lay(vv, width)
         return vv
+    }
+
+    private fun lay(vv: VitroView, width: Int) {
+        vv.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(800, View.MeasureSpec.EXACTLY))
+        vv.layout(0, 0, width, 800)
     }
 
     private fun all(v: View): List<View> = listOf(v) + ((v as? ViewGroup)?.let { g -> (0 until g.childCount).flatMap { all(g.getChildAt(it)) } } ?: emptyList())
@@ -75,6 +82,27 @@ class StackGridLayoutTest {
 
     private fun gridView(grid: String) = """{"title": "Home", "cards": [$grid]}"""
 
+    @Test fun gridKeepsEmptyTracksAndOnlyAllocatesOccupiedCells() {
+        fun grid(columns: Int): GridCardLayout {
+            val card = """{"type":"grid","columns":$columns,"cards":[{"type":"tile","entity":"light.a"},{"type":"tile","entity":"light.b"}]}"""
+            return all(render(store(), gridView(card))).filterIsInstance<GridCardLayout>().single()
+        }
+        val eight = grid(8)
+        assertEquals((eight.width - 7 * eight.gap) / 8f, eight.track, 0.01f)
+        val sparse = grid(Int.MAX_VALUE)
+        assertEquals(0, sparse.getChildAt(1).width)
+        assertEquals(1, sparse.rowHeights.size)
+    }
+
+    @Test fun sectionsUseTheConfiguredMaximumOrTheNumberThatFits() {
+        val view = LovelaceParser.parseView(0, JSONObject("""{"type":"sections","max_columns":8}"""))
+        val host = VitroView(activity, store(), 0)
+        val ctx = testContext(activity)
+        assertEquals(8, host.sectionsMaxColumns(view, ctx, 3200))
+        assertEquals(7, host.sectionsMaxColumns(view, ctx, 2496))
+        assertEquals(4, host.sectionsMaxColumns(view, ctx, 1440))
+    }
+
     @Test
     fun aGridIsSquareUnlessTheConfigTurnsItOff() {
         // HA's `square` is on unless `square: false`: every cell is as tall as a column is wide.
@@ -84,10 +112,12 @@ class StackGridLayoutTest {
             val shown = tiles(vv)
             assertEquals(4, shown.size)
             for (t in shown) assertTrue("square '$square': ${t.width}x${t.height}", abs(t.width - t.height) <= 1)
-            // Two rows of the same height, the grid's 8 px gap between them.
+            // Two rows as tall as a column is wide to a fraction of a px (158.67 of a masonry column's 492), the grid's 8 px gap
+            // between them, and each edge rounded where it falls.
             val grid = all(vv).filterIsInstance<GridCardLayout>().single()
-            assertEquals(shown[0].height, shown[3].height)
-            assertEquals(shown[0].height + Math.round(8 * density), offsetIn(shown[3], grid).second - offsetIn(shown[0], grid).second)
+            val cell = (grid.width - 2 * 8f * density) / 3
+            val rows = listOf(0f to cell, cell + 8 * density to 2 * cell + 8 * density).map { (from, to) -> Math.round(from) to Math.round(to) }
+            assertEquals(rows, listOf(shown[0], shown[3]).map { offsetIn(it, grid).second.let { top -> top to top + it.height } })
         }
 
         // `square: false`: each row as tall as its tallest card (a tile is 56 px).
@@ -112,6 +142,32 @@ class StackGridLayoutTest {
         val t = tiles(vv)
         assertTrue("${rows[0]} > ${t[0].width}", rows[0] > t[0].width)
         for (tile in t) assertEquals(rows[0], tile.height)
+    }
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun aStacksTitleNeverBreaksInsideAWord() {
+        // `h1.card-header` has no `overflow-wrap`: "Den" in a 39 px box stays whole and runs on past it, over the gap.
+        for (type in listOf("grid", "vertical-stack", "horizontal-stack")) {
+            for ((title, lines) in listOf("Downstairs" to 1, "The Downstairs" to 2)) {
+                val stack = """{"type": "$type", "title": "$title", "columns": 1, "square": false, "cards": [{"type": "tile", "entity": "light.a"}]}"""
+                val vv = render(store(), """{"type": "panel", "cards": [{"type": "horizontal-stack", "cards": [$stack, {"type": "tile", "entity": "light.b"}]}]}""", width = 180)
+                fun text() = all(vv).filterIsInstance<TextView>().single { it.textSize == 24 * density }
+                val what = "$type: $title"
+                assertEquals(what, lines, text().lineCount)
+                assertEquals(what, title.split(' ').take(lines), text().text.toString().split('\n'))
+                val row = all(vv).filterIsInstance<HorizontalStackRow>().first()
+                assertTrue("$what: wider than its column", text().width > row.getChildAt(0).width)
+                val cuts = generateSequence(text().parent as? View) { it.parent as? View }.takeWhile { it !== row.parent }
+                    .filterIsInstance<ViewGroup>().filter { it.clipChildren || (it.clipToPadding && it.paddingLeft + it.paddingRight > 0) }
+                assertEquals("$what: cut", emptyList<String>(), cuts.map { it.javaClass.simpleName }.toList())
+                // With room for it, one line, and the row clips as before.
+                lay(vv, 1280)
+                assertEquals(what, title, text().text.toString())
+                assertEquals(what, 1, text().lineCount)
+                assertTrue(what, row.clipChildren)
+            }
+        }
     }
 
     @Test
@@ -297,9 +353,39 @@ class StackGridLayoutTest {
             val slot = all(vv).filterIsInstance<dev.glassworks.engine.vitro.cards.LayoutCardView.PinnedSlot>().single()
             assertTrue(layout, slot.isAttachedToWindow)
             assertTrue(layout, listeners(store, "input_boolean.guest") > 0)
+            // Hidden with its card, and there with it once the condition is met.
+            assertEquals(layout, View.GONE, slot.visibility)
+            val pinned = tiles(vv.overlayLayer).single()
+            assertFalse(layout, pinned.isShown)
+            store.putLocal(EntityState("input_boolean.guest", "on", emptyMap()))
+            ShadowLooper.idleMainLooper()
+            assertEquals(layout, View.VISIBLE, slot.visibility)
+            assertTrue(layout, slot.isAttachedToWindow)
+            assertTrue(layout, pinned.isShown)
             activity.setContentView(View(activity))
             ShadowLooper.idleMainLooper()
             assertEquals(layout, 0, listeners(store, "input_boolean.guest"))
+        }
+    }
+
+    /** Home Assistant gives a view's layout its cards in hui-cards, which read `visibility`; a layout-card in a view makes its own without. */
+    @Test
+    fun aCardsVisibilityCountsInALayoutCardViewAndNotInALayoutCard() {
+        val cards = """[{"type": "tile", "entity": "light.a"},
+            {"type": "tile", "entity": "light.b", "visibility": [{"condition": "state", "entity": "input_boolean.guest", "state": "on"}]}]"""
+        for (layout in listOf("masonry", "grid", "vertical", "horizontal")) {
+            val store = store()
+            val vv = render(store, """{"title": "Home", "type": "custom:$layout-layout", "cards": $cards}""")
+            activity.setContentView(vv)
+            ShadowLooper.idleMainLooper()
+            assertEquals(layout, listOf(true, false), tiles(vv).map { it.isShown })
+            store.putLocal(EntityState("input_boolean.guest", "on", emptyMap()))
+            ShadowLooper.idleMainLooper()
+            assertEquals(layout, listOf(true, true), tiles(vv).map { it.isShown })
+            val card = render(store(), """{"title": "Home", "cards": [{"type": "custom:layout-card", "layout_type": "$layout", "cards": $cards}]}""")
+            activity.setContentView(card)
+            ShadowLooper.idleMainLooper()
+            assertEquals("$layout, in a card", listOf(true, true), tiles(card).map { it.isShown })
         }
     }
 

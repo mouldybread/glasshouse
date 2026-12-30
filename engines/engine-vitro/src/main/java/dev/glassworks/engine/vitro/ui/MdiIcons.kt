@@ -6,12 +6,11 @@ package dev.glassworks.engine.vitro.ui
 
 import android.content.Context
 import android.content.res.AssetManager
-import android.graphics.Canvas
 import android.graphics.Matrix
-import android.graphics.Paint
 import android.graphics.Path
 import android.view.View
 import dev.glassworks.engine.vitro.data.EntityState
+import dev.glassworks.engine.vitro.icons.IconSets
 import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
@@ -49,7 +48,7 @@ object MdiIcons {
 
     /**
      * Parsed glyphs by name, least recently drawn first. Only names that have a glyph of their own: an unknown one
-     * draws the shared fallback ([pathFor]), so a template naming a new icon on every state adds nothing here.
+     * draws one shared path ([pathFor]), so a template naming a new icon on every state adds nothing here.
      */
     private val cache = object : LinkedHashMap<String, Path>(64, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Path>): Boolean = size > GLYPH_CACHE_MAX
@@ -64,7 +63,7 @@ object MdiIcons {
 
     /**
      * True while the warm-up thread parses the catalog. Icon lookups don't wait for it (a startup stall on a slow
-     * panel's UI thread is worse than a moment of fallback glyphs): they draw the built-in glyph, and the views
+     * panel's UI thread is worse than a moment without them): they draw the built-in glyph or nothing, and the views
      * that did are redrawn once the catalog is in ([redrawWhenReady]).
      */
     @Volatile private var loading = false
@@ -234,8 +233,11 @@ object MdiIcons {
             "script" -> if (st == "on") "mdi:script-text-play" else "mdi:script-text"
             "automation" -> if (st == "off") "mdi:robot-off" else "mdi:robot"
             "todo" -> "mdi:clipboard-list"
-            "schedule" -> "mdi:calendar-clock"
+            "schedule", "datetime", "input_datetime" -> "mdi:calendar-clock"
+            "date" -> "mdi:calendar"
+            "time" -> "mdi:clock"
             "timer" -> "mdi:timer-outline"
+            "counter" -> "mdi:counter"
             "calendar" -> when (st) { "off" -> "mdi:calendar-blank"; "on" -> "mdi:calendar-check"; else -> "mdi:calendar" }
             "alarm_control_panel" -> when (st) {
                 "armed_away" -> "mdi:shield-lock"
@@ -324,8 +326,17 @@ object MdiIcons {
         else -> "mdi:weather-cloudy"
     }
 
-    /** Returns the raw 24x24 SVG path data string for [name] (also served to Tier 3 `<ha-icon>` shims). */
-    fun pathDataFor(name: String): String = pathDataOrNull(name) ?: pathDataOrNull("home") ?: PATHS.getValue("home")
+    /** Returns the raw 24x24 SVG path data string for [name], "" for one [drawsNothing] is true of (also served to Tier 3 `<ha-icon>` shims). */
+    fun pathDataFor(name: String): String =
+        pathDataOrNull(name) ?: if (drawsNothing(keyOf(name))) "" else pathDataOrNull(FALLBACK) ?: PATHS.getValue(FALLBACK)
+
+    /**
+     * Whether [key], a name no source has a glyph for, draws nothing: a name MDI doesn't have, as HA's `ha-icon` leaves
+     * its picture empty for one (`src/components/ha-icon.ts`; the list of renamed icons it reads is empty). Also while the
+     * catalog loads, which may still bring it, and for another icon set's (`hue:bulb`), as in HA until the set has
+     * answered (#3350). With no catalog to say what MDI has, any other name stands as the home glyph.
+     */
+    private fun drawsNothing(key: String): Boolean = ':' in key || loading || catalog != null
 
     /**
      * The path data for [name], or null when no source knows it. [register]ed glyphs win, then the icons HA's
@@ -336,7 +347,7 @@ object MdiIcons {
         return registered[key] ?: HaBrandIcons.PATHS[key] ?: catalog()?.get(key) ?: PATHS[key]
     }
 
-    /** True when [name] (with or without `mdi:`/`hass:`) has a glyph, so callers can fall back before drawing `home`. */
+    /** True when [name] (with or without `mdi:`/`hass:`) has a glyph, so callers can fall back before drawing nothing. */
     fun has(name: String): Boolean = pathDataOrNull(name) != null
 
     /** Every icon name Vitro can draw: the built-in set, the official catalog when loaded, and anything [register]ed. */
@@ -361,6 +372,7 @@ object MdiIcons {
 
     fun pathFor(name: String): Path {
         val key = keyOf(name)
+        if (':' in key && !registered.containsKey(key)) return IconSets.path(key)
         synchronized(cache) { cache[key] }?.let { return it }
         // HA's own logos stand in for MDI's glyphs, as `ha-icon` draws them ([HaBrandIcons]), like a registered one.
         val reg = registered[key] ?: HaBrandIcons.PATHS[key]
@@ -371,9 +383,9 @@ object MdiIcons {
         val catalog = if (reg == null) catalog() else null
         val exact = catalog?.get(key)
         val builtIn = if (reg == null && exact == null) PATHS[key] else null
-        // A name with no glyph anywhere draws home, as the island does: the one home glyph, cached under its own
-        // name, never a copy cached under each unknown name (or a malformed one).
-        if (reg == null && exact == null && builtIn == null && key != FALLBACK) return pathFor(FALLBACK)
+        // A name with no glyph anywhere draws nothing or home ([drawsNothing]), as in the island: one shared path, never
+        // a copy cached under each unknown name (or a malformed one).
+        if (reg == null && exact == null && builtIn == null && key != FALLBACK) return if (drawsNothing(key)) NOTHING else pathFor(FALLBACK)
         val official = exact ?: if (reg == null && builtIn == null) catalog?.get(FALLBACK) else null
         // Official MDI glyphs use SVG's default non-zero fill; the hand-drawn built-ins rely on even-odd holes.
         val path = when {
@@ -407,6 +419,9 @@ object MdiIcons {
         synchronized(placedCache) { return placedCache.getOrPut(key) { out } }
     }
 
+    /** [glyph]'s shape is another now ([IconSets]): nothing is drawn from what it was. */
+    internal fun changed(glyph: Path) { synchronized(placedCache) { placedCache.keys.removeAll { it.glyph === glyph } } }
+
     /** A glyph (by identity: a reloaded catalog's glyph is a new path) at one size and offset. */
     private class PlacedKey(val glyph: Path, val scale: Float, val dx: Float, val dy: Float) {
         override fun equals(other: Any?): Boolean = other is PlacedKey && other.glyph === glyph &&
@@ -424,8 +439,16 @@ object MdiIcons {
 
     /** The glyph a name with none draws. */
     private const val FALLBACK = "home"
+    private val NOTHING = Path()
 
-    private fun keyOf(name: String): String = name.trim().lowercase().removePrefix("mdi:").removePrefix("hass:")
+    /** HA's MDI_PREFIXES (`src/data/iconsets.ts`): each names an MDI icon. Any other prefix is another icon set's. */
+    private val MDI_PREFIXES = arrayOf("mdi:", "hass:", "hassio:", "hademo:")
+
+    internal fun keyOf(name: String): String {
+        val key = name.trim().lowercase()
+        for (prefix in MDI_PREFIXES) if (key.startsWith(prefix)) return key.substring(prefix.length)
+        return key
+    }
 
     /** Receives the drawing commands [parseSvgPathInto] emits. Pure, so path data can be checked off-device. */
     interface PathSink {
@@ -471,21 +494,18 @@ object MdiIcons {
         var lastWasCubic = false
         var lastWasQuad = false
 
-        fun nextF(): Float = if (i < tokens.size) tokens[i++].toFloatOrNull() ?: 0f else 0f
+        fun number(): Float? = tokens.getOrNull(i++)?.toFloatOrNull()
+        fun nextF(): Float = number() ?: 0f
         fun isNum(t: String): Boolean = t.firstOrNull()?.let { it.isDigit() || it == '-' || it == '.' || it == '+' } == true
         fun hasNum(): Boolean = i < tokens.size && isNum(tokens[i])
         // A whole parameter group is there: SVG stops at an incomplete one instead of filling in zeros.
         fun hasNums(n: Int): Boolean = (0 until n).all { k -> i + k < tokens.size && isNum(tokens[i + k]) }
         // Arc flags may be packed against the next number ("0 01 1" = 0, 0, 1, 1); take one digit.
-        fun nextFlag(): Boolean {
-            if (i >= tokens.size) return false
-            val t = tokens[i]
-            if (t.length > 1 && (t[0] == '0' || t[0] == '1')) {
-                tokens[i] = t.substring(1)
-                return t[0] == '1'
-            }
-            i++
-            return (t.toFloatOrNull() ?: 0f) != 0f
+        fun nextFlag(): Boolean? {
+            val t = tokens.getOrNull(i) ?: return null
+            if (t[0] != '0' && t[0] != '1') return null
+            if (t.length > 1) tokens[i] = t.substring(1) else i++
+            return t[0] == '1'
         }
 
         while (i < tokens.size) {
@@ -563,9 +583,13 @@ object MdiIcons {
                     quad = true
                 }
                 'A', 'a' -> {
-                    val rx = nextF(); val ry = nextF(); val rot = nextF()
-                    val large = nextFlag(); val sweep = nextFlag()
-                    val x = nextF(); val y = nextF()
+                    val rx = number() ?: break
+                    val ry = number() ?: break
+                    val rot = number() ?: break
+                    val large = nextFlag() ?: break
+                    val sweep = nextFlag() ?: break
+                    val x = number() ?: break
+                    val y = number() ?: break
                     val ex = if (cmd == 'a') cx + x else x
                     val ey = if (cmd == 'a') cy + y else y
                     arcTo(sink, cx, cy, rx, ry, rot, large, sweep, ex, ey)
@@ -742,6 +766,7 @@ object MdiIcons {
         "shield-off" to "M2.8 2.1L1.4 3.5L4.3 6.4C4.1 6.9 4 7.4 4 8V11C4 16.5 7.4 21.4 12 23C13.9 22.3 15.6 21.1 16.9 19.5L20.5 23.1L21.9 21.7L2.8 2.1ZM12 1L5.6 3.8L19.5 17.7C19.8 16.2 20 14.6 20 13V5L12 1Z",
         "checkbox-marked-circle" to "M12 2C6.5 2 2 6.5 2 12C2 17.5 6.5 22 12 22C17.5 22 22 17.5 22 12C22 6.5 17.5 2 12 2ZM10 17L5 12L6.4 10.6L10 14.2L17.6 6.6L19 8L10 17Z",
         "checkbox-blank-circle-outline" to "M12 2C6.5 2 2 6.5 2 12C2 17.5 6.5 22 12 22C17.5 22 22 17.5 22 12C22 6.5 17.5 2 12 2ZM12 4C16.4 4 20 7.6 20 12C20 16.4 16.4 20 12 20C7.6 20 4 16.4 4 12C4 7.6 7.6 4 12 4Z",
+        "backspace" to "M22,3H7C6.31,3 5.77,3.35 5.41,3.88L0,12L5.41,20.11C5.77,20.64 6.31,21 7,21H22A2,2 0 0,0 24,19V5A2,2 0 0,0 22,3M19,15.59L17.59,17L14,13.41L10.41,17L9,15.59L12.59,12L9,8.41L10.41,7L14,10.59L17.59,7L19,8.41L15.41,12",
         "backspace-outline" to "M22 3H7C6.3 3 5.8 3.4 5.4 3.9L0 12L5.4 20.1C5.8 20.6 6.3 21 7 21H22C23.1 21 24 20.1 24 19V5C24 3.9 23.1 3 22 3ZM22 19H7.1L2.4 12L7.1 5H22V19ZM10.4 17L14 13.4L17.6 17L19 15.6L15.4 12L19 8.4L17.6 7L14 10.6L10.4 7L9 8.4L12.6 12L9 15.6L10.4 17Z",
         "minus" to "M19 13H5V11H19V13Z",
         "arrow-left" to "M20 11V13H8L13.5 18.5L12.1 19.9L4.2 12L12.1 4.1L13.5 5.5L8 11H20Z",
@@ -906,84 +931,4 @@ object MdiIcons {
         "broom" to "M18.79 1.64L12.59 9.54L14.01 10.66L20.21 2.76ZM10.5 9.5L14.5 13.5L10 20.5L3.5 20.5L3.5 16ZM5.85 18.85L11.85 12.85L11.15 12.15L5.15 18.15Z",
         "lock-outline" to "M6 8H18Q20 8 20 10V20Q20 22 18 22H6Q4 22 4 20V10Q4 8 6 8ZM6 10L18 10L18 20L6 20ZM13.7 15C13.7 15.94 12.94 16.7 12 16.7C11.06 16.7 10.3 15.94 10.3 15C10.3 14.06 11.06 13.3 12 13.3C12.94 13.3 13.7 14.06 13.7 15ZM7 8V6C7 3.24 9.24 1 12 1C14.76 1 17 3.24 17 6V8H15V6C15 4.34 13.66 3 12 3C10.34 3 9 4.34 9 6V8Z",
     )
-}
-
-/**
- * A view that draws an MDI glyph of its own ([MdiIconView], or a row that draws its icon itself): it looks its glyph
- * up again when the catalog arrives ([MdiIcons.redrawWhenReady]). Main thread.
- */
-interface IconHost {
-    fun reloadIcon()
-}
-
-/** Lightweight Android View drawing one crisp 24x24 MDI icon path in [tintColor]. */
-class MdiIconView(context: Context) : View(context), IconHost {
-    private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
-    /** The glyph, looked up when first set or drawn (a view always given an icon never parses `home`). */
-    private var iconPath: Path? = null
-    private var iconName = "home"
-    /** The icon's name as given to [setIcon] (`mdi:` prefix and all). */
-    val icon: String get() = iconName
-
-    var tintColor: Int = 0xFFFFFFFF.toInt()
-        set(v) { if (field != v) { field = v; paint.color = v; invalidate() } }
-
-    /**
-     * The glyph's side in px when it isn't the box's (0: the box's smaller side), drawn centered with its origin floored
-     * to a whole px, as GeckoView places an `ha-svg-icon` of a fractional `--mdc-icon-size` in a flex box: Mushroom's
-     * 21 CSS px control icon is 31.5 device px at 1.5, at `floor((63 - 31.5) / 2)` = 15 in its 42 px button (device
-     * parity run 47610793206, `s-mushroom-lock-icon_type-none`: the glyph 0.71 px lower in a 31 px box).
-     */
-    var glyphPx: Float = 0f
-        set(v) { if (field != v) { field = v; invalidate() } }
-
-    /** A picture drawn instead of the glyph, filling the box (HA's weather pictures); [setIcon] clears it. */
-    var picture: dev.glassworks.engine.vitro.cards.MdSvg? = null
-        set(v) { if (field !== v) { field = v; invalidate() } }
-
-    fun setIcon(name: String, color: Int = tintColor) {
-        // Read before the lookup: a catalog that finishes during it still redraws this view (redrawWhenReady
-        // re-checks), and one already loaded costs no registration.
-        val mayBeStandIn = MdiIcons.isLoading
-        val path = MdiIcons.pathFor(name)
-        if (mayBeStandIn) MdiIcons.redrawWhenReady(this)
-        // The same glyph in the same color: nothing to draw again (a state update that keeps the icon).
-        if (picture == null && path === iconPath && name == iconName && color == tintColor) return
-        picture = null
-        iconName = name
-        iconPath = path
-        tintColor = color
-        paint.color = color
-        invalidate()
-    }
-
-    /** The catalog arrived after this view drew a stand-in: look the icon up again. Main thread. */
-    override fun reloadIcon() {
-        iconPath = MdiIcons.pathFor(iconName)
-        invalidate()
-    }
-
-    override fun onDraw(canvas: Canvas) {
-        val availW = (width - paddingLeft - paddingRight).coerceAtLeast(1).toFloat()
-        val availH = (height - paddingTop - paddingBottom).coerceAtLeast(1).toFloat()
-        val side = if (glyphPx > 0f) glyphPx else minOf(availW, availH)
-        val scale = side / 24f
-        var dx = paddingLeft + (availW - side) / 2f
-        var dy = paddingTop + (availH - side) / 2f
-        if (glyphPx > 0f) {
-            dx = kotlin.math.floor(dx)
-            dy = kotlin.math.floor(dy)
-        }
-        picture?.let { pic ->
-            val side = minOf(availW, availH)
-            canvas.save()
-            canvas.translate(paddingLeft + (availW - side) / 2f, paddingTop + (availH - side) / 2f)
-            pic.draw(canvas, side, side, context)
-            canvas.restore()
-            return
-        }
-        val src = iconPath ?: MdiIcons.pathFor(iconName).also { iconPath = it }
-        paint.color = tintColor
-        canvas.drawPath(MdiIcons.placed(src, scale, dx, dy), paint)
-    }
 }

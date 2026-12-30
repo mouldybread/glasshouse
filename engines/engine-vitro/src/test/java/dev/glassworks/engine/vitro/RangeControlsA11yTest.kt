@@ -46,11 +46,12 @@ import org.robolectric.annotation.Config
 class RangeControlsA11yTest {
     private val activity: Activity by lazy { Robolectric.buildActivity(Activity::class.java).setup().get() }
 
-    private fun context() = VitroCardContext(
+    private fun context(version: String? = null) = VitroCardContext(
         context = activity, haBase = FakeHaServer.BASE, store = EntityStore(),
         theme = ThemeResolver.resolve(ThemeCatalog(), true), resources = emptyList(),
         accessToken = { FakeHaServer.TOKEN }, callService = { _, _, _, _ -> }, navigate = {}, openMoreInfo = {},
         fetchHistory = { _, _, _ -> }, subscribeTemplate = { _, _ -> {} },
+        haConfig = { org.json.JSONObject().put("version", version) },
     )
 
     private fun talkBackOn() = shadowOf(activity.getSystemService(AccessibilityManager::class.java)).setEnabled(true)
@@ -93,18 +94,32 @@ class RangeControlsA11yTest {
 
     @Test
     fun aHeldKeyAgainstTheOtherEndKeepsWhatItAskedFor() {
-        val sent = ArrayList<Triple<ClimateHandle, Double, Double>>()
-        val dial = ThermostatDialView(context(), "°C").apply { onRangeCommit = { h, lo, hi -> sent += Triple(h, lo, hi) } }
+        for (version in listOf("2026.10.0", "2026.11.0", "2026.12.0", "2027.1.0")) {
+            assertEquals(version, listOf(Triple(ClimateHandle.LOW, 24.5, 26.0)), heldPastTheHighEnd(version, highThen = 26.0))
+        }
+    }
+
+    /** 2027.1's `_valueChanged` pushes against the target it has then: one another panel raised or lowered meanwhile. */
+    @Test
+    fun aHeldKeyPushesTheOtherEndOnlyWhereItIsWhenTheKeyComesUp() {
+        assertEquals(listOf(Triple(null, 24.5, 24.5)), heldPastTheHighEnd("2027.1.0", highThen = 24.0))
+        assertEquals(listOf(Triple(null, 24.5, 24.5)), heldPastTheHighEnd("2027.1.0", highThen = 23.5))
+    }
+
+    /** Low 23.5, high 24: Right pressed and held to 24.5. The high end is at [highThen] before the key comes up. */
+    private fun heldPastTheHighEnd(version: String, highThen: Double): List<Triple<ClimateHandle?, Double, Double>> {
+        val sent = ArrayList<Triple<ClimateHandle?, Double, Double>>()
+        val dial = ThermostatDialView(context(version), "°C").apply { onRangeCommit = { h, lo, hi -> sent += Triple(h, lo, hi) } }
         dial.bind(10.0, 30.0, 0.5, 22.0, null, "heat_cool", "idle", "Heat/Cool", low = 23.5, high = 24.0)
         attach(dial, 320, 320)
         assertEquals(ClimateHandle.LOW, dial.selected)
         // Right held on the low end: the first press reaches the high end, the repeat asks a step past it.
         assertTrue(down(dial, KeyEvent.KEYCODE_DPAD_RIGHT))
         assertTrue(down(dial, KeyEvent.KEYCODE_DPAD_RIGHT, repeat = 1))
-        // HA raises the high end before the key comes up: the release sends what the repeat asked for.
-        dial.bind(10.0, 30.0, 0.5, 22.0, null, "heat_cool", "idle", "Heat/Cool", low = 23.5, high = 26.0)
+        // HA moves the high end before the key comes up: the release sends what the repeat asked for.
+        dial.bind(10.0, 30.0, 0.5, 22.0, null, "heat_cool", "idle", "Heat/Cool", low = 23.5, high = highThen)
         assertTrue(up(dial, KeyEvent.KEYCODE_DPAD_RIGHT))
-        assertEquals(listOf(Triple(ClimateHandle.LOW, 24.5, 26.0)), sent)
+        return sent
     }
 
     @Test
@@ -116,6 +131,7 @@ class RangeControlsA11yTest {
         attach(dial, 320, 320)
         val events = events(dial)
         assertTrue(dial.performAccessibilityAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD, null))
+        org.robolectric.shadows.ShadowLooper.idleMainLooper(1, java.util.concurrent.TimeUnit.SECONDS)
         assertEquals(listOf(21.5), sent)
         assertTrue(events.toString(), AccessibilityEvent.TYPE_VIEW_SELECTED in events)
         // A key edit: TalkBack hears each step, HA gets one call when the key comes up.
@@ -168,7 +184,7 @@ class RangeControlsA11yTest {
     fun kelvinSlidersReadInKelvin() {
         val kelvin = ColorTempSliderView(activity, 2000, 6500).apply { setKelvin(2700) }
         attach(kelvin, 100, 300)
-        assertEquals("2700 K", kelvin.node().stateDescription?.toString())
+        assertEquals("2,700\u00A0K", kelvin.node().stateDescription?.toString())
         val bar = HaColorTempBarView(context()) {}.apply { bind(2000, 6500, 2700, active = true, disabled = false) }
         attach(bar, 300, 42)
         assertEquals("2700 K", bar.node().stateDescription?.toString())
@@ -396,6 +412,7 @@ class RangeControlsA11yTest {
         }
         assertFalse(thermostat.node().has(AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_PROGRESS))
         thermostat.performAccessibilityAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD, null)
+        org.robolectric.shadows.ShadowLooper.idleMainLooper(1, java.util.concurrent.TimeUnit.SECONDS)
         assertEquals(listOf(21.5), temps)
     }
 

@@ -385,6 +385,41 @@ class ExactHeightRowsTest {
         }
     }
 
+    @Test fun aCardThatReportsNoneAndIsShorterThanItsRowLeavesItExact() {
+        // Batch b728a (#3382): a 487 px chart that reports no exact height beside a 543.2 px list, at 1.5x. The list sets
+        // the row whatever the chart's fraction is, so the rows go on from their exact tops: 543.2 and 581.6, drawn at 543
+        // and 582. A chart within a px of the list could be the taller one: the rows are whole from there, as before.
+        for ((chart, want) in listOf(487 to listOf(0, 0, 543, 582), 543 to listOf(0, 0, 543, 581), 560 to listOf(0, 0, 560, 598))) {
+            Robolectric.buildActivity(Activity::class.java).setup().use { activity ->
+                val g = HaGridLayout(activity.get(), 2, 0, 0, stretch = true)
+                g.addView(Plain(activity.get(), chart), HaGridLayout.LayoutParams(1))
+                g.addView(Block(activity.get(), 543, 543.2f), HaGridLayout.LayoutParams(1))
+                g.addView(Block(activity.get(), 38, 38.4f), HaGridLayout.LayoutParams(2))
+                g.addView(Block(activity.get(), 38, 38.4f), HaGridLayout.LayoutParams(2))
+                g.measure(MeasureSpec.makeMeasureSpec(100, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED))
+                g.layout(0, 0, 100, g.measuredHeight)
+                assertEquals("$chart", want, tops(g))
+                assertEquals("$chart", chart != 487, g.exactHeightPx.isNaN())
+            }
+        }
+    }
+
+    @Test fun aReaderUnderSuchARowGetsItsFractionFirst() {
+        Robolectric.buildActivity(Activity::class.java).setup().use { activity ->
+            val seen = ArrayList<Float>()
+            val r = reader(activity.get(), seen)
+            val g = HaGridLayout(activity.get(), 2, 0, 0, stretch = false).apply {
+                addView(Plain(activity.get(), 8), HaGridLayout.LayoutParams(1))
+                addView(Block(activity.get(), 10, 10.4f), HaGridLayout.LayoutParams(1))
+                addView(r, HaGridLayout.LayoutParams(2))
+            }
+            g.measure(MeasureSpec.makeMeasureSpec(100, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED))
+            g.layout(0, 0, 100, g.measuredHeight)
+            assertEquals(0.4f, ExactOrigin.ofY(r), 1e-3f)
+            assertEquals("measured once, at its fraction", listOf(0.4f), seen.map { Math.round(it * 10) / 10f })
+        }
+    }
+
     @Test fun aColumnIsExactOnlyDownToTheFirstCardThatIsnt() {
         // 6 px, then two 38.4 px cards (6, 44.4: 44), then one that reports none: it and the card under it are where main
         // puts them (82, 120), not at 82.8 (83) and 120.8 (121). The column keeps main's height (6 + 152).
@@ -392,6 +427,52 @@ class ExactHeightRowsTest {
             val c = column(activity.get(), listOf(38 to 38.4f, 38 to 38.4f, 38 to -1f, 38 to 38.4f))
             assertEquals(listOf(6, 44, 82, 120), tops(c))
             assertEquals(158, c.measuredHeight)
+        }
+    }
+
+    @Test fun aColumnReadsEachExactHeightOncePerMeasureAndKeepsEveryEdge() {
+        Robolectric.buildActivity(Activity::class.java).setup().use { activity ->
+            for (density in listOf(1f, 1.33f, 1.5f, 2f, 2.625f)) for (border in listOf(0, 1, 4)) {
+                val column = CardColumn(activity.get(), 0, 0)
+                var reads = 0
+                var height = (25.6f + 2 * border) * density
+                repeat(32) {
+                    column.addView(object : View(activity.get()), ExactHeight {
+                        override val exactHeightPx: Float get() { reads++; return height }
+                        override fun onMeasure(w: Int, h: Int) = setMeasuredDimension(100, Math.round(height))
+                    }, 100, LinearLayout.LayoutParams.WRAP_CONTENT)
+                }
+                repeat(2) {
+                    reads = 0
+                    column.measure(MeasureSpec.makeMeasureSpec(100, MeasureSpec.EXACTLY),
+                        MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED))
+                    column.layout(0, 0, 100, column.measuredHeight)
+                    val label = "density $density border $border height $height"
+                    val step = ExactOrigin.whole(height.toDouble())
+                    assertEquals(label, List(32) { i -> ExactOrigin.snap(0f, i * step) }, tops(column))
+                    // Rounding the bottom must never cut off the last whole-pixel child.
+                    val lastBottom = ExactOrigin.snap(0f, 31 * step) + Math.round(height)
+                    assertEquals(label, maxOf(ExactOrigin.snap(0f, 32 * step), lastBottom), column.height)
+                    assertEquals(label, 32, reads)
+                    height += 0.17f
+                    for (i in 0 until column.childCount) column.getChildAt(i).requestLayout()
+                }
+            }
+        }
+    }
+
+    @Test fun equalHeightCardsSharingParamsKeepTheirOwnFractions() {
+        Robolectric.buildActivity(Activity::class.java).setup().use { activity ->
+            val column = CardColumn(activity.get(), 0, 0)
+            val params = CardColumn.CardParams(LinearLayout.LayoutParams(100, 40))
+            column.addView(Block(activity.get(), 40, 40.1f), params)
+            column.addView(Block(activity.get(), 40, 40.6f), params)
+            column.addView(Block(activity.get(), 10, 10f), 100, 10)
+            column.measure(MeasureSpec.makeMeasureSpec(100, MeasureSpec.EXACTLY),
+                MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED))
+            column.layout(0, 0, 100, column.measuredHeight)
+            assertEquals(listOf(0, 40, 81), tops(column))
+            assertEquals(91, column.height)
         }
     }
 
@@ -544,10 +625,10 @@ class ExactHeightRowsTest {
         // a 70 px title block) is HA's 240.1 (36.25 and 69.85: GeckoView's 20.16 px marquee is 1210 app units, 20.1667 px),
         // its dump's 160.067 CSS px; an off one, no title block, 87 is 86.25. 240.09 put a section's edge on the other side
         // of a half px (home-media-players-floors, #3007 after table).
-        assertEquals(240.1f, dev.glassworks.engine.vitro.cards.mediaControlExactHeightPx(241, 37, 37, true, 70, 1.5f), 0.005f)
-        assertEquals(86.25f, dev.glassworks.engine.vitro.cards.mediaControlExactHeightPx(87, 37, 37, false, 70, 1.5f), 0.01f)
+        assertEquals(240.1f, dev.glassworks.engine.vitro.cards.mediaControlExactHeightPx(241, 37, 37, 36.25f, true, 70, 1.5f), 0.005f)
+        assertEquals(86.25f, dev.glassworks.engine.vitro.cards.mediaControlExactHeightPx(87, 37, 37, 36.25f, false, 70, 1.5f), 0.01f)
         // A name on two lines: its row is taller than the minimum, its lines whole px, so no exact height.
-        assertTrue(dev.glassworks.engine.vitro.cards.mediaControlExactHeightPx(120, 67, 37, true, 70, 1.5f).isNaN())
+        assertTrue(dev.glassworks.engine.vitro.cards.mediaControlExactHeightPx(120, 67, 37, 36.25f, true, 70, 1.5f).isNaN())
     }
 
     @Test fun aHistoryGraphIsHalfItsExactWidthTall() {

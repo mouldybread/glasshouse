@@ -7,6 +7,28 @@ package dev.glassworks.engine.vitro.ui
 import android.view.View
 import android.widget.FrameLayout
 import dev.glassworks.engine.vitro.compat.IslandScripts
+import dev.glassworks.engine.vitro.model.ViewConfig
+import dev.glassworks.engine.vitro.ui.LayerPool.CardLayerBudget
+
+/**
+ * What an in-progress or paused build of a cached view still owes before the view is whole: its remaining cards
+ * ([steps]), the shared [layers] budget, the missing entities guessed during the build ([guessedStates]), and slice
+ * counters. Kept in [ViewCache.unfinished] so opening a partially built view finishes its remaining cards.
+ */
+internal class UnfinishedBuild(
+    val viewCfg: ViewConfig,
+    val steps: ArrayDeque<CardStep>,
+    val layers: CardLayerBudget,
+    val guessedStates: MutableSet<String>,
+    val prepSteps: ArrayDeque<() -> Unit> = ArrayDeque(),
+    var slices: Int = 0,
+    var longestMs: Long = 0L,
+    var placedSinceLayout: Int = 0,
+    var needsFinalLayout: Boolean = false,
+    val refreshScreen: FirstScreenPlan? = null,
+    /** Set while only some of the cards are built ahead. */
+    var partial: PreparedPartial? = null,
+)
 
 /**
  * A [VitroView]'s keep-alive cache of built views: itself, the built trees by view index, in the order they were last
@@ -75,21 +97,44 @@ internal class ViewCache private constructor(private val trees: LinkedHashMap<In
     /** Each tabbed view's scroll on its content's tab and its sidebar's, kept as HA's `_toggleView` keeps them. */
     val sidebarScrolls = HashMap<String, IntArray>()
 
+    /** Where each view that was dropped was scrolled, for when it's built again ([KeptViews]). */
+    val droppedScrolls = HashMap<String, Int>()
+
+    /** The text somebody had typed in a dropped view's cards and not sent, by the card ([KeptViews]). */
+    val droppedDrafts = HashMap<String, Map<String, String>>()
+
+    /** The dashboard was read again: which of some equal cards is whose now, nobody can tell, so their texts go. */
+    fun keepSureDrafts() {
+        for ((view, texts) in droppedDrafts.toList()) droppedDrafts[view] = texts.filterKeys(KeptViews::onlyOne)
+    }
+
+    /** What's typed in the views built now stays behind with them ([TypedFields]), until the next view is on screen. */
+    var textsGo = false
+
     /**
      * The key [sidebarTabs] and [sidebarScrolls] keep [view] under: its `path`, else its title and place. A refresh
      * of the dashboard that moves its views doesn't hand one view's tab to another.
      */
     fun viewKey(view: dev.glassworks.engine.vitro.model.ViewConfig): String =
-        view.path?.takeIf { it.isNotEmpty() } ?: "${view.title.orEmpty()}#${view.index}"
+        view.path?.takeIf { it.isNotEmpty() } ?: "${view.title}#${view.index}"
 
     /** Another dashboard or server: its views start on the content's tab, at the top (a new page's history entry). */
     fun forgetViewState() {
         sidebarTabs.clear()
         sidebarScrolls.clear()
+        droppedScrolls.clear()
+        droppedDrafts.clear()
+        textsGo = true
     }
 
     /** For each cached view, the scripts its islands could load when it was built ([IslandScripts]). */
     val builtScripts = HashMap<Int, IslandScripts>()
+
+    /** Test probe for the per-card walk, separate from the cached set of icon names. */
+    var onIconWalk: (() -> Unit)? = null
+
+    /** For each cached view, custom cards built as web islands due to unreadable icon sets (#4356). */
+    val builtIconWeb = HashMap<Int, List<IconWebCard>>()
 
     /**
      * For each cached view, what [finishBuild] reports about its config and scripts, worked out at its build, not
@@ -103,6 +148,32 @@ internal class ViewCache private constructor(private val trees: LinkedHashMap<In
     /** Each cached tree's hidden state as its cards last heard it ([updateCardsHidden]); a new tree's are shown. */
     val cardsHidden = java.util.WeakHashMap<View, Boolean>()
 
+    /** Cached views built off-screen that have not been shown yet: kept outside [MAX_CACHED_VIEWS] so they never evict visited views. */
+    val preparedViews = HashSet<Int>()
+    val preparedNative = HashMap<Int, PreparedViewInputs>()
+    internal var masonryListenerForTests: View.OnAttachStateChangeListener? = null
+
+    /** Estimated memory footprint (bytes) of each unshown prepared view in [preparedViews]. */
+    val preparedBytes = HashMap<Int, Long>()
+
+    /** View-level [CardGate] holding `ctx.whileShown` subscriptions on each unshown prepared view until its first show. */
+    val viewGates = HashMap<Int, CardGate>()
+
+    /** Cached views whose deferred cards are not all built yet, by view index. */
+    val unfinished = HashMap<Int, UnfinishedBuild>()
+
+    /** Prepared views that encountered a loading web font during off-screen build/slicing. */
+    val preparedFontWaiters = HashSet<Int>()
+
+    /** A pending font request can outlive every prepared view that asked for it. */
+    var lostFontWaiter = false
+
+    /** [VitroFonts.loadingAskCount] at the end of the last off-screen build/slice, to detect non-prepared font asks. */
+    var lastPreparedFontAskCount: Long = 0L
+
+    /** True when a non-prepared build, live render, or promoted view asked for a loading web font since last font redraw. */
+    var shownWaitsForFont: Boolean = false
+
     /** [tree], view [index]'s cached tree, is shown again: it's now the view shown last ([nextToEvict] keeps it longest). */
     fun shownAgain(index: Int, tree: View) {
         VitroThreads.assertMain("ViewCache.shownAgain")
@@ -111,10 +182,15 @@ internal class ViewCache private constructor(private val trees: LinkedHashMap<In
     }
 
     /**
-     * The view to drop next to keep at most [MAX_CACHED_VIEWS] built: the one shown longest ago that is not [keep], or
-     * null when the cache is within it (or holds nothing else).
+     * The visited view to drop next to keep at most [MAX_CACHED_VIEWS] visited views built: the one shown longest ago
+     * that is not [keep], [home] ([KeptViews.home]), [current], or an unshown prepared view ([preparedViews]), or null
+     * when visited views are within the cap.
      */
-    fun nextToEvict(keep: Int): Int? = if (size > MAX_CACHED_VIEWS) keys.firstOrNull { it != keep } else null
+    fun nextToEvict(keep: Int, home: Int? = null, current: Int = -1): Int? {
+        val visited = keys.count { it !in preparedViews }
+        if (visited <= MAX_CACHED_VIEWS) return null
+        return keys.firstOrNull { it != keep && it != home && it != current && it !in preparedViews }
+    }
 
     companion object {
         /** How many built views stay alive at most ([nextToEvict]). */

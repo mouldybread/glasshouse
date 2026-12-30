@@ -13,16 +13,23 @@ import android.view.ViewGroup
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.widget.BaseAdapter
-import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ListView
+import dev.glassworks.engine.TypingField
+import dev.glassworks.engine.vitro.cards.HaBrandPictures
 import dev.glassworks.engine.vitro.cards.HaLogbook
 import dev.glassworks.engine.vitro.cards.HaSpinner
+import dev.glassworks.engine.vitro.cards.PageSize
+import dev.glassworks.engine.vitro.cards.PageWeight
 import dev.glassworks.engine.vitro.cards.borderNeutralQuiet
 import dev.glassworks.engine.vitro.cards.lineBox
 import dev.glassworks.engine.vitro.cards.logbookUserBadge
+import dev.glassworks.engine.vitro.cards.pageCssPx
+import dev.glassworks.engine.vitro.cards.pageFont
+import dev.glassworks.engine.vitro.cards.pageSize
+import dev.glassworks.engine.vitro.cards.pageWeight
 import dev.glassworks.engine.vitro.data.EntityState
 import dev.glassworks.engine.vitro.data.EntityStore
 import dev.glassworks.engine.vitro.data.HaDisplay
@@ -35,10 +42,8 @@ import dev.glassworks.engine.vitro.ui.MdiIcons
 import dev.glassworks.engine.vitro.ui.MirrorLinearLayout
 import dev.glassworks.engine.vitro.ui.VitroAccess
 import dev.glassworks.engine.vitro.ui.VitroCardContext
-import dev.glassworks.engine.vitro.ui.VitroFonts
-import dev.glassworks.engine.vitro.ui.cssTypeface
+import dev.glassworks.engine.vitro.ui.plainCardColor
 import dev.glassworks.engine.vitro.ui.rtlByHand
-import dev.glassworks.ui.Inter
 import java.util.Locale
 import java.util.concurrent.Executor
 import org.json.JSONArray
@@ -73,8 +78,9 @@ internal class RecorderFilterView(
     }
 
     private val theme = ctx.theme
+    private val bodySize = ctx.pageSize(PageSize.M)
     private val expanded = restored.expanded.toMutableSet()
-    private val search = EditText(context)
+    private val search = TypingField(context)
     private val list = ListView(context)
 
     var disabled: Boolean = disabled
@@ -127,7 +133,7 @@ internal class RecorderFilterView(
             setPadding(ctx.px(9f), 0, ctx.px(9f), 0)
             background = GradientDrawable().apply {
                 cornerRadius = ctx.dp * 8
-                setColor(theme.cardBackgroundColor)
+                setColor(theme.plainCardColor)
                 setStroke(ctx.px(1f).coerceAtLeast(1), borderNeutralQuiet(ctx))
             }
         }
@@ -161,8 +167,8 @@ internal class RecorderFilterView(
             if (rtlByHand(this)) gravity = Gravity.RIGHT or Gravity.CENTER_VERTICAL
             // Center the input line and its placeholder without Android's outer font padding.
             includeFontPadding = false
-            textSize = 14f
-            cssTypeface = VitroFonts.typeface(context, Inter.REGULAR, 14f)
+            setTextSize(android.util.TypedValue.COMPLEX_UNIT_DIP, ctx.pageCssPx(PageSize.M))
+            pageFont(ctx, ctx.pageWeight(PageWeight.NORMAL))
             imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH
             setOnFocusChangeListener { _, focused ->
                 (field.background as GradientDrawable).setStroke(ctx.px(1f).coerceAtLeast(1),
@@ -202,7 +208,7 @@ internal class RecorderFilterView(
     private var generation = 0
     private var active = false
     private var checking = false
-    private var brands: TargetPickerBrands? = null
+    private var brands: HaBrandPictures? = null
 
     fun stop() {
         peopleWatches.forEach { it() }
@@ -286,7 +292,7 @@ internal class RecorderFilterView(
             refresh()
         }
         fun watchMissing() {
-            for (id in HaDisplay.registry.keys) if (id.startsWith("person.") && ctx.store[id] == null) ctx.watchEntity(id)
+            for (id in HaDisplay.registry.keys) if (id.startsWith("person.")) ctx.watchEntity(id)
         }
         peopleWatches += ctx.store.subscribeAny { ids ->
             if (ids.any { it.startsWith("person.") }) ctx.main.post { if (gen == generation) update() }
@@ -343,7 +349,7 @@ internal class RecorderFilterView(
             ?: HaLogbook.FALLBACK_DOMAIN_ICONS[domain]
         if (name != null) return icon(name)
         if (active && brands == null) {
-            brands = TargetPickerBrands(ctx) { adapter.notifyDataSetChanged() }.also { it.start() }
+            brands = HaBrandPictures(ctx) { adapter.notifyDataSetChanged() }.also { it.start() }
         }
         return brands?.icon(domain) ?: ImageView(context)
     }
@@ -384,10 +390,10 @@ internal class RecorderFilterView(
             })
         }
         row.addView(leading, LayoutParams(ctx.px(24f), ctx.px(24f)).apply { marginEnd = ctx.px(16f) })
-        row.addView(recorderText(ctx, 14f, theme.primaryTextColor).apply {
+        row.addView(recorderText(ctx, bodySize, theme.primaryTextColor).apply {
             text = item.label
             maxLines = 1
-            lineBox(ctx, this, 14f, 1.6f)
+            lineBox(ctx, this, bodySize, 1.6f)
         }, LayoutParams(0, WRAP_CONTENT, 1f))
         if (item.expandable) {
             val arrow = icon(if (item.expanded) "mdi:chevron-up" else "mdi:chevron-down")

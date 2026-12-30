@@ -9,6 +9,7 @@ import android.app.Application
 import android.view.View
 import android.view.ViewGroup
 import android.widget.ImageView
+import dev.glassworks.engine.vitro.cards.PictureAspect
 import dev.glassworks.engine.vitro.cards.PictureCardView
 import dev.glassworks.engine.vitro.data.EntityState
 import dev.glassworks.engine.vitro.data.EntityStore
@@ -36,6 +37,8 @@ import org.robolectric.shadows.ShadowLooper
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], application = Application::class, qualifiers = "w1280dp-h800dp-mdpi")
 class PictureEntityRowsTest {
+    @get:Rule val pictures = PictureLoads()
+
     @get:Rule val mainThread = MainThreadChecks()
 
     private val activity: Activity by lazy { Robolectric.buildActivity(Activity::class.java).setup().get() }
@@ -51,7 +54,7 @@ class PictureEntityRowsTest {
         activity.setContentView(vv)
         vv.setDashboard(LovelaceParser.parseDashboard(JSONObject("""{"views": [{"title": "Home", "type": "sections",
             "sections": [{"type": "grid", "cards": [
-                {"type": "picture-entity", "entity": "sensor.porch", "image": "/local/porch.jpg" $options},
+                {"type": "picture-entity", "entity": "sensor.porch", "state_image": {"unavailable": "/local/porch.jpg"} $options},
                 {"type": "tile", "entity": "sensor.porch", "grid_options": {"columns": 12}}]}]}]}""")), null)
         vv.measure(View.MeasureSpec.makeMeasureSpec(1280, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(800, View.MeasureSpec.EXACTLY))
         vv.layout(0, 0, 1280, 800)
@@ -130,18 +133,18 @@ class PictureEntityRowsTest {
         val inner = freeNumeric.width - freeNumeric.paddingLeft - freeNumeric.paddingRight
         assertEquals(Math.round(inner / (16f / 9f)), freeNumeric.height - freeNumeric.paddingTop - freeNumeric.paddingBottom)
 
-        assertNull(PictureCardView.parseAspectRatioOrNull(969))
-        assertNull(PictureCardView.parseAspectRatioOrNull(""))
-        assertNull(PictureCardView.parseAspectRatioOrNull("0:0"))
-        assertNull(PictureCardView.parseAspectRatioOrNull("0%"))
-        assertNull(PictureCardView.parseAspectRatioOrNull("-2:1"))
-        assertNull(PictureCardView.parseAspectRatioOrNull("wide"))
-        assertNull(PictureCardView.parseAspectRatioOrNull("16:9:3"))
-        assertEquals(16f / 9f, PictureCardView.parseAspectRatioOrNull("16:9")!!, 1e-5f)
-        assertEquals(4f / 3f, PictureCardView.parseAspectRatioOrNull("4x3")!!, 1e-5f)
-        assertEquals(2f, PictureCardView.parseAspectRatioOrNull("50%")!!, 1e-5f)
-        assertEquals(1.5f, PictureCardView.parseAspectRatioOrNull("1.5")!!, 1e-5f)
-        assertEquals(0.5f, PictureCardView.parseAspectRatioOrNull(".5")!!, 1e-5f)
+        assertNull(PictureAspect.parseOrNull(969))
+        assertNull(PictureAspect.parseOrNull(""))
+        assertNull(PictureAspect.parseOrNull("0:0"))
+        assertNull(PictureAspect.parseOrNull("0%"))
+        assertNull(PictureAspect.parseOrNull("-2:1"))
+        assertNull(PictureAspect.parseOrNull("wide"))
+        assertNull(PictureAspect.parseOrNull("16:9:3"))
+        assertEquals(16f / 9f, PictureAspect.parseOrNull("16:9")!!, 1e-5f)
+        assertEquals(4f / 3f, PictureAspect.parseOrNull("4x3")!!, 1e-5f)
+        assertEquals(2f, PictureAspect.parseOrNull("50%")!!, 1e-5f)
+        assertEquals(1.5f, PictureAspect.parseOrNull("1.5")!!, 1e-5f)
+        assertEquals(0.5f, PictureAspect.parseOrNull(".5")!!, 1e-5f)
     }
 
     @Test
@@ -160,7 +163,7 @@ class PictureEntityRowsTest {
                         {"type": "conditional",
                          "conditions": [{"condition": "state", "entity": "input_boolean.show", "state": "on"}],
                          "grid_options": {"rows": 2, "columns": 6},
-                         "card": {"type": "picture-entity", "entity": "sensor.porch", "image": "/local/porch.jpg",
+                         "card": {"type": "picture-entity", "entity": "sensor.porch", "state_image": {"unavailable": "/local/porch.jpg"},
                              "aspect_ratio": "1:1", "grid_options": {"rows": 2, "columns": 6}}}]}]}]}""",
                 ),
             ),
@@ -174,11 +177,9 @@ class PictureEntityRowsTest {
         val card = all(vv).filterIsInstance<PictureCardView>().single()
         val inner = card.width - card.paddingLeft - card.paddingRight
         assertTrue("expected wide enough column for 1:1 > 2 rows", inner > slot(2))
-        assertEquals(
-            "conditional does not pass layout=grid, so picture-entity keeps its 1:1 aspect ratio",
-            inner,
-            card.height - card.paddingTop - card.paddingBottom,
-        )
+        // The slot holds the card, and its picture keeps the ratio from the top, cut by the card (picture-conditional-rows).
+        assertEquals("held to its rows", slot(2), card.height)
+        assertEquals("conditional does not pass layout=grid, so picture-entity keeps its 1:1 aspect ratio", inner, image(card).height)
     }
 
     /** [view] (a masonry or sections view holding one picture-entity) laid out at 1280 x 800, its picture loaded at [w] x [h]. */
@@ -210,7 +211,7 @@ class PictureEntityRowsTest {
         // its img are `height: 100%`. In a masonry column the card's height is auto (only `min-height: 75px`), so the
         // percentage is auto: a 15:1 picture keeps its natural height at the top and the card shows below it. A
         // sections slot stretches the card (a grid item's height is definite), so there the picture fills the card.
-        val card = """{"type": "picture-entity", "entity": "sensor.porch", "image": "/local/banner.png"}"""
+        val card = """{"type": "picture-entity", "entity": "sensor.porch", "state_image": {"unavailable": "/local/banner.png"}}"""
         val masonry = loaded("""{"title": "Home", "cards": [$card]}""", 960, 64)
         val inner = masonry.width - masonry.paddingLeft - masonry.paddingRight
         val natural = Math.round(inner / 15f)

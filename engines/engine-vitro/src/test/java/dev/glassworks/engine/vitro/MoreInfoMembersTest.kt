@@ -161,6 +161,17 @@ class MoreInfoMembersTest {
     }
 
     @Test
+    fun aLateGroupStateShowsTheMemberTiles() {
+        light("light.a", "brightness")
+        val sheet = open("light.group")
+        assertTrue(tiles(sheet).isEmpty())
+        put("light.group", "on", "entity_id" to listOf("light.a"), "supported_color_modes" to listOf("brightness"))
+        ShadowLooper.idleMainLooper()
+        assertEquals(listOf("light.a" to listOf("light-brightness")), tiles(sheet))
+        sheet.dismiss()
+    }
+
+    @Test
     fun aLightGroupsMembersFollowItsMainControl() {
         put("light.group", "on", "friendly_name" to "Group", "supported_color_modes" to listOf("hs", "color_temp"), "brightness" to 200,
             "entity_id" to listOf("light.a", "light.b"))
@@ -250,4 +261,12 @@ class MoreInfoMembersTest {
         val tile = all(sheet).filterIsInstance<TileCardView>().single()
         assertEquals("grid", tile.cardContext.cardLayout)
     }
+
+    @Test fun before202611ALightHasNoControlWhileTheGroupIsInColorMode() {
+        val hue = EntityState("light.a", "on", mapOf("supported_color_modes" to listOf("hs"), "brightness" to 128))
+        assertEquals("light-color", MoreInfoMembers.feature(hue, MoreInfoMembers.COLOR))
+        assertNull(MoreInfoMembers.feature(hue, MoreInfoMembers.COLOR, memberColor = false))
+        assertEquals("light-brightness", MoreInfoMembers.feature(hue, MoreInfoMembers.BRIGHTNESS, memberColor = false))
+    }
+
 }

@@ -47,6 +47,49 @@ object ScreenReadiness {
         return settled && waitedMs > LATE_MS
     }
 
+    /** How long a whole view has to show exactly its known count of cards before that counts as all of them ([allThere]). */
+    const val KNOWN_HOLD_MS = 2_000L
+
+    /**
+     * Whether a whole view (`expect` -1), of which nothing says how many cards it draws, shows all of them before
+     * [LATE_MS]: its page has loaded, and it has held exactly [known] slots for [KNOWN_HOLD_MS] ([heldMs]). [known]: for
+     * HA's page, the slots of the committed reference; for Vitro, the ones HA's page drew on this screen; 0: not known.
+     * More or fewer than that waits [LATE_MS] as before, so a reference that is out of date costs time, never a card.
+     */
+    fun allThere(slots: Int, known: Int, heldMs: Long, loaded: Boolean): Boolean =
+        known > 0 && slots == known && loaded && heldMs >= KNOWN_HOLD_MS
+
+    /**
+     * SizedPicture can first ask for an image in onLayoutChange. Even with every slot present, zero before
+     * the build's first layout says nothing about that request. Check again after a committed frame, within
+     * the same half-budget as other picture loads (#5032, entities-picture-header-oversized).
+     */
+    fun picturesReady(built: Boolean, waitedMs: Long, timeoutMs: Long, pending: () -> Int, frame: () -> Boolean): Boolean =
+        waitedMs >= timeoutMs / 2 || (built && pending() == 0 && frame() && pending() == 0)
+
+    /** What to do with a poll of the screen ([poll]): capture it, ask again, or leave it to HA's frontend. */
+    enum class Poll { CAPTURE, WAIT, FRONTEND }
+
+    /** After this, a screen Vitro handed to HA's frontend is left to it: no Vitro view will come. */
+    const val FRONTEND_MS = 8_000L
+
+    /**
+     * [ready] for the screen [dump] describes, unless HA's frontend has it (`native` false, [HandoffScreen]): that one is
+     * never a native screen without cards, however still it holds, but one for the driver to find the card in that did
+     * it ([Poll.FRONTEND], after [FRONTEND_MS] rather than the whole budget). And while Vitro's native view covers HA's
+     * page (`covered`), neither: the screen shows the curtain, not the page a hand-off case captures.
+     */
+    fun poll(dump: JSONObject, expect: Int, waitedMs: Long, loaded: Boolean, otherSlots: Int?): Poll = when {
+        dump.optBoolean("covered") -> Poll.WAIT
+        !dump.optBoolean("native", true) -> if (waitedMs > FRONTEND_MS) Poll.FRONTEND else Poll.WAIT
+        ready(dump.optJSONArray("slots")?.length() ?: 0, expect, waitedMs, loaded, otherSlots) -> Poll.CAPTURE
+        else -> Poll.WAIT
+    }
+
+    /** Whether the curtain was up on either side of a screenshot ([HandoffScreen.covered]): then it may be on it too. */
+    fun covered(before: JSONObject?, after: JSONObject?): Boolean =
+        before?.optBoolean("covered") == true || after?.optBoolean("covered") == true
+
     /**
      * Whether a More Info dialog probe is still loading and must hold readiness: while [dialogPending] > 0, a normal
      * dialog waits up to half the screen budget ([waitedMs] < [timeoutMs] / 2), whereas a requested tab (e.g. History,
@@ -108,6 +151,10 @@ object ScreenReadiness {
             )
         }
     }
+
+    /** A code field must be ready on both sides of the screenshot, even after the spinner budget expires. */
+    fun codeFocusPending(before: JSONObject?, after: JSONObject?): Boolean =
+        before?.optBoolean("codeFocusPending") == true || after?.optBoolean("codeFocusPending") == true
 
     /** A screenshot can only show the stream if its frame and player were ready around the capture. */
     fun cameraPending(before: JSONObject?, after: JSONObject?): Boolean =
@@ -206,6 +253,8 @@ object ScreenReadiness {
         dialogPending: Int,
         dialogOpenElapsedMs: Long,
         dialogSwitchExhausted: Boolean,
+        /** What was missing, where the page can say it (an entity's details, [dialogSwitchExhausted]). */
+        problem: String? = null,
     ): String? {
         if (!dialogOpen || moreInfoTab == null || slots > 0 || dialogPending > 0) return null
         val tabName = moreInfoTab.replaceFirstChar { it.uppercaseChar() }
@@ -215,7 +264,7 @@ object ScreenReadiness {
             } else null
         }
         return if (dialogSwitchExhausted) {
-            if (engine == "web") "HA couldn't switch to the $tabName tab" else "Vitro couldn't switch to the $tabName tab"
+            (if (engine == "web") "HA couldn't switch to the $tabName tab" else "Vitro couldn't switch to the $tabName tab") + problem?.let { ": $it" }.orEmpty()
         } else null
     }
 }

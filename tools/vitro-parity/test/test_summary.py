@@ -34,6 +34,16 @@ class SummaryTest(unittest.TestCase):
         self.assertNotIn("not in baseline.json", md)
         self.assertIn("https://example.invalid/artifact", md)
 
+    def test_charts_that_werent_judged_are_counted_and_none_isnt_said(self):
+        rep = {"results": [{"width": "wide", "case": "history-panel", "status": "match", "reasons": []}], "chartsNotJudged": 2}
+        self.assertIn("2 chart(s) off the screen whose texts weren't judged", S.markdown(rep))
+        self.assertNotIn("weren't judged", S.markdown({**rep, "chartsNotJudged": 0}))
+
+    def test_labels_broken_a_letter_apart_are_counted(self):
+        rep = {"results": [{"width": "w150", "case": "energy-sankey", "status": "match", "reasons": []}], "chartLabelsRebroken": 3}
+        self.assertIn("3 chart label(s) under 6 px broken a letter apart", S.markdown(rep))
+        self.assertNotIn("broken a letter", S.markdown({**rep, "chartLabelsRebroken": 0}))
+
     def test_the_strip_of_a_case(self):
         with tempfile.TemporaryDirectory() as d:
             self.report(d)
@@ -82,8 +92,35 @@ class SummaryTest(unittest.TestCase):
         md = S.markdown(rep)
         self.assertLess(md.index("**1 case(s) fail.**"), md.index("### Stale"))
 
+    def test_a_card_accepted_one_pixel_off_is_listed_and_never_fails(self):
+        rep = {"source": "device", "results": [
+            {"width": "w324", "case": "tile-a", "status": "shifted", "checks": ["ink"], "reasons": ["ink 19.1%"],
+             "shift": {"px": 1, "text": "drawn 1 px up"}},
+            {"width": "w498", "case": "tile-a", "status": "match", "reasons": []}]}
+        md = S.markdown(rep)
+        self.assertEqual([], S.failing(rep))
+        self.assertIn("1 match, 1 shifted", md)
+        self.assertIn("No case fails.", md)
+        self.assertIn("| `w324/tile-a` | drawn 1 px up |", md)
+        rep["results"].append({"width": "w150", "case": "tile-b", "status": "regression", "reasons": ["ink 30%"]})
+        self.assertIn("| `w324/tile-a` | drawn 1 px up |", S.markdown(rep))
+        self.assertNotIn("Accepted", S.markdown(self.device()))
+
     def test_no_stale_section_without_stale_checks(self):
         self.assertNotIn("Stale", S.markdown({"source": "device", "results": [{"width": "w150", "case": "a", "status": "match", "reasons": []}]}))
+
+    def test_shards_beside_each_other_read_as_one_report(self):
+        with tempfile.TemporaryDirectory() as d:
+            for i, status in enumerate(("match", "regression")):
+                os.makedirs(os.path.join(d, f"shard-{i}", "img", "s1"))
+                with open(os.path.join(d, f"shard-{i}", "report.json"), "w", encoding="utf-8") as fh:
+                    json.dump({"results": [{"frame": "s1", "case": f"s-tile-{i}", "status": status, "reasons": ["bounds 9 px"], "image": f"img/s1/s-tile-{i}.png"}]}, fh)
+                open(os.path.join(d, f"shard-{i}", "img", "s1", f"s-tile-{i}.png"), "w").close()
+            md = S.markdown(S.load(d))
+            self.assertIn("1 match, 1 regression", md)
+            self.assertIn("| `s1/s-tile-1` | regression | bounds 9 px | `shard-1/img/s1/s-tile-1.png` |", md)
+            self.assertEqual(S.strip(d, "s1/s-tile-0"), os.path.join(d, "shard-0/img/s1/s-tile-0.png"))
+            self.assertIsNone(S.load(os.path.join(d, "none")))
 
 
 if __name__ == "__main__":

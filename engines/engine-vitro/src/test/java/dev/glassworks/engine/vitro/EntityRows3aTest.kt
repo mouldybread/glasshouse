@@ -18,6 +18,7 @@ import dev.glassworks.engine.vitro.cards.EntitiesCardView
 import dev.glassworks.engine.vitro.cards.EntityRowLayout
 import dev.glassworks.engine.vitro.cards.EntityRowSupport
 import dev.glassworks.engine.vitro.cards.EntityRowView
+import dev.glassworks.engine.vitro.cards.EventEndBox
 import dev.glassworks.engine.vitro.cards.HaErrorCardView
 import dev.glassworks.engine.vitro.cards.HaSwitchView
 import dev.glassworks.engine.vitro.compat.NativeOptions
@@ -25,6 +26,7 @@ import dev.glassworks.engine.vitro.compat.WebFallback
 import dev.glassworks.engine.vitro.data.EntityState
 import dev.glassworks.engine.vitro.data.EntityStore
 import dev.glassworks.engine.vitro.data.HaDisplay
+import dev.glassworks.engine.vitro.data.HaText
 import dev.glassworks.engine.vitro.device.ShownChars
 import dev.glassworks.engine.vitro.model.EntityFilterConfig
 import dev.glassworks.engine.vitro.model.LovelaceParser
@@ -93,7 +95,11 @@ class EntityRows3aTest {
         fetchHistory = { _, _, _ -> }, subscribeTemplate = { _, _ -> {} },
         haConfig = { haConfig },
         now = { now },
+        watchEntity = { watched += it },
     )
+
+    /** The entities a card asked for once it was up ([VitroCardContext.watchEntity]). */
+    private val watched = ArrayList<String>()
 
     private fun idle() = shadowOf(Looper.getMainLooper()).idle()
     private fun all(v: View): List<View> = listOf(v) + ((v as? ViewGroup)?.let { g -> (0 until g.childCount).flatMap { all(g.getChildAt(it)) } } ?: emptyList())
@@ -122,6 +128,43 @@ class EntityRows3aTest {
         val dp = activity.resources.displayMetrics.density
         v.measure(View.MeasureSpec.makeMeasureSpec((wDp * dp).toInt(), View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED))
         v.layout(0, 0, v.measuredWidth, v.measuredHeight)
+    }
+
+    @Test fun headerSwitchUsesTheDashboardsLanguage() {
+        val language = HaText.language
+        val previous = HaText.installed()
+        try {
+            HaText.install("es", mapOf("ui.panel.lovelace.editor.card.entities.toggle" to "Alternar entidades."))
+            put("light.a", "on")
+            put("light.b", "off")
+            val card = entities("\"light.a\"", "\"light.b\"", title = "Luces")
+            assertEquals("Alternar entidades", switches(card).first().contentDescription)
+        } finally {
+            if (language == null) HaText.reset() else HaText.install(language, previous)
+        }
+    }
+
+    @Test fun entitiesGapUsesSpecificThenSharedThenDefaultSpacing() {
+        put("sensor.a", "1")
+        put("sensor.b", "2")
+        put("sensor.c", "3")
+        val cfg = LovelaceParser.parseCard(JSONObject("""{"type":"entities","entities":["sensor.a","sensor.b","sensor.c"]}"""))
+        fun checkGap(expected: Float, vars: Map<String, String>) {
+            val c = ctx().apply { cardVars = vars }
+            val card = EntitiesCardView(c, cfg)
+            layout(card)
+            val rows = all(card).filterIsInstance<EntityRowView>()
+            assertEquals(3, rows.size)
+            assertEquals(c.px(expected), rows[1].top - rows[0].bottom)
+            card.setExternalRowFilter(booleanArrayOf(true, false, true))
+            layout(card)
+            assertEquals(c.px(expected), rows[2].top - rows[0].bottom)
+        }
+        val shared = mapOf("card-row-gap" to "4px")
+        checkGap(8f, emptyMap())
+        checkGap(4f, shared)
+        checkGap(0f, mapOf("entities-card-row-gap" to "0px"))
+        checkGap(2f, shared + ("entities-card-row-gap" to "2px"))
     }
 
     // ---- 1. secondary_info (HA 2026.12 state-display content & lists) ----
@@ -154,14 +197,18 @@ class EntityRows3aTest {
         ]}""")
         assertTrue("native-options claims attribute, list, name parts, empty list: ${NativeOptions.cardReasons("entities", raw)}",
             NativeOptions.cardReasons("entities", raw).isEmpty())
-        val c = card(raw.toString())
-        layout(c)
-        val t = texts(c)
-        assertTrue("formatted attribute with unit: $t", t.contains("3,000\u00A0K"))
-        assertTrue("list joined with dot separator: $t", t.contains("Office · 65% · 2 minutes ago"))
-        assertTrue("floor and device name parts: $t", t.contains("Upstairs · Desk Lamp Device"))
-        // Empty list `[]` is truthy in JS -> shows secondary line falling back to state.
-        assertEquals("empty list falls back to formatted state as secondary line: $t", 2, t.count { it == "21.4\u00A0°C" })
+        // Since 2027.1 two name parts read as one name, without the dot.
+        for ((version, names) in listOf("2026.12.0" to "Upstairs · Desk Lamp Device", "2027.1.0" to "Upstairs Desk Lamp Device")) {
+            haConfig.put("version", version)
+            val c = card(raw.toString())
+            layout(c)
+            val t = texts(c)
+            assertTrue("formatted attribute with unit: $t", t.contains("3,000\u00A0K"))
+            assertTrue("list joined with dot separator: $t", t.contains("Office · 65% · 2 minutes ago"))
+            assertTrue("$version floor and device name parts: $t", t.contains(names))
+            // Empty list `[]` is truthy in JS -> shows secondary line falling back to state.
+            assertEquals("empty list falls back to formatted state as secondary line: $t", 2, t.count { it == "21.4\u00A0°C" })
+        }
     }
 
     @Test fun secondaryInfoEmptyStringAndNoneStayOnFastPath() {
@@ -240,6 +287,23 @@ class EntityRows3aTest {
         assertEquals("two config error cards", 2, all(errCard).filterIsInstance<HaErrorCardView>().size)
     }
 
+    @Test fun firstSectionKeepsItsDividerAndSpacingUntilNovember() {
+        fun heading(version: String): Pair<Int, Int> {
+            haConfig.put("version", version)
+            val c = entities("""{"type":"section","label":"Upstairs"}""")
+            layout(c)
+            val label = all(c).filterIsInstance<TextView>().single { it.text == "Upstairs" }
+            val section = label.parent as ViewGroup
+            return section.getChildAt(0).visibility to label.top
+        }
+        val october = heading("2026.10.4")
+        val november = heading("2026.11.0")
+        assertEquals(View.VISIBLE, october.first)
+        assertEquals(View.GONE, november.first)
+        assertEquals(november, heading("2026.12.0"))
+        assertEquals(25f * activity.resources.displayMetrics.density, (october.second - november.second).toFloat(), 1f)
+    }
+
     @Test fun explicitSimpleEntityAndToggleEntityTypes() {
         put("light.desk", "on", "friendly_name" to "Desk", "brightness" to 166)
         put("number.offset", "15", "friendly_name" to "Offset", "min" to 0, "max" to 100, "step" to 1, "mode" to "slider")
@@ -278,6 +342,19 @@ class EntityRows3aTest {
     }
 
     // ---- 3. New domains in @rowEntity ----
+
+    /** `_domain_not_found: "simple"`: a domain nobody listed, a new integration's, is HA's simple row.
+     * Whatever the release: a made-up 2027.1 may give it a row of its own, and the simple row is the fair guess until then. */
+    @Test fun aDomainHaHasNoRowForIsASimpleRow() {
+        // HA has answered for the domains, with no words for their states: they show as they are.
+        HaDisplay.applyTranslations(JSONObject().put("resources", JSONObject()), true, listOf("brand_new", "other_new"))
+        put("brand_new.thing", "purring", "friendly_name" to "Thing")
+        val raw = """{"type": "entities", "entities": ["brand_new.thing", {"entity": "other_new.one", "name": "One"}]}"""
+        assertEquals(emptyList<String>(), NativeOptions.cardReasons("entities", JSONObject(raw)))
+        val c = card(raw)
+        layout(c)
+        assertTrue(texts(c).toString(), texts(c).containsAll(listOf("Thing", "purring")))
+    }
 
     @Test fun deviceTrackerAndPersonRowsDrawPlainStateOnFastPath() {
         HaDisplay.applyTranslations(JSONObject().put("resources", JSONObject()
@@ -443,6 +520,19 @@ class EntityRows3aTest {
     }
 
     @Test fun attributeRowTimeFormatWrapsAndLeftAlignsOnNarrowInputRow() {
+        // The brightness is read as milliseconds after 1970: "4:00 PM" the day before in Los Angeles, midnight in UTC.
+        val zone = TimeZone.getDefault()
+        TimeZone.setDefault(TimeZone.getTimeZone("America/Los_Angeles"))
+        HaLocale.deviceZoneChanged(null)
+        try {
+            anAttributesTimeWraps()
+        } finally {
+            TimeZone.setDefault(zone)
+            HaLocale.deviceZoneChanged(null)
+        }
+    }
+
+    private fun anAttributesTimeWraps() {
         put("light.desk", "on", "friendly_name" to "Kitchen Pendant", "brightness" to 166)
         val dp = activity.resources.displayMetrics.density
         val timeCard = entities("""{"type": "attribute", "entity": "light.desk", "attribute": "brightness", "time_format": "time"}""")
@@ -450,7 +540,7 @@ class EntityRows3aTest {
         val timeRow = all(timeCard).filterIsInstance<EntityRowView>().single()
         val timeState = timeRow.drawnTexts().last()
         assertEquals("input-row attribute timestamp is left-aligned (ALIGN_NORMAL)", Layout.Alignment.ALIGN_NORMAL, timeState.layout.alignment)
-        assertTrue("row keeps HaFormat U+202F in text while layout wraps it (text='${timeState.text}')", timeState.text.toString().contains('\u202F'))
+        assertEquals("the browser's plain space before PM, where the row wraps", "4:00 PM", timeState.text.toString())
         assertTrue("time wraps to 2 lines at w150 (lines=${timeState.layout.lineCount}, text=${timeState.text})", timeState.layout.lineCount >= 2)
         assertTrue("2-line time row grows past 40dp (h=${timeRow.height / dp})", timeRow.height / dp >= 44f)
 
@@ -582,6 +672,26 @@ class EntityRows3aTest {
         assertTrue("row shows arrived entity state: ${texts(c)}", texts(c).contains("42"))
     }
 
+    /** No config names a group inside a group, so Home Assistant sends it only once the row asks: level by level, once each. */
+    @Test fun aGroupRowAsksForTheGroupsInsideItAndThenShowsItsSwitch() {
+        put("group.root", "on", "friendly_name" to "Root", "entity_id" to listOf("sensor.temp", "group.mid"))
+        val c = entities(""""group.root"""")
+        activity.setContentView(c)
+        idle()
+        assertEquals(listOf("group.mid"), watched)
+        assertEquals("nothing known to switch yet", 0, switches(c).size)
+        put("group.mid", "on", "friendly_name" to "Mid", "entity_id" to listOf("group.leaf"))
+        idle()
+        assertEquals(listOf("group.mid", "group.leaf"), watched)
+        put("group.leaf", "on", "friendly_name" to "Leaf", "entity_id" to listOf("light.lamp"))
+        idle()
+        layout(c)
+        assertEquals("the switch is there", 1, switches(c).size)
+        put("group.root", "off", "friendly_name" to "Root", "entity_id" to listOf("sensor.temp", "group.mid"))
+        idle()
+        assertEquals("asked once each", listOf("group.mid", "group.leaf"), watched)
+    }
+
     @Test fun deeplyNestedGroupMembershipChangeUpdatesRootRowControl() {
         put("sensor.temp", "21", "friendly_name" to "Temp")
         put("light.lamp", "on", "friendly_name" to "Lamp")
@@ -711,15 +821,82 @@ class EntityRows3aTest {
             "Kitc", shown)
     }
 
-    @Test fun outOfScopeDomainsAndCustomRowsStillFallBackToFrontend() {
-        for (domain in listOf("valve.garden", "climate.hall", "media_player.tv", "input_datetime.alarm", "input_text.note")) {
-            val view = LovelaceParser.parseView(0, JSONObject("""{"cards": [{"type": "entities", "entities": ["$domain"]}]}"""))
-            assertNotNull("$domain stays out of scope (falls back)", WebFallback.viewReason(view))
+    /** `white-space: nowrap`: GeckoView runs "Heating (Heat) - eco 21 °C" on out of a 150 px card, each line right-aligned to it. */
+    @Test fun aClimatesLinesDontWrapInAVeryNarrowRow() {
+        put("climate.room", "heat", "friendly_name" to "Living room", "current_temperature" to 19.5, "temperature" to 21, "preset_mode" to "eco", "hvac_action" to "heating")
+        fun end(width: Int): EventEndBox {
+            val c = entities("\"climate.room\"")
+            layout(c, width)
+            return all(c).filterIsInstance<EventEndBox>().single()
         }
+        val wide = end(480)
+        val narrow = end(150)
+        assertEquals(wide.width, narrow.width)
+        assertEquals(wide.height, narrow.height)
+        assertEquals(listOf(1, 1), narrow.shownLines.map { it.lineCount })
+    }
+
+    @Test fun climateRowsSayTheirStateAndTargetOverWhatTheyAreAt() {
+        put("climate.room", "heat", "friendly_name" to "Room", "current_temperature" to 19.5, "temperature" to 21, "preset_mode" to "eco", "hvac_action" to "heating")
+        put("climate.bed", "heat_cool", "friendly_name" to "Bed", "current_temperature" to 22, "current_humidity" to 45, "target_temp_low" to 19, "target_temp_high" to 24, "temperature" to null, "preset_mode" to "none")
+        put("climate.hall", "off", "friendly_name" to "Hall", "hvac_action" to "off")
+        put("climate.loft", "unavailable", "friendly_name" to "Loft", "current_temperature" to 18)
+        put("water_heater.boiler", "eco", "friendly_name" to "Boiler", "current_temperature" to 48, "temperature" to 55)
+        put("humidifier.nursery", "on", "friendly_name" to "Nursery", "humidity" to 50, "current_humidity" to 42, "mode" to "sleep", "action" to "humidifying")
+        fun end(id: String) = entities("\"$id\"").also(::layout).let(::texts).drop(1).map { it.replace('\u00A0', ' ') }
+        assertEquals(listOf("heating (Heat) - eco 21 °C", "Currently: 19.5 °C"), end("climate.room"))
+        assertEquals("a preset of none isn't said", listOf("Heat cool 19 °C-24 °C", "Currently: 22 °C/ 45%"), end("climate.bed"))
+        assertEquals("nor what it does while it's off, and with no target the space before one stays (#3003)", listOf("Off "), end("climate.hall"))
+        assertEquals("one that isn't there has neither", listOf("Unavailable"), end("climate.loft"))
+        assertEquals(listOf("Eco 55 °C", "Currently: 48 °C"), end("water_heater.boiler"))
+        assertEquals(listOf("humidifying (On) - sleep 50%", "Currently: 42%"), end("humidifier.nursery"))
+    }
+
+    @Test fun aValveRowHasAToggleUnlessItIsOnItsWay() {
+        put("valve.garden", "open", "friendly_name" to "Garden")
+        val card = entities("\"valve.garden\"").also(::layout)
+        assertTrue(switches(card).single().isOn)
+        switches(card).single().performClick()
+        assertEquals("valve" to "close_valve", calls.last().let { it.first to it.second })
+        put("valve.garden", "closing", "friendly_name" to "Garden")
+        idle()
+        layout(card)
+        assertEquals(0, switches(card).size)
+        assertEquals("Closing", texts(card).last())
+        put("valve.garden", "closed", "friendly_name" to "Garden")
+        idle()
+        layout(card)
+        assertFalse(switches(card).single().isOn)
+        switches(card).single().performClick()
+        assertEquals("valve" to "open_valve", calls.last().let { it.first to it.second })
+        // `type: toggle-entity` knows only on and off.
+        assertEquals("Closed", texts(entities("""{"type": "toggle-entity", "entity": "valve.garden"}""").also(::layout)).last())
+    }
+
+    /** `valve.toggle` is only for a valve that both opens (1) and closes (2), so Vitro asks for the one it means, as HA does. */
+    private fun valveCalls(features: Int, state: String): List<String> {
+        put("valve.v", state, "friendly_name" to "V", "supported_features" to features)
+        calls.clear()
+        val card = entities("\"valve.v\"").also(::layout)
+        switches(card).single().performClick()
+        ctx().performAction(dev.glassworks.engine.vitro.model.ActionConfig("toggle"), "valve.v")
+        return calls.map { "${it.first}.${it.second}" }
+    }
+
+    @Test fun aValveThatOnlyOpensIsOpened() = assertEquals(listOf("valve.open_valve", "valve.open_valve"), valveCalls(features = 1, state = "closed"))
+
+    @Test fun aValveThatOnlyClosesIsClosed() = assertEquals(listOf("valve.close_valve", "valve.close_valve"), valveCalls(features = 2, state = "open"))
+
+    @Test fun aValveThatDoesBothIsOpenedOrClosed() {
+        assertEquals(listOf("valve.open_valve", "valve.open_valve"), valveCalls(features = 3, state = "closed"))
+        assertEquals(listOf("valve.close_valve", "valve.close_valve"), valveCalls(features = 3, state = "open"))
+    }
+
+    @Test fun outOfScopeDomainsAndCustomRowsStillFallBackToFrontend() {
         val headerView = LovelaceParser.parseView(0, JSONObject("""{"cards": [{"type": "entities", "header": {"type": "custom:banner"}, "entities": ["light.a"]}]}"""))
         // Buttons, graph and picture headers are drawn (#861); a type HA doesn't have isn't.
         assertNotNull("a header of another type stays out of scope", WebFallback.viewReason(headerView))
-        val customView = LovelaceParser.parseView(0, JSONObject("""{"cards": [{"type": "entities", "entities": [{"type": "custom:slider-entity-row", "entity": "light.a"}]}]}"""))
+        val customView = LovelaceParser.parseView(0, JSONObject("""{"cards": [{"type": "entities", "entities": [{"type": "custom:template-entity-row", "entity": "light.a"}]}]}"""))
         assertNotNull("custom row stays out of scope", WebFallback.viewReason(customView))
     }
 
@@ -936,11 +1113,11 @@ class EntityRows3aTest {
             for ((fmt, want) in expected) {
                 val sc = entities("""{"type": "simple-entity", "entity": "button.restart", "time_format": "$fmt"}""")
                 layout(sc)
-                val gotSimple = all(sc).filterIsInstance<EntityRowView>().single().stateText.toString().replace('\u202F', ' ')
+                val gotSimple = all(sc).filterIsInstance<EntityRowView>().single().stateText.toString()
                 assertEquals("simple-entity time_format=$fmt", want, gotSimple)
                 val tc = entities("""{"type": "toggle-entity", "entity": "light.desk", "secondary_info": "last_changed", "time_format": "$fmt"}""")
                 layout(tc)
-                val gotToggle = all(tc).filterIsInstance<TextView>().filter { shown(it, tc) }.last { it.text.toString() != "Desk" }.text.toString().replace('\u202F', ' ')
+                val gotToggle = all(tc).filterIsInstance<TextView>().filter { shown(it, tc) }.last { it.text.toString() != "Desk" }.text.toString()
                 assertEquals("toggle-entity time_format=$fmt", want, gotToggle)
             }
             // button is in DOMAINS_INPUT_ROW, so hui-generic-entity-row skips .state { text-align: end } -> start-aligned.

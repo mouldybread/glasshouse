@@ -9,13 +9,17 @@ import android.app.Application
 import android.view.View
 import android.view.ViewGroup
 import android.widget.TextView
+import dev.glassworks.engine.vitro.cards.EntitiesCardView
+import dev.glassworks.engine.vitro.cards.EntityRowView
 import dev.glassworks.engine.vitro.cards.IframeCardView
 import dev.glassworks.engine.vitro.cards.MarkdownCardView
 import dev.glassworks.engine.vitro.clarity.ClarityHttp
 import dev.glassworks.engine.vitro.clarity.VitroClarity
+import dev.glassworks.engine.vitro.data.EntityState
 import dev.glassworks.engine.vitro.data.EntityStore
 import dev.glassworks.engine.vitro.data.HaText
 import dev.glassworks.engine.vitro.model.LovelaceParser
+import dev.glassworks.engine.vitro.ui.BuildScheduler
 import dev.glassworks.engine.vitro.ui.MasonryColumnsLayout
 import dev.glassworks.engine.vitro.ui.VitroCardContext
 import dev.glassworks.engine.vitro.ui.VitroMetrics
@@ -169,6 +173,49 @@ class MasonrySlicesTest {
         }
         walk(columns(vv), 0)
         return out
+    }
+
+    @Test fun sixRowCardsShareTheStartOfASliceAndEachArrivesWhole() {
+        val store = EntityStore()
+        val ids = List(10) { "sensor.desk_$it" }
+        ids.forEach { store.putLocal(EntityState(it, "21", emptyMap())) }
+        fun entities(count: Int) = JSONObject().put("type", "entities").put("entities", JSONArray(ids.take(count)))
+        fun heavy(rows: Int, twoThirdsSpent: Boolean) = BuildScheduler.isHeavyCard(LovelaceParser.parseCard(entities(rows)), twoThirdsSpent)
+        assertFalse(heavy(5, true))
+        assertFalse(heavy(6, false))
+        assertTrue(heavy(6, true))
+        assertFalse(heavy(9, false))
+        assertTrue(heavy(9, true))
+        assertTrue(heavy(10, false))
+        val cards = JSONArray().apply { repeat(24) { put(entities(6)) } }
+        val view = JSONObject().put("cards", cards)
+        val dashboard = JSONObject().put("views", JSONArray().put(view)).toString()
+        val vv = vitroView(dashboard, sliced = true, store = store)
+        fun completeCards(): Int {
+            val built = all(columns(vv)).filterIsInstance<EntitiesCardView>()
+            for (card in built) assertEquals(6, all(card).filterIsInstance<EntityRowView>().size)
+            return built.size
+        }
+        var seen = completeCards()
+        assertTrue(seen in 1..20)
+        // With 24 ms available the next six-row card fits at 15 ms, but waits at 16 and 17 ms.
+        var time = vv.scheduler.sliceClock()
+        fun checkChunk(elapsed: Long, expected: Int) {
+            vv.scheduler.sliceClock = { time += elapsed; time }
+            chunk()
+            seen += expected
+            assertEquals("after $elapsed ms of a 24 ms slice", seen, completeCards())
+        }
+        checkChunk(15, 2)
+        checkChunk(16, 1)
+        checkChunk(17, 1)
+        vv.scheduler.sliceClock = { time += 5L; time }
+        drain(vv) {
+            // At 5 ms per clock read, the fourth card takes the slice past two thirds of its 24 ms budget.
+            seen = minOf(24, seen + 4)
+            assertEquals(seen, completeCards())
+        }
+        assertEquals(24, seen)
     }
 
     @Test
@@ -568,9 +615,9 @@ class MasonrySlicesTest {
         scheduler.frameWorkStartedAt = 40L
         // Simulate a late delivery after cancellation. The new build still gets its first slow frame.
         old.run()
-        assertEquals(8L, scheduler.restBudget(next))
+        assertEquals(8L, next.restBudget())
         scheduler.frameWorkStartedAt = 40L
-        assertEquals(16L, scheduler.restBudget(next))
+        assertEquals(16L, next.restBudget())
     }
 
     @Test
@@ -581,7 +628,7 @@ class MasonrySlicesTest {
         scheduler.sliceClock = { 100L }
         fun budget(frameMs: Long): Long {
             scheduler.frameWorkStartedAt = 100L - frameMs
-            return scheduler.restBudget(build)
+            return build.restBudget()
         }
         assertEquals(listOf(8L, 16L, 24L, 8L), listOf(60L, 60L, 2L, 60L).map(::budget))
     }
@@ -590,8 +637,26 @@ class MasonrySlicesTest {
     // in the columns keep their place and size, and nothing measures or lays them out again (on the S1 a frame had laid
     // the whole dashboard out). Their columns are the ones that grow.
     @Test
-    fun aChunkLaysOutOnlyTheCardsItPlaced() {
-        val vv = vitroView(dashboard("heavy" to 80), sliced = true)
+    fun aChunkLaysOutOnlyTheCardsItPlaced() = eachChunkLaysOutOnlyItsCards()
+
+    // With the fonts' own metrics two paragraphs are 92.8 px, so in a column of them every card from the third is drawn off
+    // the whole px the column's own layout puts it at, and moved there (#3244). Only its wrapper is: the card in it stays.
+    @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
+    @Test
+    fun aChunkLaysOutOnlyTheCardsItPlacedUnderCardsAFractionOfAPxTall() {
+        val same = JSONArray().apply { repeat(80) { put(JSONObject().put("type", "markdown").put("content", "same $it\n\nline")) } }
+        val heavy = JSONObject().put("views", JSONArray().put(JSONObject().put("path", "heavy").put("title", "HEAVY").put("cards", same))).toString()
+        eachChunkLaysOutOnlyItsCards(heavy) { row ->
+            val column = (row.getChildAt(0) as ViewGroup).let { c -> (0 until c.childCount).map(c::getChildAt).filter { !isSlot(it) } }
+            val exact = column.map { dev.glassworks.engine.vitro.ui.ExactHeight.of(it, it.measuredHeight) }
+            assertEquals("each card's height", List(column.size) { 92.8 }, exact.map { Math.round(it * 1000) / 1000.0 })
+            val gap = column[1].top - column[0].bottom
+            assertEquals("the last one's top", Math.floor(column[0].top + (column.size - 1) * (92.8 + gap) + 0.5).toInt(), column.last().top)
+        }
+    }
+
+    private fun eachChunkLaysOutOnlyItsCards(dashboard: String = dashboard("heavy" to 80), atTheEnd: (MasonryColumnsLayout) -> Unit = {}) {
+        val vv = vitroView(dashboard, sliced = true)
         val row = columns(vv)
         layOut(vv)
         chunk()
@@ -607,6 +672,7 @@ class MasonrySlicesTest {
         }
         assertFalse(vv.buildInProgress)
         assertEquals(80, attached(row).sum())
+        atTheEnd(row)
     }
 
     // A card a chunk made is in its column at once, inside the view's tree: a build dropped then (a view switch)
@@ -766,6 +832,101 @@ class MasonrySlicesTest {
         assertEquals(80, attached(columns(vv)).sum())
     }
 
+    /** [test] with a frame that takes its 16 ms: else each one that's asked for comes at once, and many of them in one step. */
+    private fun withFrames(test: ((Int) -> Unit) -> Unit) {
+        activity.window
+        ShadowChoreographer.setFrameDelay(java.time.Duration.ofMillis(16))
+        ShadowChoreographer.setPaused(true)
+        try {
+            test { n -> repeat(n) { ShadowLooper.idleMainLooper(16, java.util.concurrent.TimeUnit.MILLISECONDS) } }
+        } finally {
+            ShadowChoreographer.setPaused(false)
+        }
+    }
+
+    private fun built(vv: VitroView, frames: (Int) -> Unit, each: () -> Unit = {}) {
+        var guard = 0
+        while (vv.buildInProgress && guard++ < 500) { frames(1); each() }
+        assertFalse("the build ends", vv.buildInProgress)
+    }
+
+    /** A graph's turn ([dev.glassworks.engine.vitro.ui.GraphTurns]) and a build share the frames: the build first, never two asked for at once. */
+    @Test
+    fun aGraphsTurnWaitsForTheBuildAndTheyAskForOneFrameAtATime() = withFrames { frames ->
+        var asked = 0
+        var most = 0
+        val log = ArrayList<String>()
+        val vv = vitroView(dashboard("heavy" to 80), sliced = true, realScheduler = true) { v ->
+            val real = v.scheduler.postFrame
+            v.scheduler.postFrame = { asked++; real(it) }
+            v.scheduler.onChunk = { log += "chunk" }
+        }
+        assertTrue(vv.buildInProgress)
+        asked = 0
+        vv.scheduler.afterFrame { log += "graph" }
+        assertEquals("the build has asked already", 0, asked)
+        built(vv, frames) {
+            most = maxOf(most, asked)
+            asked = 0
+        }
+        assertEquals("one a frame, for the last chunk's too", 1, most)
+        assertTrue("chunks: $log", log.size > 3 && log.all { it == "chunk" })
+        frames(3)
+        assertEquals("after the last chunk, once", listOf("graph"), log.filter { it != "chunk" })
+        asked = 0
+        frames(3)
+        assertEquals("nothing at rest", 0, asked)
+    }
+
+    /** A graph's frame is asked for as a view starts to be built: the build goes first. And a graph that goes has no turn any more. */
+    @Test
+    fun aBuildThatStartsGoesBeforeAWaitingGraphAndOneThatsGoneIsntDrawn() = withFrames { frames ->
+        val vv = vitroView(dashboard("small" to 2, "heavy" to 80), sliced = true, realScheduler = true)
+        built(vv, frames)
+        frames(3)
+        val turns = vv.session!!.graphTurns
+        val (a, b) = List(2) { View(activity).also(turns::join) }
+        val drawn = ArrayList<String>()
+        turns.ask(a) { drawn += "a" }
+        assertEquals("at rest at once", listOf("a"), drawn)
+        turns.ask(a) { drawn += "a again" }
+        turns.ask(b) { drawn += "b" }
+        vv.navigateToView("heavy")
+        assertTrue(vv.buildInProgress)
+        assertTrue(turns.leave(b))
+        built(vv, frames) { if (vv.buildInProgress) assertEquals("not while a view is built", 1, drawn.size) }
+        frames(4)
+        assertEquals("the one that's still there", listOf("a", "a again"), drawn)
+        turns.ask(a) { drawn += "a" }
+        turns.ask(a) { drawn += "gone" }
+        turns.leave(a)
+        frames(4)
+        assertEquals(listOf("a", "a again", "a"), drawn)
+    }
+
+    /** The graph's frame has come, and its message is on its way behind it, as a view starts to be built: the build goes first all the same. */
+    @Test
+    fun aBuildThatStartsInAGraphsFrameGoesFirstToo() = withFrames { frames ->
+        val vv = vitroView(dashboard("small" to 2, "heavy" to 80), sliced = true, realScheduler = true)
+        built(vv, frames)
+        frames(3)
+        val real = vv.scheduler.postFrame
+        vv.scheduler.postFrame = { frame ->
+            vv.scheduler.postFrame = real
+            real(android.view.Choreographer.FrameCallback { at ->
+                frame.doFrame(at)
+                vv.navigateToView("heavy")
+            })
+        }
+        val whileBuilt = ArrayList<Boolean>()
+        vv.scheduler.afterFrame { whileBuilt += vv.buildInProgress }
+        frames(1)
+        assertTrue("the view is being built", vv.buildInProgress)
+        built(vv, frames)
+        frames(3)
+        assertEquals("once, after the last chunk", listOf(false), whileBuilt)
+    }
+
     // A card that takes long to make starts a chunk: after other cards it would run their budget over.
     @Test
     fun aHeavyCardStartsAChunk() {
@@ -890,5 +1051,29 @@ class MasonrySlicesTest {
         }
         frame()
         assertEquals("back where it was", 1200, rebuilt.scrollY)
+    }
+
+    @Test
+    fun negativeCardMarginsCollapseInMasonryColumn() {
+        fun gapFor(marginCss: String): Int {
+            val catalog = dev.glassworks.engine.vitro.theme.ThemeCatalog(
+                defaultTheme = "neg",
+                themes = mapOf(
+                    "neg" to dev.glassworks.engine.vitro.theme.ThemeCatalog.ThemeDefinition(
+                        base = mapOf("masonry-view-card-margin" to marginCss),
+                    ),
+                ),
+            )
+            val vv = vitroView(dashboard("home" to 2), sliced = false) { it.setThemes(catalog) }
+            ShadowLooper.idleMainLooper()
+            val col = all(vv).filterIsInstance<dev.glassworks.engine.vitro.ui.CardColumn>().first { it.childCount >= 2 }
+            val first = col.getChildAt(0)
+            val second = col.getChildAt(1)
+            return second.top - first.bottom
+        }
+        // CSS 2.2 §8.3.1: bottom 4px + top -8px -> -4px overlap (not +4px gap).
+        assertEquals(-4, gapFor("-8px 0 4px"))
+        // Both negative: bottom -4px, top -8px -> min(-4, -8) = -8px overlap.
+        assertEquals(-8, gapFor("-8px 0 -4px"))
     }
 }

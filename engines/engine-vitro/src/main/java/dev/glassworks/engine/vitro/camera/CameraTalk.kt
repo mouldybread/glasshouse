@@ -8,22 +8,42 @@ import android.os.Handler
 import android.os.Looper
 import dev.glassworks.engine.PageHost
 import dev.glassworks.engine.vitro.camera.CameraMicrophone.State
+import dev.glassworks.engine.vitro.ui.DashboardCover
 
-internal class CameraTalkPage(private val host: PageHost, private val post: (() -> Unit) -> Unit = { it() }) {
+/** The page's two-way camera, which hears from [cover] when the page is hidden. */
+internal class CameraTalkPage(private val host: PageHost, cover: DashboardCover? = null, private val post: (() -> Unit) -> Unit = { it() }) {
     private var active = true
     private var resumed = true
     private var screenOn = true
+    private var covered = false
     private var current: CameraTalk? = null
     private var afterResume: (() -> Unit)? = null
+
+    init { cover?.onHidden = ::setCovered }
+
+    /** Nobody sees the page: another one is shown, the screen is dark or its saver runs. A camera's sound waits then. */
+    val quiet: Boolean get() = !active || !screenOn || covered
+
+    /** [quiet] may have changed: the open camera dialog's. */
+    var onQuiet: (() -> Unit)? = null
 
     fun setActive(active: Boolean) {
         this.active = active
         if (!active) hide()
+        post { onQuiet?.invoke() }
+    }
+
+    /** A cover ends Talk. Only playback can resume when the controls return. */
+    fun setCovered(covered: Boolean) {
+        this.covered = covered
+        if (covered) hide()
+        post { onQuiet?.invoke() }
     }
 
     fun setScreenOn(on: Boolean) {
         screenOn = on
         if (!on) hide()
+        post { onQuiet?.invoke() }
     }
 
     fun hide() {
@@ -45,7 +65,7 @@ internal class CameraTalkPage(private val host: PageHost, private val post: (() 
 
     fun open(origin: String, render: (State, Float) -> Unit): CameraTalk {
         current?.close()
-        fun allowed() = active && resumed && screenOn && host.trusts(origin) && !host.assistMicMuted
+        fun allowed() = !quiet && resumed && host.trusts(origin) && !host.assistMicMuted
         return CameraTalk(
             permission = { answer ->
                 if (!allowed()) answer(false)
@@ -85,6 +105,7 @@ internal class CameraTalkPage(private val host: PageHost, private val post: (() 
         talk.close()
         if (current === talk) {
             current = null
+            onQuiet = null
             afterResume = null
         }
     }

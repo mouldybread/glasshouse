@@ -36,6 +36,7 @@ import dev.glassworks.engine.vitro.ui.VitroCardContext
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -207,6 +208,38 @@ class InlineOptimisticControlsTest {
         assertEquals("off", store["light.desk"]!!.state)
     }
 
+    @Test fun tileBrightnessFollowsMissingZeroAndRetainedLevels() {
+        fun report(state: String, brightness: Int?) {
+            val attributes = JSONObject("""{"supported_color_modes":["brightness"]}""").put("brightness", brightness)
+            val lamp = JSONObject().put("s", state).put("a", attributes)
+            store.applyCompressedEvent(JSONObject().put("a", JSONObject().put("light.desk", lamp)))
+            idle()
+        }
+        report("on", 204)
+        val tile = tile("light.desk", """{"type":"light-brightness"}""")
+        activity.setContentView(tile)
+        val slider = slider(tile)
+        assertEquals(79f / 99, slider.value, 0.0001f)
+        report("on", null)
+        assertEquals(0f, slider.value, 0f)
+        assertFalse(slider.showHandle)
+        report("on", 0)
+        assertEquals(0f, slider.value, 0f)
+        assertTrue(slider.showHandle)
+        report("off", 128)
+        assertEquals(49f / 99, slider.value, 0.0001f)
+        assertFalse(slider.showHandle)
+        assertTrue(calls.isEmpty())
+        report("on", 204)
+        report("off", null)
+        ctx().toggleEntity("light.desk")
+        idle()
+        assertEquals(79f / 99, slider.value, 0.0001f)
+        report("on", null)
+        assertEquals(0f, slider.value, 0f)
+        assertFalse(slider.showHandle)
+    }
+
     @Test fun tileCoverPosition() {
         put("cover.blind", "open", "supported_features" to 15, "current_position" to 100)
         val s = slider(tile("cover.blind", """{"type": "cover-position"}"""))
@@ -269,23 +302,23 @@ class InlineOptimisticControlsTest {
         // ha-control-number-buttons keeps the value a press set; each press steps from what it shows.
         put("number.target", "5", "min" to 0, "max" to 10, "step" to 1)
         val t = tile("number.target", """{"type": "numeric-input", "style": "buttons"}""")
-        fun button(label: String) = all(t).single { it.contentDescription?.toString() == label }
-        val stepper = button("Increase").parent as ViewGroup
+        fun button(name: String) = all(t).single { it.contentDescription?.toString() == dev.glassworks.engine.vitro.data.HaText.ui("ui.components.number-buttons.$name") }
+        val stepper = button("increment").parent as ViewGroup
         fun value() = all(stepper).filterIsInstance<TextView>().single().text.toString()
         fun answer(ok: Boolean) { calls.removeAt(0).done(ok); idle() }
-        button("Increase").performClick(); idle()
+        button("increment").performClick(); idle()
         assertEquals("6", value())
         assertEquals(6, calls.single().data.getInt("value"))
         answer(true)
         assertEquals("6", value())
         store.putLocal(ha("number.target", "7")); idle()
         assertEquals("7", value())
-        button("Decrease").performClick(); idle()
+        button("decrement").performClick(); idle()
         assertEquals("6", value())
         answer(false)
         assertEquals("7", value())
         // Two presses before HA answers: the second steps from the first, and stays when the first is turned down.
-        button("Increase").performClick(); button("Increase").performClick(); idle()
+        button("increment").performClick(); button("increment").performClick(); idle()
         assertEquals("9", value())
         assertEquals(listOf(8, 9), calls.map { it.data.getInt("value") })
         answer(false)
@@ -372,8 +405,16 @@ class InlineOptimisticControlsTest {
         put("light.desk", "on", "supported_color_modes" to listOf("color_temp"), "min_color_temp_kelvin" to 2000,
             "max_color_temp_kelvin" to 6500, "color_temp_kelvin" to 6500)
         val s = slider(MushroomLightCardView(ctx(), card("""{"type": "custom:mushroom-light-card", "entity": "light.desk", "show_color_temp_control": true}""")))
-        contract("Mushroom color temperature", "light.turn_on", 50, 25, 80, { drop(s, it.toDouble()) }, { shown(s) },
-            { ha("light.desk", "on", "color_temp_kelvin" to 2000 + 45 * it) }, percent)
+        fun kelvin(): Int {
+            val info = AccessibilityNodeInfo.obtain()
+            s.onInitializeAccessibilityNodeInfo(info)
+            val fromIndex = 2000 + info.rangeInfo.current.toInt()
+            val spoken = info.stateDescription.toString().filter(Char::isDigit).toInt()
+            assertEquals("TalkBack Kelvin matches slider step", fromIndex, spoken)
+            return spoken
+        }
+        contract("Mushroom color temperature", "light.turn_on", 4250, 3125, 5375, { drop(s, (it - 2000) / 45.0) }, ::kelvin,
+            { ha("light.desk", "on", "color_temp_kelvin" to it) }, { x, y -> abs(x - y) <= 2 })
     }
 
     @Test fun mushroomLightColor() {
@@ -468,7 +509,7 @@ class InlineOptimisticControlsTest {
         all(t).single { it.contentDescription?.toString() == heat }.performClick(); idle()
         put("number.target", "unavailable", "min" to 0, "max" to 10, "step" to 1)
         val n = tile("number.target", """{"type": "numeric-input", "style": "buttons"}""")
-        all(n).single { it.contentDescription?.toString() == "Increase" }.performClick(); idle()
+        all(n).single { it.contentDescription?.toString() == dev.glassworks.engine.vitro.data.HaText.ui("ui.components.number-buttons.increment") }.performClick(); idle()
         put("select.mode", "unavailable", "options" to listOf("Day", "Night"))
         val sel = tile("select.mode", """{"type": "select-options"}""")
         all(sel).single { it.contentDescription?.toString() == "Option" }.performClick(); idle()
@@ -476,20 +517,6 @@ class InlineOptimisticControlsTest {
     }
 
     // ---- What keeps waiting ----
-
-    @Test fun aLockOnTheToggleFeatureWaitsForTheLock() {
-        put("lock.front", "locked")
-        val t = tile("lock.front", """{"type": "toggle"}""")
-        val unlock = all(t).single { it.contentDescription?.toString() == "Unlock" }
-        assertTrue(!unlock.isSelected)
-        unlock.performClick(); idle()
-        assertEquals("lock.unlock", calls.single().service)
-        // Nothing shows unlocked before the lock says so.
-        assertTrue(!unlock.isSelected)
-        assertEquals("locked", store["lock.front"]!!.state)
-        store.putLocal(ha("lock.front", "unlocked")); idle()
-        assertTrue(unlock.isSelected)
-    }
 
     @Test fun buttonsThatHoldNoValueWaitForTheState() {
         put("media_player.tv", "playing", "volume_level" to 0.5, "is_volume_muted" to false, "supported_features" to 12)

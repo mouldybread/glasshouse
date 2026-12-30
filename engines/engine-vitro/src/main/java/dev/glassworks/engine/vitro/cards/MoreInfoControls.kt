@@ -7,6 +7,7 @@ package dev.glassworks.engine.vitro.cards
 import android.animation.ArgbEvaluator
 import android.animation.ValueAnimator
 import android.annotation.SuppressLint
+import android.app.Dialog
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
@@ -19,20 +20,31 @@ import android.view.View
 import android.view.Window
 import android.view.WindowManager
 import android.widget.LinearLayout
+import dev.glassworks.engine.onKeyboardCovers
+import dev.glassworks.engine.showForPanel
 import dev.glassworks.engine.vitro.data.HaText
 import dev.glassworks.engine.vitro.data.HaLocale
 import dev.glassworks.engine.vitro.data.HaFormat
 import dev.glassworks.engine.vitro.data.HaDisplay
 import dev.glassworks.engine.vitro.data.EntityState
 import dev.glassworks.engine.vitro.theme.ResolvedTheme
+import dev.glassworks.engine.vitro.theme.ThemeBackground
+import dev.glassworks.engine.vitro.theme.ThemeDefaults
+import dev.glassworks.engine.vitro.ui.BackdropFilter
+import dev.glassworks.engine.vitro.ui.BoxShadow
+import dev.glassworks.engine.vitro.ui.BoxShadows
 import dev.glassworks.engine.vitro.ui.CardSurface
+import dev.glassworks.engine.vitro.ui.ExactHeight
+import dev.glassworks.engine.vitro.ui.span
 import dev.glassworks.engine.vitro.ui.inlineLeft
 import dev.glassworks.engine.vitro.ui.pageRtl
+import dev.glassworks.engine.vitro.ui.plainCardColor
 import dev.glassworks.ui.Inter
 import dev.glassworks.engine.vitro.theme.ThemeResolver
 import org.json.JSONArray
 import org.json.JSONObject
 import kotlin.math.abs
+import kotlin.math.floor
 import kotlin.math.roundToInt
 
 /**
@@ -43,7 +55,9 @@ import kotlin.math.roundToInt
  * its 120 px `min-width`, and its name ellipsizes. Narrower still, the control overflows the row's end.
  */
 @SuppressLint("ViewConstructor")
-internal class StateCardRow(context: Context, private val badge: View, private val labels: NumberStateLabels, private val dp: Float) : android.view.ViewGroup(context) {
+internal class StateCardRow(context: Context, private val badge: View, private val labels: StateInfoLabels, private val dp: Float) : android.view.ViewGroup(context), ExactHeight {
+    override var exactHeightPx = Float.NaN
+        private set
     private var control: View? = null
 
     /** The row's width and the `.flex`'s, as last measured (px): what the slider shares. */
@@ -73,7 +87,7 @@ internal class StateCardRow(context: Context, private val badge: View, private v
         badge.measure(MeasureSpec.makeMeasureSpec(badgePx, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(badgePx, MeasureSpec.EXACTLY))
         labels.measure(unspecified, unspecified)
         val minInfo = Math.round(120f * dp)
-        val natural = maxOf(minInfo, badgePx + Math.round(8f * dp) + labels.measuredWidth)
+        val natural = maxOf(minInfo, span(dp, 0f, 48f) + labels.measuredWidth)
         rowWidthPx = w
         val c = control
         val lp = c?.layoutParams
@@ -85,13 +99,14 @@ internal class StateCardRow(context: Context, private val badge: View, private v
         infoPx = info
         flexWidthPx = maxOf(w - info, controlMin)
         // The labels get what state-info has after the badge (they ellipsize).
-        labels.measure(MeasureSpec.makeMeasureSpec((info - badgePx - Math.round(8f * dp)).coerceAtLeast(0), MeasureSpec.EXACTLY), unspecified)
+        labels.measure(MeasureSpec.makeMeasureSpec((info - span(dp, 0f, 48f)).coerceAtLeast(0), MeasureSpec.EXACTLY), unspecified)
         var h = badgePx
         c?.let {
             it.measure(MeasureSpec.makeMeasureSpec(flexWidthPx, MeasureSpec.AT_MOST), hs)
             h = maxOf(h, it.measuredHeight)
         }
         h = maxOf(h, labels.measuredHeight)
+        exactHeightPx = if (h == badgePx) 40f * dp else h.toFloat()
         setMeasuredDimension(w, h)
     }
 
@@ -105,34 +120,51 @@ internal class StateCardRow(context: Context, private val badge: View, private v
             v.layout(x, top, x + v.measuredWidth, top + v.measuredHeight)
         }
         center(badge, 0)
-        center(labels, badge.measuredWidth + Math.round(8f * dp))
+        center(labels, span(dp, 0f, 48f))
         labels.snap(h)
         // `.flex { justify-content: flex-end }`: the control at the `.flex`'s end, which is the row's unless it overflows.
         control?.let { c -> center(c, infoPx + flexWidthPx - c.measuredWidth) }
     }
 }
 
-/** Copy the panel's immersive mode. True when the dialog must account for the keyboard itself. */
-@Suppress("DEPRECATION")
-internal fun Window.keepPanelFullscreen(context: Context): Boolean {
-    var host = context
-    while (host is android.content.ContextWrapper && host !is android.app.Activity) host = host.baseContext
-    val owner = (host as? android.app.Activity)?.window ?: return false
-    if (dev.glassworks.platform.Platform.hasWindowInsetsController) {
-        return dev.glassworks.platform.Platform.matchSystemBarsWithInsets(this, owner)
+/**
+ * What every Vitro dialog needs: its input counted as the page's ([asksForInput]), tracked in [OpenDialogs],
+ * and shown through [Dialog.showForPanel] so Android's bars follow the owning activity's policy without flashing
+ * (#4800) and the window root is guarded against Android 11's missing-autofill crash (#4660).
+ * True when the dialog draws behind the soft keyboard and must pad its content itself ([avoidKeyboard]).
+ */
+internal fun Dialog.showPanelDialog(context: Context): Boolean {
+    window?.let { w ->
+        w.asksForInput(context)
+        dev.glassworks.engine.vitro.ui.OpenDialogs.add(w)
     }
-    setFlags(owner.attributes.flags, WindowManager.LayoutParams.FLAG_FULLSCREEN)
-    decorView.systemUiVisibility = owner.decorView.systemUiVisibility
-    return attributes.flags and WindowManager.LayoutParams.FLAG_FULLSCREEN != 0
+    return showForPanel(context)
 }
 
 /**
- * HA's dialog surface: `--ha-dialog-surface-background`, else `--card-background-color` (never `--ha-card-background`).
+ * Keeps a fullscreen dialog's content above the soft keyboard when [Dialog.showPanelDialog] or
+ * [dev.glassworks.engine.drawsBehindKeyboard] is true (fullscreen windows ignore `adjustResize` and may pan the
+ * focused field while leaving actions behind the keyboard).
  */
-internal fun dialogSurface(theme: ResolvedTheme): Int =
-    ThemeResolver.parseColor(theme.vars["ha-dialog-surface-background"])
-        ?: ThemeResolver.parseColor(theme.vars["card-background-color"])
-        ?: theme.cardBackgroundColor
+internal fun View.avoidKeyboard() = onKeyboardCovers { setPadding(0, 0, 0, it) }
+
+/** Keep dashboard text from showing through a surface that HA would blur (#4648). */
+internal fun dialogSurface(theme: ResolvedTheme, wide: Boolean, unfiltered: Int? = null): Int {
+    val vars = theme.vars
+    val dialog = ThemeResolver.parseColor(vars["ha-dialog-surface-background"])
+        ?: ThemeResolver.parseColor(vars["card-background-color"])
+        ?: theme.plainCardColor
+    val sheetBlur = if (wide) null else BackdropFilter.hasBlur(vars["ha-bottom-sheet-surface-backdrop-filter"])
+    if ((sheetBlur ?: BackdropFilter.hasBlur(vars["ha-dialog-surface-backdrop-filter"])) != true) return unfiltered ?: dialog
+    val surface = if (wide) dialog else ThemeResolver.parseColor(vars["ha-bottom-sheet-surface-background"]) ?: dialog
+    if (Color.alpha(surface) == 255) return surface
+
+    // A picture or gradient has the theme's page color underneath. Even that color can be transparent.
+    val base = ThemeDefaults.color("primary-background-color", theme.dark)!!
+    val primary = ThemeResolver.over(theme.color("primary-background-color"), base)
+    val page = (theme.background as? ThemeBackground.Solid)?.takeIf { theme.backgroundCss != null }
+    return ThemeResolver.over(surface, if (page == null) primary else ThemeResolver.over(page.color, primary))!!
+}
 
 /**
  * HA's dialog surface: in dialog mode ([wide]) as tall as its content, at most the window's height less 48 px (its 40 px
@@ -154,7 +186,7 @@ internal class DialogSurface(
     fun style(theme: ResolvedTheme, dialog: Boolean, radius: Float) {
         wide = dialog
         background = GradientDrawable().apply {
-            setColor(dialogSurface(theme))
+            setColor(dialogSurface(theme, wide))
             // A single radius gives a round-rect outline that clips sticky footers even before Android 13.
             if (wide) cornerRadius = radius
             else cornerRadii = floatArrayOf(radius, radius, radius, radius, 0f, 0f, 0f, 0f)
@@ -210,65 +242,80 @@ internal class DialogSurface(
     }
 }
 
+/** A view that draws straight to its own surface or browser can go black or stop drawing on a transient hardware layer. */
+internal fun hasLayerUnsafeChild(view: View): Boolean = when (view) {
+    is android.view.SurfaceView, is android.view.TextureView, is android.webkit.WebView -> true
+    is android.view.ViewGroup -> (0 until view.childCount).any { hasLayerUnsafeChild(view.getChildAt(it)) }
+    else -> false
+}
+
 /**
  * HA's dialog shadow under a centred dialog's surface (`box-shadow: var(--wa-shadow-l)`, `--ha-box-shadow-l`): `0 6px
- * 12px -3px` and `0 16px 32px -6px`, black at 12 % and 20 % (40 % and 55 % in a dark theme), each a shadow layer on
- * the surface inset by its spread. As CSS draws an outer shadow, only outside the dialog's own rounded rect: nothing
- * under the dialog, so a fading dialog shows no card of its own color. It follows [panel] as it moves, scales and
- * fades. Android 9 and later on a hardware canvas ([Platform.hasHardwareShapeShadows]); a software canvas always.
+ * 12px -3px` and `0 16px 32px -6px`, black at 12 % and 20 % (40 % and 55 % in a dark theme), and `--ha-box-shadow-m`
+ * when [medium] is true. As CSS draws an outer shadow, only outside the dialog's own rounded rect: nothing under the
+ * dialog, so a fading dialog shows no card of its own color. Backed by [BoxShadows]' cached tile so every frame copies
+ * the tile instead of clipping and blurring on the fly. It follows [panel] as it moves, scales and fades. Android 9 and
+ * later on a hardware canvas ([Platform.hasHardwareShapeShadows]); a software canvas always.
  */
 internal class DialogShadow(
     private val dark: Boolean,
     private val dp: Float,
     private val radiusPx: Float,
-    private val surface: Int,
     private val medium: Boolean = false,
 ) {
     class Layer(val dy: Float, val blur: Float, val spread: Float, val alpha: Float)
 
     companion object {
+        @Volatile private var warmed: DialogShadow? = null
+
         /** Both ha-dialog and ha-bottom-sheet use Web Awesome's --wa-shadow-l. */
         fun largeLayers(dark: Boolean) = if (dark) {
             listOf(Layer(6f, 12f, -3f, 0.4f), Layer(16f, 32f, -6f, 0.55f))
         } else {
             listOf(Layer(6f, 12f, -3f, 0.12f), Layer(16f, 32f, -6f, 0.2f))
         }
+
+        private fun mediumLayers(dark: Boolean) = if (dark) {
+            listOf(Layer(3f, 6f, -1f, 0.349f), Layer(8f, 16f, -2f, 0.451f))
+        } else {
+            listOf(Layer(3f, 6f, -1f, 0.102f), Layer(8f, 16f, -2f, 0.149f))
+        }
+
+        /** Pre-builds and retains one shared large-dialog shadow tile so opening a dialog never blurs on frame 1. */
+        fun prewarm(dark: Boolean, dp: Float, radiusPx: Float) {
+            if (!dev.glassworks.platform.Platform.hasHardwareShapeShadows) return
+            val existing = warmed
+            if (existing != null && existing.dark == dark && existing.dp == dp && existing.radiusPx == radiusPx && existing.shadows.hasTile(radiusPx)) return
+            DialogShadow(dark, dp, radiusPx).also { it.warmUp(); warmed = it }
+        }
     }
 
-    private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val rect = RectF()
-    private val outside = Path()
-    private val layers = when {
-        medium && dark -> listOf(Layer(3f, 6f, -1f, 0.349f), Layer(8f, 16f, -2f, 0.451f))
-        medium -> listOf(Layer(3f, 6f, -1f, 0.102f), Layer(8f, 16f, -2f, 0.149f))
-        else -> largeLayers(dark)
-    }
+    private val radii = FloatArray(8) { radiusPx }
+    private val shadows = BoxShadows(
+        (if (medium) mediumLayers(dark) else largeLayers(dark)).map { l ->
+            BoxShadow(0f, l.dy, l.blur, l.spread, Color.argb((l.alpha * 255).roundToInt().coerceIn(0, 255), 0, 0, 0))
+        },
+        dp,
+        radiusPx,
+        keep = true,
+    )
+
+    /** Pre-builds the shared shadow tile for this dialog's corner radius before animation starts. */
+    fun warmUp() = shadows.warmUp(radiusPx)
 
     fun draw(canvas: Canvas, panel: View) {
-        if (panel.width <= 0 || panel.alpha <= 0f) return
+        if (panel.width <= 0 || panel.height <= 0 || panel.alpha <= 0f) return
         if (canvas.isHardwareAccelerated && !dev.glassworks.platform.Platform.hasHardwareShapeShadows) return
+        val tx = panel.left + panel.translationX
+        val ty = panel.top + panel.translationY
+        val scaled = panel.scaleX != 1f || panel.scaleY != 1f
+        val fractional = tx != floor(tx) || ty != floor(ty)
         canvas.save()
-        canvas.translate(panel.left + panel.translationX, panel.top + panel.translationY)
-        canvas.scale(panel.scaleX, panel.scaleY, panel.width / 2f, panel.height / 2f)
-        // Everything but the dialog's own rounded rect: the shadow shows around it, never under it.
-        outside.reset()
+        canvas.translate(tx, ty)
+        if (scaled) canvas.scale(panel.scaleX, panel.scaleY, panel.width / 2f, panel.height / 2f)
         rect.set(0f, 0f, panel.width.toFloat(), panel.height.toFloat())
-        outside.addRoundRect(rect, radiusPx, radiusPx, Path.Direction.CW)
-        outside.fillType = Path.FillType.INVERSE_WINDING
-        canvas.clipPath(outside)
-        for (l in layers) {
-            // A CSS blur radius is twice the deviation; Android's shadow radius r is a deviation of 0.57735 r + 0.5.
-            val sigma = l.blur / 2f * dp
-            val r = ((sigma - 0.5f) / 0.57735f).coerceAtLeast(0.1f)
-            val a = (l.alpha * panel.alpha * 255).roundToInt().coerceIn(0, 255)
-            paint.color = surface
-            paint.setShadowLayer(r, 0f, l.dy * dp, Color.argb(a, 0, 0, 0))
-            val inset = -l.spread * dp
-            rect.set(inset, inset, panel.width - inset, panel.height - inset)
-            val corner = (radiusPx - inset).coerceAtLeast(0f)
-            canvas.drawRoundRect(rect, corner, corner, paint)
-        }
-        paint.clearShadowLayer()
+        shadows.draw(canvas, rect, radii, alpha = panel.alpha, filter = scaled || fractional)
         canvas.restore()
     }
 }
@@ -276,11 +323,11 @@ internal class DialogShadow(
 /**
  * The weight of More Info's breadcrumb (the area and device over the entity's name) for [user] (`auth/current_user`):
  * HA's dialog makes an admin's a `<button>` that opens the device, whose UA font resets the weight to 400, and anyone
- * else's a `<p>`, which inherits the header title's 500 (`.header-title`, ha-dialog-header.ts; ha-more-info-dialog.ts).
+ * else's a `<p>`, which inherits the header title's medium weight (`.header-title`, ha-dialog-header.ts; ha-more-info-dialog.ts).
  * Device parity run: the update cases' user isn't an admin, and HA's "Hallway Display" read 19.7 % heavier.
  */
-internal fun moreInfoBreadcrumbWeight(user: JSONObject?): Int =
-    if (user?.optBoolean("is_admin", false) == true) Inter.REGULAR else Inter.MEDIUM
+internal fun moreInfoBreadcrumbWeight(user: JSONObject?, titleWeight: Int = Inter.MEDIUM): Int =
+    if (user?.optBoolean("is_admin", false) == true) Inter.REGULAR else titleWeight
 
 /**
  * HA's big vertical slider (light brightness, fan speed, cover position): a 36 dp rounded pill whose
@@ -304,9 +351,6 @@ internal class VerticalSliderPillView(context: Context, private var activeColor:
     private var targetColor = activeColor
     private var pctAnimator: ValueAnimator? = null
     private var colorAnimator: ValueAnimator? = null
-
-    var active = false
-        set(v) { if (field != v) { field = v; invalidate() } }
 
     /** `ha-control-slider`'s `min` (a light's brightness: 1); its `max` is 100. */
     var min = 0f
@@ -339,12 +383,44 @@ internal class VerticalSliderPillView(context: Context, private var activeColor:
             targetPct = v.toFloat()
             invalidate()
             onChange?.invoke(v)
+            showBubble()
             dev.glassworks.engine.vitro.ui.VitroAccess.valueChanged(this)
         },
-        commit = { v -> release(v.toFloat()) },
+        commit = { v ->
+            bubble?.hide(BUBBLE_AFTER_KEY_MS)
+            release(v.toFloat())
+        },
         // Back to HA's value, caption included (onChange), as a cancelled drag does: nothing is sent.
-        restore = { bound?.let { targetPct = -1f; setPercent(it); onChange?.invoke(it) } },
+        restore = {
+            bubble?.hide()
+            bound?.let { targetPct = -1f; setPercent(it); onChange?.invoke(it) }
+        },
     )
+
+    /** The value beside it while it moves ([SliderBubble]), as [says] writes it. */
+    var bubble: SliderBubble? = null
+    var says: (Float) -> String = { HaFormat.formatNumberWithUnit(it.roundToInt(), "%") }
+    private val pan = PanStart(this)
+
+    private fun showBubble() {
+        bubble?.show(says(pct), ((pct - min) / (100f - min)).coerceIn(0f, 1f), if (showHandle) SliderBubble.Track.START_HANDLE else SliderBubble.Track.START)
+    }
+
+    /** The drag is dropped: the slider goes back to HA's value, and nothing is sent. */
+    fun cancelDrag() {
+        if (!dragging) return
+        dragging = false
+        bubble?.hide()
+        parent?.requestDisallowInterceptTouchEvent(false)
+        // The caption with it (onChange), without onRelease.
+        bound?.let { targetPct = -1f; setPercent(it); onChange?.invoke(it) }
+        invalidate()
+    }
+
+    override fun setEnabled(enabled: Boolean) {
+        super.setEnabled(enabled)
+        if (!enabled) cancelDrag()
+    }
 
     init {
         isFocusable = true
@@ -404,6 +480,8 @@ internal class VerticalSliderPillView(context: Context, private var activeColor:
     }
 
     override fun onDetachedFromWindow() {
+        cancelDrag()
+        bubble?.remove()
         pctAnimator?.cancel()
         pctAnimator = null
         colorAnimator?.cancel()
@@ -448,7 +526,8 @@ internal class VerticalSliderPillView(context: Context, private var activeColor:
         val h = height.toFloat()
         canvas.save()
         canvas.clipPath(clip)
-        trackPaint.color = if (active || dragging) CardSurface.withAlpha(activeColor, 0.20f) else CardSurface.withAlpha(NEUTRAL, 0.10f)
+        // `--control-slider-background`, the state's color while it's off too, at `--control-slider-background-opacity`.
+        trackPaint.color = CardSurface.withAlpha(activeColor, 0.20f)
         canvas.drawRect(rect, trackPaint)
         val margin = w / 8f
         val rawTop = if (showHandle) barTop() + trackTopRemainder else barTop()
@@ -475,26 +554,24 @@ internal class VerticalSliderPillView(context: Context, private var activeColor:
             MotionEvent.ACTION_DOWN -> {
                 parent?.requestDisallowInterceptTouchEvent(true)
                 dragging = true
+                pan.begin(event.x, event.y)
                 track(event.y)
             }
-            MotionEvent.ACTION_MOVE -> track(event.y)
-            MotionEvent.ACTION_UP -> {
+            MotionEvent.ACTION_MOVE -> if (dragging) {
+                track(event.y)
+                if (pan.drags(event.x, event.y)) showBubble()
+            }
+            MotionEvent.ACTION_UP -> if (dragging) {
                 track(event.y)
                 dragging = false
+                bubble?.hide()
                 parent?.requestDisallowInterceptTouchEvent(false)
                 release(pct)
                 // TalkBack reads the value the drag left (HA's bind that follows matches it, so it says nothing).
                 dev.glassworks.engine.vitro.ui.VitroAccess.valueChanged(this)
                 performClick()
             }
-            MotionEvent.ACTION_CANCEL -> {
-                dragging = false
-                parent?.requestDisallowInterceptTouchEvent(false)
-                // Nothing was sent: back to the bound value.
-                // ...and the caption with it (onChange), without onRelease: nothing is sent.
-                bound?.let { targetPct = -1f; setPercent(it); onChange?.invoke(it) }
-                invalidate()
-            }
+            MotionEvent.ACTION_CANCEL -> cancelDrag()
         }
         return true
     }
@@ -512,7 +589,6 @@ internal class VerticalSliderPillView(context: Context, private var activeColor:
     }
 
     private companion object {
-        const val NEUTRAL = 0xFF888888.toInt()
         const val MOTION_MS = 180L
     }
 }
@@ -537,7 +613,7 @@ internal class VerticalTogglePillView(context: Context, private val onColor: Int
     private var on = false
     private var frac = 0f
     private var animator: ValueAnimator? = null
-    private var downY = 0f
+    private val cancelSwitchGesture: () -> Unit
 
     var onToggle: ((Boolean) -> Unit)? = null
 
@@ -546,6 +622,19 @@ internal class VerticalTogglePillView(context: Context, private val onColor: Int
         isClickable = true
         isFocusable = true
         if (contentDescription == null) contentDescription = HaText.ui("ui.card.common.toggle")
+        cancelSwitchGesture = installControlSwitchGestures(this, dp, vertical = true, reversed = true, tapToken = { on }) { next ->
+            setOn(next)
+            onToggle?.invoke(next)
+        }
+        installControlSwitchKeys(this, vertical = true, reversed = true, arrows = false, isChecked = { on }) { next ->
+            setOn(next)
+            onToggle?.invoke(next)
+        }
+    }
+
+    override fun setEnabled(enabled: Boolean) {
+        if (!enabled) cancelSwitchGesture()
+        super.setEnabled(enabled)
     }
 
     override fun onInitializeAccessibilityNodeInfo(info: android.view.accessibility.AccessibilityNodeInfo) {
@@ -624,33 +713,6 @@ internal class VerticalTogglePillView(context: Context, private val onColor: Int
         }
     }
 
-    @SuppressLint("ClickableViewAccessibility")
-    override fun onTouchEvent(event: MotionEvent): Boolean {
-        when (event.actionMasked) {
-            MotionEvent.ACTION_DOWN -> {
-                parent?.requestDisallowInterceptTouchEvent(true)
-                downY = event.y
-            }
-            MotionEvent.ACTION_UP -> {
-                parent?.requestDisallowInterceptTouchEvent(false)
-                val dy = event.y - downY
-                if (abs(dy) > DRAG_DP * dp) {
-                    // A drag sets the direction it went: up on, down off (no second flip through performClick).
-                    val next = dy < 0f
-                    if (next != on) {
-                        setOn(next)
-                        onToggle?.invoke(next)
-                    }
-                    super.performClick()
-                } else {
-                    performClick()
-                }
-            }
-            MotionEvent.ACTION_CANCEL -> parent?.requestDisallowInterceptTouchEvent(false)
-        }
-        return true
-    }
-
     override fun performClick(): Boolean {
         super.performClick()
         val next = !on
@@ -683,194 +745,6 @@ internal data class LightCaps(val brightness: Boolean, val color: Boolean, val c
             val brightness = color || colorTemp || "brightness" in modes || attrs.containsKey("brightness")
             return LightCaps(brightness, color, colorTemp)
         }
-    }
-}
-
-/**
- * HA's color temperature slider: a 36 dp rounded pill running from warm amber at the top (the light's minimum
- * Kelvin) to cool sky blue at the bottom (its maximum), with a white 44×5 dp bar at the current temperature.
- */
-internal class ColorTempSliderView(context: Context, private val minK: Int, private val maxK: Int) : View(context) {
-    private val dp = resources.displayMetrics.density
-    private val rect = RectF()
-    private val clip = Path()
-    private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val bar = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
-    private val barOutline = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        strokeWidth = 1f * dp
-        color = 0x33000000
-    }
-    private val barRect = RectF()
-    private var kelvin = (minK + maxK) / 2
-
-    /** Where the bar is drawn (0 = top), animated towards [kelvin]'s place. */
-    private var shown = fractionOf(kelvin, minK, maxK)
-    private var animator: ValueAnimator? = null
-
-    var dragging = false
-        private set
-
-    /** A drag or a key edit is under way: what the slider and its caption show is the user's, not HA's. */
-    val adjusting: Boolean get() = dragging || access.editing
-    var onChange: ((Int) -> Unit)? = null
-    var onRelease: ((Int) -> Unit)? = null
-
-    /** TalkBack and keys: a Kelvin slider; an arrow moves it a hundredth of the range. */
-    private val access = dev.glassworks.engine.vitro.ui.AdjustableAccess(
-        min = { minOf(minK, maxK) }, max = { maxOf(minK, maxK) }, step = { maxOf(1, kotlin.math.abs(maxK - minK) / 100) },
-        value = { kelvin },
-        preview = { k ->
-            animator?.cancel()
-            kelvin = k
-            shown = fractionOf(k, minK, maxK)
-            invalidate()
-            onChange?.invoke(k)
-            dev.glassworks.engine.vitro.ui.VitroAccess.valueChanged(this)
-        },
-        commit = { k -> onRelease?.invoke(k) },
-        // Back to HA's value, caption included (onChange), as a cancelled drag does: nothing is sent.
-        restore = { bound?.let { kelvin = Int.MIN_VALUE; setKelvin(it); onChange?.invoke(it) } },
-        // In Kelvin, as the caption reads it, not as a percentage of the range.
-        valueText = { k -> "$k K" },
-    )
-
-    init {
-        isFocusable = true
-    }
-
-    override fun onInitializeAccessibilityNodeInfo(info: android.view.accessibility.AccessibilityNodeInfo) {
-        super.onInitializeAccessibilityNodeInfo(info)
-        access.onInitialize(info)
-    }
-
-    // `ha-control-slider`'s `disabled` (an unavailable entity): no drag, key or TalkBack edit.
-    override fun performAccessibilityAction(action: Int, arguments: android.os.Bundle?): Boolean =
-        (if (isEnabled) access.perform(action, arguments) else null) ?: super.performAccessibilityAction(action, arguments)
-
-    override fun onKeyDown(keyCode: Int, event: android.view.KeyEvent): Boolean =
-        isEnabled && access.keyDown(keyCode) || super.onKeyDown(keyCode, event)
-
-    override fun onKeyUp(keyCode: Int, event: android.view.KeyEvent): Boolean =
-        access.keyUp(event) || super.onKeyUp(keyCode, event)
-
-    override fun onFocusChanged(gainFocus: Boolean, direction: Int, previouslyFocusedRect: android.graphics.Rect?) {
-        super.onFocusChanged(gainFocus, direction, previouslyFocusedRect)
-        if (!gainFocus) access.cancel()
-    }
-
-    /** Moves the bar to [k]: animated over 180 ms on screen, snapped before attach. Ignored mid-drag. */
-    /** The temperature bound last, kept during a drag so a cancelled one goes back to it. */
-    private var bound: Int? = null
-
-    fun setKelvin(k: Int) {
-        bound = k
-        // A drag or a key edit keeps what it shows until it ends.
-        if (dragging || access.editing) return
-        val c = k.coerceIn(minOf(minK, maxK), maxOf(minK, maxK))
-        if (c == kelvin) return
-        kelvin = c
-        // A new value from HA: TalkBack reads it, as it would a SeekBar's.
-        dev.glassworks.engine.vitro.ui.VitroAccess.valueChanged(this)
-        animator?.cancel()
-        val from = shown
-        val to = fractionOf(c, minK, maxK)
-        animator = HaMotion.run(this, MOTION_MS) { t ->
-            shown = HaMotion.lerp(from, to, t)
-            invalidate()
-        }
-    }
-
-    override fun onDetachedFromWindow() {
-        animator?.cancel()
-        animator = null
-        shown = fractionOf(kelvin, minK, maxK)
-        super.onDetachedFromWindow()
-    }
-
-    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
-        rect.set(0f, 0f, w.toFloat(), h.toFloat())
-        clip.reset()
-        clip.addRoundRect(rect, 36f * dp, 36f * dp, Path.Direction.CW)
-        fill.shader = android.graphics.LinearGradient(0f, 0f, 0f, h.toFloat(), GRADIENT, null, android.graphics.Shader.TileMode.CLAMP)
-    }
-
-    override fun onDraw(canvas: Canvas) {
-        val w = width.toFloat()
-        val h = height.toFloat()
-        // Nothing to draw at no size; one shorter than the bar's 14 dp insets (a squeezed layout) keeps the bar inside.
-        if (w <= 0f || h <= 0f) return
-        canvas.save()
-        canvas.clipPath(clip)
-        canvas.drawRect(rect, fill)
-        canvas.restore()
-        val y = (shown * h).coerceIn(minOf(14f * dp, h / 2f), h - minOf(14f * dp, h / 2f))
-        val hw = 22f * dp
-        val hh = 2.5f * dp
-        barRect.set(w / 2f - hw, y - hh, w / 2f + hw, y + hh)
-        canvas.drawRoundRect(barRect, hh, hh, bar)
-        canvas.drawRoundRect(barRect, hh, hh, barOutline)
-    }
-
-    @SuppressLint("ClickableViewAccessibility")
-    override fun onTouchEvent(event: MotionEvent): Boolean {
-        if (!isEnabled) return false
-        when (event.actionMasked) {
-            MotionEvent.ACTION_DOWN -> {
-                parent?.requestDisallowInterceptTouchEvent(true)
-                dragging = true
-                track(event.y)
-            }
-            MotionEvent.ACTION_MOVE -> track(event.y)
-            MotionEvent.ACTION_UP -> {
-                track(event.y)
-                dragging = false
-                parent?.requestDisallowInterceptTouchEvent(false)
-                onRelease?.invoke(kelvin)
-                // TalkBack reads the value the drag left (HA's bind that follows matches it, so it says nothing).
-                dev.glassworks.engine.vitro.ui.VitroAccess.valueChanged(this)
-                performClick()
-            }
-            MotionEvent.ACTION_CANCEL -> {
-                dragging = false
-                parent?.requestDisallowInterceptTouchEvent(false)
-                bound?.let { kelvin = Int.MIN_VALUE; setKelvin(it); onChange?.invoke(it) }
-            }
-        }
-        return true
-    }
-
-    override fun performClick(): Boolean = super.performClick()
-
-    private fun track(y: Float) {
-        animator?.cancel()
-        animator = null
-        kelvin = kelvinAt(y / height.toFloat().coerceAtLeast(1f), minK, maxK)
-        shown = fractionOf(kelvin, minK, maxK)
-        invalidate()
-        onChange?.invoke(kelvin)
-    }
-
-    companion object {
-        private const val MOTION_MS = 180L
-        const val DEFAULT_MIN_K = 2000
-        const val DEFAULT_MAX_K = 6500
-
-        /** Warm amber → warm white → neutral white → cool sky blue, top to bottom. */
-        val GRADIENT = intArrayOf(0xFFFF9329.toInt(), 0xFFFFD6AA.toInt(), 0xFFFFFDF7.toInt(), 0xFFA6C8FF.toInt())
-
-        /** Kelvin at [fraction] (0 = top, warm) of the pill, rounded to 50 K; the ends are the device's own limits. */
-        fun kelvinAt(fraction: Float, minK: Int, maxK: Int): Int {
-            val f = fraction.coerceIn(0f, 1f)
-            if (f <= 0f) return minK
-            if (f >= 1f) return maxK
-            val k = minK + (maxK - minK) * f
-            return (Math.round(k / 50f) * 50).coerceIn(minOf(minK, maxK), maxOf(minK, maxK))
-        }
-
-        /** Where [kelvin] sits on the pill, 0 (top) to 1 (bottom). */
-        fun fractionOf(kelvin: Int, minK: Int, maxK: Int): Float =
-            if (maxK == minK) 0.5f else ((kelvin - minK).toFloat() / (maxK - minK)).coerceIn(0f, 1f)
     }
 }
 
@@ -910,12 +784,41 @@ internal class VerticalCoverSliderView(context: Context) : View(context) {
             shown = v.toFloat()
             invalidate()
             onChange?.invoke(v)
+            showBubble()
             dev.glassworks.engine.vitro.ui.VitroAccess.valueChanged(this)
         },
-        commit = { v -> onRelease?.invoke(v) },
+        commit = { v ->
+            bubble?.hide(BUBBLE_AFTER_KEY_MS)
+            onRelease?.invoke(v)
+        },
         // Back to HA's value, caption included (onChange), as a cancelled drag does: nothing is sent.
-        restore = { bound?.let { pct = -1; setPercent(it); onChange?.invoke(it) } },
+        restore = {
+            bubble?.hide()
+            bound?.let { pct = -1; setPercent(it); onChange?.invoke(it) }
+        },
     )
+
+    /** The value beside it while it moves ([SliderBubble]). */
+    var bubble: SliderBubble? = null
+    private val pan = PanStart(this)
+
+    private fun showBubble() {
+        bubble?.show(HaFormat.formatNumberWithUnit(pct, "%"), pct / 100f, SliderBubble.Track.END_HANDLE)
+    }
+
+    private fun cancelDrag() {
+        if (!dragging) return
+        dragging = false
+        bubble?.hide()
+        parent?.requestDisallowInterceptTouchEvent(false)
+        bound?.let { pct = -1; setPercent(it); onChange?.invoke(it) }
+    }
+
+    /** `ha-control-slider`'s `disabled` (an unavailable cover): no drag, key or TalkBack edit. */
+    override fun setEnabled(enabled: Boolean) {
+        super.setEnabled(enabled)
+        if (!enabled) cancelDrag()
+    }
 
     init {
         isFocusable = true
@@ -927,10 +830,10 @@ internal class VerticalCoverSliderView(context: Context) : View(context) {
     }
 
     override fun performAccessibilityAction(action: Int, arguments: android.os.Bundle?): Boolean =
-        access.perform(action, arguments) ?: super.performAccessibilityAction(action, arguments)
+        (if (isEnabled) access.perform(action, arguments) else null) ?: super.performAccessibilityAction(action, arguments)
 
     override fun onKeyDown(keyCode: Int, event: android.view.KeyEvent): Boolean =
-        access.keyDown(keyCode) || super.onKeyDown(keyCode, event)
+        isEnabled && access.keyDown(keyCode) || super.onKeyDown(keyCode, event)
 
     override fun onKeyUp(keyCode: Int, event: android.view.KeyEvent): Boolean =
         access.keyUp(event) || super.onKeyUp(keyCode, event)
@@ -962,6 +865,8 @@ internal class VerticalCoverSliderView(context: Context) : View(context) {
     }
 
     override fun onDetachedFromWindow() {
+        cancelDrag()
+        bubble?.remove()
         animator?.cancel()
         animator = null
         shown = pct.toFloat()
@@ -993,27 +898,29 @@ internal class VerticalCoverSliderView(context: Context) : View(context) {
 
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (!isEnabled) return false
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 parent?.requestDisallowInterceptTouchEvent(true)
                 dragging = true
+                pan.begin(event.x, event.y)
                 trackTo(event.y)
             }
-            MotionEvent.ACTION_MOVE -> trackTo(event.y)
-            MotionEvent.ACTION_UP -> {
+            MotionEvent.ACTION_MOVE -> if (dragging) {
+                trackTo(event.y)
+                if (pan.drags(event.x, event.y)) showBubble()
+            }
+            MotionEvent.ACTION_UP -> if (dragging) {
                 trackTo(event.y)
                 dragging = false
+                bubble?.hide()
                 parent?.requestDisallowInterceptTouchEvent(false)
                 onRelease?.invoke(pct)
                 // TalkBack reads the value the drag left (HA's bind that follows matches it, so it says nothing).
                 dev.glassworks.engine.vitro.ui.VitroAccess.valueChanged(this)
                 performClick()
             }
-            MotionEvent.ACTION_CANCEL -> {
-                dragging = false
-                parent?.requestDisallowInterceptTouchEvent(false)
-                bound?.let { pct = -1; setPercent(it); onChange?.invoke(it) }
-            }
+            MotionEvent.ACTION_CANCEL -> cancelDrag()
         }
         return true
     }

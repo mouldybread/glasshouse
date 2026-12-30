@@ -4,9 +4,12 @@
 
 package dev.glassworks.engine.vitro.cards
 
+import android.graphics.Color
+import android.graphics.Paint
 import android.view.View
 import android.view.ViewGroup
 import android.widget.TextView
+import dev.glassworks.engine.vitro.theme.ResolvedTheme
 import dev.glassworks.engine.vitro.ui.VitroCardContext
 import dev.glassworks.engine.vitro.ui.pageRtl
 import kotlin.math.roundToInt
@@ -32,6 +35,8 @@ internal class CalendarHeader(
     private val next: View,
     private val today: TextView,
     private val group: View,
+    /** How far its exact top sits from its view's, device px: everything in it is placed from there. Read as it lays out. */
+    private val shift: () -> Float = { 0f },
 ) : ViewGroup(ctx.context) {
     private val dp = ctx.dp
     private val btn = ctx.px(32f)
@@ -89,17 +94,30 @@ internal class CalendarHeader(
      */
     private fun titleLines(): Int = (title.measuredHeight / titleLine).roundToInt().coerceAtLeast(1)
 
+    /** Only the title, on the narrow header's line: nobody can use the buttons ([dev.glassworks.engine.vitro.ui.CardScope.lookOnly]). */
+    private val titleOnly = ctx.scope.lookOnly
+
     init {
-        listOf(title, prev, next, today, group).forEach { addView(it) }
+        addView(title)
+        if (!titleOnly) listOf(prev, next, today, group).forEach { addView(it) }
         clipChildren = false
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val a = MeasureSpec.getSize(widthMeasureSpec).toFloat()
         val text = title.text.toString()
-        val maxContent = title.paint.measureText(text)
-        val minContent = text.split(' ').maxOfOrNull { title.paint.measureText(it) } ?: 0f
+        // Its exact widths, 165.35 px for "November" at 1.5x: the buttons start there, and `Paint.measureText` rounds it to 166.
+        val maxContent = CssFlex.width(title)
+        val minContent = text.split(' ').maxOfOrNull { CssFlex.width(title, it) } ?: 0f
         val unspecified = MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED)
+        if (titleOnly) {
+            titleW = kotlin.math.min(a, maxContent)
+            title.measure(MeasureSpec.makeMeasureSpec(kotlin.math.ceil(titleW).toInt(), MeasureSpec.EXACTLY), unspecified)
+            controlsH = titleLines() * titleLine + 2 * H1_MARGIN * dp
+            exactHeight = controlsH
+            measuredAt = MeasureSpec.getSize(widthMeasureSpec)
+            return setMeasuredDimension(a.toInt(), exactHeight.roundToInt())
+        }
         val b = MeasureSpec.makeMeasureSpec(btn, MeasureSpec.EXACTLY)
         prev.measure(b, b)
         next.measure(b, b)
@@ -183,14 +201,16 @@ internal class CalendarHeader(
     override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
         val w = r - l
         val rtl = pageRtl(this)
+        val from = shift()
         fun place(v: View, x: Float, y: Float) {
             val left = (if (rtl) w - x - v.measuredWidth else x).roundToInt()
-            val top = y.roundToInt()
+            val top = (from + y).roundToInt()
             v.layout(left, top, left + v.measuredWidth, top + v.measuredHeight)
         }
         // The title's first line at its exact top (the h1's margin, when the title is the row's tallest): its baseline
         // goes where GeckoView snaps it ([lineBox]'s `gecko`).
         val titleY = (controlsH - titleLines() * titleLine) / 2f
+        if (titleOnly) return place(title, 0f, titleY)
         if (wide) {
             val y = (controlsH - btn) / 2f
             val nav = navWidth()
@@ -228,4 +248,44 @@ internal class CalendarHeader(
         const val WIDE_GROUP = 138f
         const val BUTTON_SPACE = 3.47f
     }
+}
+
+/**
+ * One line of `white-space: nowrap` text: the [line] as wide as its text, from the padding's start, running on past
+ * this box (and the card's edge, which cuts it) when it's wider.
+ */
+internal class NoWrapLine(private val line: TextView) : ViewGroup(line.context) {
+    init {
+        addView(line)
+        clipChildren = false
+        clipToPadding = false
+    }
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        line.measure(MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED), MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED))
+        setMeasuredDimension(MeasureSpec.getSize(widthMeasureSpec), paddingTop + line.measuredHeight + paddingBottom)
+    }
+
+    override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
+        val w = line.measuredWidth
+        val left = if (pageRtl(this)) r - l - paddingStart - w else paddingLeft
+        line.layout(left, paddingTop, left + w, paddingTop + line.measuredHeight)
+    }
+}
+
+/**
+ * What Home Assistant paints behind a calendar's days, over the card: `--ha-card-background` again and again. It shows only
+ * in a theme with see-through cards (#4305), where the days are brighter than the card round them.
+ */
+internal object CalendarSurface {
+    /** Twice: `#calendar` (ha-full-calendar.ts), and FullCalendar's view in it (`--fc-classic-background`, fullcalendar-theme.ts). */
+    fun days(theme: ResolvedTheme): Int {
+        val c = theme.cardBackgroundColor
+        val clear = 1f - Color.alpha(c) / 255f
+        return Color.argb(((1f - clear * clear) * 255f).roundToInt(), Color.red(c), Color.green(c), Color.blue(c))
+    }
+
+    /** `.ha-fc-table-header`: the card's color once more, then [tint], `--table-header-background-color`. */
+    fun weekdays(theme: ResolvedTheme, tint: Int): List<Paint> =
+        listOfNotNull(theme.cardBackgroundColor.takeIf { Color.alpha(it) in 1..254 }, tint).map { c -> Paint(Paint.ANTI_ALIAS_FLAG).apply { color = c } }
 }

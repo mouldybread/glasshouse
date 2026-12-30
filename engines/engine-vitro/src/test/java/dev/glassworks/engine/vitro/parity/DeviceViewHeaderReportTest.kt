@@ -16,6 +16,7 @@ import dev.glassworks.engine.vitro.device.VitroDump
 import dev.glassworks.engine.vitro.data.EntityStore
 import dev.glassworks.engine.vitro.ui.HaGridLayout
 import dev.glassworks.engine.vitro.ui.SectionsViewLayout
+import dev.glassworks.engine.vitro.ui.ViewFooterLayout
 import dev.glassworks.engine.vitro.ui.ViewHeaderLayout
 import dev.glassworks.engine.vitro.ui.VitroView
 import org.json.JSONArray
@@ -66,7 +67,7 @@ class DeviceViewHeaderReportTest {
         val sectionsContainer = HaGridLayout(activity, columns = 1, colGap = 0, rowGap = 0, stretch = false).apply {
             addView(sectionGrid)
         }
-        val layout = SectionsViewLayout(activity, colGap = 16, rowGap = 24, columnMaxPx = 500f, content = sectionsContainer, header = header, sidebar = null)
+        val layout = SectionsViewLayout(activity, colGap = 16f, rowGap = 24, columnMaxPx = 500f, content = sectionsContainer, header = header, sidebar = null)
         vv.addView(layout)
         activity.setContentView(vv)
         val wSpec = View.MeasureSpec.makeMeasureSpec(600, View.MeasureSpec.EXACTLY)
@@ -117,7 +118,6 @@ class DeviceViewHeaderReportTest {
         includeVitroHeaderRegion: Boolean = true,
     ): JSONObject {
         val tmp = Files.createTempDirectory("vitro-view-header-report").toFile()
-        val out = File(tmp, "report").apply { mkdirs() }
         val bDir = File(tmp, "b000").apply { mkdirs() }
         val w = 360; val h = 240; val d = 1f
         val bg = 0xff111111.toInt()
@@ -165,6 +165,11 @@ class DeviceViewHeaderReportTest {
             .put("ready", true).put("stable", true).put("framed", true).put("ms", 100)
             .put("screen", JSONObject().put("w", w).put("h", h).put("density", d))
             .put("dump", JSONObject().put("slots", vitroSlots).put("texts", JSONArray()).put("described", JSONArray()).put("regions", vitroRegs)).toString())
+        return readReport(tmp)
+    }
+
+    private fun readReport(tmp: File): JSONObject {
+        val out = File(tmp, "report").apply { mkdirs() }
         File(tmp, "run-0-of-1.json").writeText(JSONObject().put("screenMs", JSONObject().put("b000", 200)).toString())
         val knownFile = File(tmp, "device-known.json").apply { writeText("{}") }
 
@@ -187,6 +192,57 @@ class DeviceViewHeaderReportTest {
             if (prevKnown == null) System.clearProperty("vitro.device.known") else System.setProperty("vitro.device.known", prevKnown)
             tmp.deleteRecursively()
         }
+    }
+
+    /** A tile ending at y=88 under a footer. The tile crop ends at 96, partway through the footer. */
+    private fun overlappingFooter(visible: String = "71%", omitIcon: Boolean = false): JSONObject {
+        val tmp = Files.createTempDirectory("vitro-footer-text").toFile()
+        val dir = File(tmp, "b000").apply { mkdirs() }
+        File(dir, "batch.json").writeText("""{"id":"b000","cases":["view-sections-footer-scroll"]}""")
+        fun box(x: Int, y: Int, w: Int, h: Int) = JSONObject().put("x", x).put("y", y).put("w", w).put("h", h)
+        fun draw(web: Boolean, name: String, edge: IntArray) {
+            val screen = JSONObject().put("w", 240).put("h", 144).put("density", 1)
+            val footer = box(80, 48, 144, 56)
+            val slots = JSONArray().put(box(16, 32, 192, 56).put("section", 0).put("type", "tile"))
+                .put(JSONObject(footer.toString()).put("section", -1).put("type", "tile"))
+            val region = JSONObject().put("name", "view-footer").put("box", footer).put("color", true)
+            val label = if (web) "71%" else visible
+            val text = JSONObject().put("slot", 1).put("text", label).put("visible", label).put("box", box(108, 78, 24, 15))
+            val dump = JSONObject().put("slots", slots).put("regions", JSONArray().put(region)).put("texts", JSONArray().put(text))
+            File(dir, "$name.json").writeText(JSONObject().put("screen", screen).put("dump", dump).put("ready", true)
+                .put("stable", true).put("framed", true).put("ms", 100).toString())
+            val bmp = Bitmap.createBitmap(240, 144, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(bmp)
+            canvas.drawColor(0xff1c1c1c.toInt())
+            val paint = Paint().apply { color = 0xffc0c0c0.toInt() }
+            if (web || !omitIcon) canvas.drawRect(36f, 48f, 56f, 68f, paint)
+            for (x in listOf(108, 114, 120)) canvas.drawRect(x.toFloat(), 81f, x + 3f, 90f, paint)
+            for ((i, gray) in edge.withIndex()) bmp.setPixel(128 + i % 3, 81 + i / 3, 0xff000000.toInt() or (gray * 0x010101))
+            File(dir, "$name.png").outputStream().use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
+            bmp.recycle()
+        }
+        // Rightmost three columns of the % in run 52396354697, b1629, starting at (316, 427).
+        draw(true, "web", intArrayOf(
+            136, 29, 28, 152, 29, 28, 47, 28, 28, 28, 28, 28, 183, 170, 51,
+            46, 137, 136, 29, 122, 145, 177, 193, 79, 57, 40, 28, 28, 28, 28,
+        ))
+        draw(false, "vitro", intArrayOf(
+            28, 28, 28, 120, 60, 28, 184, 33, 28, 84, 28, 28, 28, 28, 28,
+            178, 179, 82, 94, 87, 177, 76, 68, 184, 189, 187, 117, 47, 50, 29,
+        ))
+        return readReport(tmp).getJSONArray("results").getJSONObject(0)
+    }
+
+    @Test
+    fun theTileUnderAFooterDoesNotJudgeItsLettersAsShapes() {
+        val report = overlappingFooter()
+        assertEquals(report.toString(), "match", report.getString("status"))
+    }
+
+    @Test
+    fun theFooterStillAnswersForItsTextAndTheTileForItsIcon() {
+        assertTrue(overlappingFooter("99%").getJSONArray("checks").toString().contains("text"))
+        assertTrue(overlappingFooter(omitIcon = true).getJSONArray("checks").toString().contains("shape"))
     }
 
     @Test
@@ -215,5 +271,80 @@ class DeviceViewHeaderReportTest {
         assertEquals("regression", missingRow.getString("status"))
         assertTrue("missing header must fail slot count or view-header missing: $missingRow",
             missingRow.getJSONArray("reasons").toString().contains("view-header missing in Vitro"))
+    }
+
+    private fun buildSectionsTreeWithFooter(showFooter: Boolean, footerVisible: Boolean = true): VitroView {
+        val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+        val vv = VitroView(activity, EntityStore(), 0xFF111111.toInt())
+        val sectionGrid = HaGridLayout(activity, columns = 1, colGap = 0, rowGap = 0, stretch = false).apply {
+            addView(FrameLayout(activity).apply {
+                addView(TextView(activity).apply { text = "Hallway light" })
+            })
+        }
+        val sectionsContainer = HaGridLayout(activity, columns = 1, colGap = 0, rowGap = 0, stretch = false).apply {
+            addView(sectionGrid)
+        }
+        val footer = if (showFooter) {
+            val card = FrameLayout(activity).apply {
+                visibility = if (footerVisible) View.VISIBLE else View.GONE
+                addView(TextView(activity).apply { text = "Quick light" })
+            }
+            ViewFooterLayout(activity, card = card, maxWidthPx = 480, padV = 8, fitHeightPx = 56, viewportHeightPx = { 400 })
+        } else null
+        val layout = SectionsViewLayout(activity, colGap = 16f, rowGap = 24, columnMaxPx = 500f, content = sectionsContainer, header = null, sidebar = null, footer = footer)
+        vv.addView(layout)
+        activity.setContentView(vv)
+        vv.measure(View.MeasureSpec.makeMeasureSpec(600, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(400, View.MeasureSpec.EXACTLY))
+        vv.layout(0, 0, 600, 400)
+        return vv
+    }
+
+    @Test
+    fun vitroDumpAndParityViewsEmitViewFooterAsLastSlotAndChromeRegion() {
+        val vv = buildSectionsTreeWithFooter(showFooter = true, footerVisible = true)
+
+        val slots = VitroDump.slots(vv)
+        assertEquals("expected section card slot + footer slot", 2, slots.size)
+        assertEquals(0, slots[0].second)
+        assertEquals("footer slot must have section -1 after section cards", -1, slots[1].second)
+
+        val hostSlots = ParityViews.cardSlots(vv)
+        assertEquals("host ParityViews.cardSlots must include footer slot", 2, hostSlots.size)
+
+        val dump = VitroDump.dump(vv, density = 1f)
+        assertEquals(2, dump.getJSONArray("slots").length())
+        assertEquals(-1, dump.getJSONArray("slots").getJSONObject(1).getInt("section"))
+        val regs = dump.getJSONArray("regions")
+        val vf = (0 until regs.length()).map { regs.getJSONObject(it) }.firstOrNull { it.getString("name") == "view-footer" }
+        assertTrue("VitroDump must emit view-footer chrome region", vf != null)
+        assertTrue("view-footer chrome region must enable color check", vf!!.getBoolean("color"))
+    }
+
+    @Test
+    fun vitroDumpSkipsHiddenOrAbsentViewFooter() {
+        for (vv in listOf(
+            buildSectionsTreeWithFooter(showFooter = false),
+            buildSectionsTreeWithFooter(showFooter = true, footerVisible = false),
+        )) {
+            val slots = VitroDump.slots(vv)
+            assertEquals("only the section card slot should be emitted", 1, slots.size)
+            assertEquals(1, ParityViews.cardSlots(vv).size)
+            val regs = VitroDump.dump(vv, density = 1f).getJSONArray("regions")
+            val hasVf = (0 until regs.length()).any { regs.getJSONObject(it).getString("name") == "view-footer" }
+            assertFalse("hidden/absent footer must not emit view-footer region", hasVf)
+        }
+    }
+
+    @Test
+    fun parityGatesChecksAbsoluteScreenPositionForViewFooter() {
+        val box = intArrayOf(60, 312, 240, 56)
+        val shiftedBox = intArrayOf(60, 320, 240, 56)
+        val px = IntArray(400 * 400) { 0xff1c1c1c.toInt() }
+        val webReg = listOf(ParityGates.ChromeRegion("view-footer", box, checkColor = true))
+        val shiftedReg = listOf(ParityGates.ChromeRegion("view-footer", shiftedBox, checkColor = true))
+        // Even if slot 0 and view-footer shifted together by 8 px, screenPos must catch the absolute shift.
+        val res = ParityGates.compareChromeRegions(webReg, shiftedReg, box, shiftedBox, px, 400, 400, px, 400, 400, 1f)
+        assertEquals("view-footer", res.posName)
+        assertTrue("absolute shift must be reported (>= 8 px), got ${res.maxPos}", res.maxPos >= 8.0)
     }
 }

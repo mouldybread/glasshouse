@@ -100,11 +100,16 @@ class ThemeDefaultsTest {
 
     @Test
     fun aColorFunctionOutsideTheParserKeepsTheDarkPageDefault() {
-        for (value in listOf("rgb(50 90 170)", "rgb(225 225 225 / .87)", "hsl(0 0% 88%)", "light-dark(white, black)")) {
+        for (value in listOf("oklch(0.7 0.15 180)", "color(srgb 1 0 0)", "light-dark(white, black)")) {
             val t = theme("""{"primary-text-color":"$value"}""", dark = true)
             assertEquals(value, 0xFFE1E1E1.toInt(), t.primaryTextColor)
             assertEquals(value, t.primaryTextColor, t.color("primary-text-color"))
         }
+        assertEquals("a mix is read (#4069)", 0xFF800080.toInt(), theme("""{"primary-text-color":"color-mix(in srgb, red, blue)"}""", dark = true).primaryTextColor)
+        // Space-separated rgb()/hsl() and hwb() are now parsed directly (#3373).
+        assertEquals(0xFF325AAA.toInt(), theme("""{"primary-text-color":"rgb(50 90 170)"}""", dark = true).primaryTextColor)
+        assertEquals(0xDEE1E1E1.toInt(), theme("""{"primary-text-color":"rgb(225 225 225 / .87)"}""", dark = true).primaryTextColor)
+        assertEquals(0xFFE0E0E0.toInt(), theme("""{"primary-text-color":"hsl(0 0% 88%)"}""", dark = true).primaryTextColor)
     }
 
     @Test
@@ -181,17 +186,23 @@ class ThemeDefaultsTest {
     fun everyIndirectColorReadHasAKnownSource() {
         // Count by file and receiver so even another call through the same helper needs its names checked below.
         val indirect = Regex("""(?:\b(\w+)\s*)?\.\s*color\s*\((?!\s*"[a-z0-9_-]+"\s*[,)])""")
+        val forwarded = Regex("""(?<!fun VitroCardContext\.)\bliveColor\s*\((?!\s*"[a-z0-9_-]+"\s*\))""")
         val calls = sources().flatMap { file ->
-            indirect.findAll(file.readText()).map { file.name + "/" + it.groupValues[1] }
+            val source = file.readText()
+            assertTrue("Pass a literal name to liveColor in ${file.name}", !forwarded.containsMatchIn(source))
+            indirect.findAll(source).map { file.name + "/" + it.groupValues[1] }
         }.groupingBy { it }.eachCount()
         val known = mapOf(
-            "CameraStreamInfo.kt/theme" to 1, "CardSurface.kt/theme" to 1, "ErrorCard.kt/theme" to 1,
+            // The single forwarding call, with its arguments checked above and collected below.
+            "LiveColors.kt/theme" to 1,
+            "CameraStreamInfo.kt/theme" to 1, "CardSurfaceStyling.kt/theme" to 1, "ErrorCard.kt/theme" to 1,
             "HaButton.kt/theme" to 1, "HaHistory.kt/theme" to 1, "HaSwitchView.kt/theme" to 1,
-            "HomeAdminCards.kt/theme" to 1, "ThemeResolver.kt/ThemeDefaults" to 2,
+            "EnergyChart.kt/theme" to 1, "HomeAdminCards.kt/theme" to 1, "ThemeResolver.kt/ThemeDefaults" to 2,
             // The card CSS parser and the graph's series colors have the same method name.
             "BarCard.kt/ButtonCardCss" to 2, "CustomButtonCard.kt/ButtonCardCss" to 1,
+            "ClockWeatherListGrid.kt/ButtonCardCss" to 1, "LegacyWeatherCard.kt/ButtonCardCss" to 1,
             "MiniGraphCompat.kt/ButtonCardCss" to 2, "MiniGraphCard.kt/ButtonCardCss" to 1,
-            "MoreInfoScrim.kt/ButtonCardCss" to 1, "MiniGraphCard.kt/colors" to 6,
+            "MoreInfoScrim.kt/ButtonCardCss" to 1,
         )
         assertEquals("Cover new indirect reads in everyColorVitroReadsHasADefault", known, calls)
     }
@@ -200,13 +211,16 @@ class ThemeDefaultsTest {
     fun everyColorVitroReadsHasADefault() {
         // Literal calls, including activeColor's bare calls in ThemeResolver, and the names that reach
         // `color()` through a variable (#3093): HaSwitchView's `pick(var, token)`, HaButton's `v(name)`, the history
-        // card's `ModeConfig` colors, the admin cards' `Kind` and the error card's `HaErrorSeverity` colors.
+        // card's `ModeConfig` colors, the energy charts' `EnergyColor` and their sources' colors, the admin cards' `Kind` and the error card's `HaErrorSeverity` colors.
         val reads = listOf(
-            Regex("""\.\s*color\s*\(\s*"([a-z0-9_-]+)"\s*[,)]"""),
+            Regex("""(?:\.\s*color|\bliveColor)\s*\(\s*"([a-z0-9_-]+)"\s*[,)]"""),
             Regex("""\bcolorOf\("([a-z0-9_-]+)"\)"""),
             Regex("""\bpick\("[a-z0-9_-]+",\s*"([a-z0-9_-]+)"\)"""),
             Regex("""\bModeConfig\("[^"]*",\s*"[^"]*",\s*"([a-z0-9_-]+)""""),
             Regex("""^\s*[A-Z_]+\("[^"]*",\s*"mdi:[^"]*",\s*"([a-z0-9_-]+-color)"""", RegexOption.MULTILINE),
+            Regex("""\bEnergyColor\("--([a-z0-9_-]+)""""),
+            Regex("""\b[A-Z_]+\("[a-z_]+",\s*"--([a-z0-9_-]+)""""),
+            Regex(""""[a-z_]+" to "--([a-z0-9_-]+)""""),
             Regex("""^\s*[A-Z_]+\("mdi:[^"]*",\s*"([a-z0-9_-]+-color)"\)""", RegexOption.MULTILINE),
         )
         // A bare `color("…")` is the theme's only where these files define it so (BubbleCard's reads the card's own).
@@ -221,7 +235,7 @@ class ThemeDefaultsTest {
                 all.asSequence().flatMap { r -> r.findAll(text).map { it.groupValues[1] } }
             }
             .toSortedSet()
-        for (indirect in listOf("ha-color-fill-disabled-quiet-resting", "state-climate-heat-color", "info-color", "error-color", "card-background-color", "state-person-home-color")) {
+        for (indirect in listOf("ha-color-fill-disabled-quiet-resting", "state-climate-heat-color", "info-color", "error-color", "card-background-color", "state-person-home-color", "energy-battery-in-color", "history-unknown-color")) {
             assertTrue("the scan finds $indirect", indirect in names)
         }
         assertTrue("the scan finds the reads", names.size > 40)
