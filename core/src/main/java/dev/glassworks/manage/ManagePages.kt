@@ -79,7 +79,7 @@ ${if (problem != null) """<p class="err">${esc(problem)}</p>""" else ""}
     private fun nav(s: PanelStatus, current: String, viewer: Viewer): String {
         fun item(path: String, title: String, chip: String = "", grey: Boolean = false) =
             """<a class="ni${if (path == current) " on" else ""}${if (grey) " grey" else ""}" href="${esc(path)}"${if (path == current) " aria-current=\"page\"" else ""}><span class="nt">${esc(title)}</span>$chip</a>"""
-        fun pane(p: SettingsNav.Item) = item("/" + p.id, p.title, p.state?.let(::navDot).orEmpty(), grey = p.state?.kind == PaneState.Kind.CANT_RUN)
+        fun pane(p: SettingsNav.Item) = item(jump(p.id), p.title, p.state?.let(::navDot).orEmpty(), grey = p.state?.kind == PaneState.Kind.CANT_RUN)
         // The panel's sidebar (settingsNav), with the Security page this surface adds; each pane's status dot at
         // the row's end, as on the panel (maintainer 2026-11-15: one look).
         val n = settingsNav(s.sections, s.panes, OWN_PAGES)
@@ -87,9 +87,9 @@ ${if (problem != null) """<p class="err">${esc(problem)}</p>""" else ""}
             """<details class="off"${if (n.off.any { "/" + it.id == current }) " open" else ""}><summary>${esc(manageText("manage.nav.off", "count" to n.off.size))}</summary>${n.off.joinToString("") { pane(it) }}</details>"""
         return """<div class="brand">${PageShell.mark(Look.DONE, "bm")}<div><b>${esc(s.name)}</b><small>${esc(if (s.name == "Glasshouse") s.frame else "Glasshouse · ${s.frame}")}</small></div></div>
 <nav>${item("/", manageText("manage.nav.overview"))}""" +
-            (if (n.panel.isNotEmpty()) """<h3>${esc(manageText("manage.nav.panel"))}</h3>${n.panel.joinToString("") { item("/" + it.id, it.title) }}""" else "") +
+            (if (n.panel.isNotEmpty()) """<h3>${esc(manageText("manage.nav.panel"))}</h3>${n.panel.joinToString("") { item(jump(it.id), it.title) }}""" else "") +
             (if (n.panes.isNotEmpty() || n.off.isNotEmpty()) "<h3>${esc(manageText("manage.nav.panes"))}</h3>$panes" else "") +
-            """<h3>${esc(manageText("manage.nav.system"))}</h3>${n.system.joinToString("") { item("/" + it.id, it.title) }}</nav>
+            """<h3>${esc(manageText("manage.nav.system"))}</h3>${n.system.joinToString("") { item(if (it.id in OWN_PAGES) "/" + it.id else jump(it.id), it.title) }}</nav>
 ${foot(viewer)}"""
     }
 
@@ -141,7 +141,7 @@ ${foot(viewer)}"""
             if (t.href != null) """<a class="tile" href="${esc(t.href)}">$inner</a>""" else """<div class="tile">$inner</div>"""
         }
         val panes = s.panes.joinToString("") { p ->
-            """<a class="row" href="/${esc(p.id)}"><div><b>${esc(p.title)}</b><span>${esc(p.state.statusDetail)}</span></div>${chip(p.state)}<i class="chev" aria-hidden="true">›</i></a>"""
+            """<a class="row" href="${esc(jump(p.id))}"><div><b>${esc(p.title)}</b><span>${esc(p.state.statusDetail)}</span></div>${chip(p.state)}<i class="chev" aria-hidden="true">›</i></a>"""
         }
         val buttons = OverviewAction.entries.joinToString("") { a ->
             action(v, "/action/${a.key}", a.label) + if (a == OverviewAction.RESTART && actions.canReboot) action(v, "/action/reboot", manageText("manage.overview.reboot")) else ""
@@ -150,7 +150,22 @@ ${foot(viewer)}"""
 <p class="meta${if (s.legacy) " lgm" else ""}">${esc(manageText("manage.overview.uptime", "version" to s.version, "duration" to duration(s.uptimeMs)))}${if (s.legacy) LEGACY_CHIP else ""}</p></div><div class="acts">$buttons</div></section>
 <section class="tiles">$tiles</section>""" +
             (if (s.panes.isNotEmpty()) """<section class="card list"><div class="lh"><b>${esc(manageText("manage.nav.panes"))}</b><span>${esc(panesSummary(s.panes))}</span></div>$panes</section>""" else "")
-        return frame(s, "/", manageText("manage.nav.overview"), v, main, notice)
+        return frame(s, "/", manageText("manage.nav.overview"), v, main + everySection(s, v), notice)
+    }
+
+    /**
+     * Every section under the Overview, in the nav's order, each under its own anchor: the nav jumps there rather than
+     * opening a page per section. A section's dialogs, problems and live view still open at its own path.
+     */
+    private fun everySection(s: PanelStatus, v: Viewer): String {
+        val n = settingsNav(s.sections, s.panes, OWN_PAGES)
+        return (n.panel + n.panes + n.off + n.system).filter { it.id !in OWN_PAGES }.joinToString("") { item ->
+            val pane = s.panes.firstOrNull { (it.sectionId ?: it.id) == item.id }
+            val sec = s.sections.firstOrNull { it.id == item.id }
+            val id = pane?.id ?: item.id
+            """<div class="sect" id="${anchorOf(id)}">""" +
+                section(s, v, "/$id", pane?.title ?: item.title, pane?.state, sec, pane?.links.orEmpty(), onePage = true) + "</div>"
+        }
     }
 
     /**
@@ -163,7 +178,7 @@ ${foot(viewer)}"""
      */
     fun section(s: PanelStatus, v: Viewer, path: String, title: String, state: PaneState?, sec: SettingsSection?,
                 links: List<Pair<String, String>> = emptyList(), dialog: Dialog? = null, problem: String? = null, restart: Boolean = false,
-                notice: String? = null, problemSee: String? = null, paused: Boolean = false): String {
+                notice: String? = null, problemSee: String? = null, paused: Boolean = false, onePage: Boolean = false): String {
         val heading = sec?.heading ?: title
         val why = sec?.let { runCatching { it.unavailable() }.getOrNull() }
         val master = sec?.master?.takeIf { why == null }?.let { m -> toggle(v, sec.id, SettingsChange.MASTER, m, heading) }.orEmpty()
@@ -180,7 +195,7 @@ ${foot(viewer)}"""
         val live = follows != null
         val lines = listOfNotNull(
             why?.let { """<p class="sub">${esc(manageText("manage.section.unavailable", "it" to it))}</p>""" },
-            if (follows == null) null else if (paused) """<p class="sub">${esc(livePaused(follows))} <a href="${esc(path)}">${esc(manageText("manage.live.resume"))}</a></p>"""
+            if (follows == null || onePage) null else if (paused) """<p class="sub">${esc(livePaused(follows))} <a href="${esc(path)}">${esc(manageText("manage.live.resume"))}</a></p>"""
                 else """<p class="sub">${esc(liveOn(follows))} <a href="${esc(path)}?$LIVE_PARAM=off">${esc(manageText("manage.live.pause"))}</a></p>""",
             problem?.let { """<p class="err" role="alert">${see(it, problemSee)}</p>""" },
             if (restart) """<div class="banner"><i class="dot work"></i><span>${esc(manageText("manage.section.restartHint"))}</span>${action(v, "/action/restart", manageText("manage.section.restart"), "pill primary")}</div>""" else null,
@@ -191,6 +206,7 @@ ${foot(viewer)}"""
         val more = if (off || links.isEmpty()) "" else """<section class="card list">${links.joinToString("") { (label, href) ->
             """<a class="row" href="${esc(href)}"><div><b>${esc(label)}</b></div><i class="chev" aria-hidden="true">›</i></a>""" }}</section>"""
         val overlay = if (dialog != null && sec != null) dialog(v, path, sec, dialog) else ""
+        if (onePage) return head + lines + card + more
         val reload = if (live && !paused && overlay.isEmpty()) """<meta http-equiv="refresh" content="$LIVE_RELOAD_S;url=${esc(path)}">""" else ""
         return frame(s, path, title, v, head + lines + card + more, notice, overlay, reload)
     }
@@ -257,7 +273,7 @@ ${foot(viewer)}"""
             // Another section's page opens here as on the panel; what the link opens, its twin under its title (#518).
             // Only another app (Android's settings, the licences) is on the panel alone: say so, rather than drop the row.
             is SettingsItem.Link -> item.section?.let { id ->
-                """<a class="row" href="/${esc(id)}"><div><b>${esc(item.title)}</b>${if (item.detail.isNotEmpty()) "<span>${esc(item.detail)}</span>" else ""}</div><i class="chev" aria-hidden="true">›</i></a>"""
+                """<a class="row" href="${esc(jump(id))}"><div><b>${esc(item.title)}</b>${if (item.detail.isNotEmpty()) "<span>${esc(item.detail)}</span>" else ""}</div><i class="chev" aria-hidden="true">›</i></a>"""
             } ?: SettingsChange.twinOf(item).takeIf { it.isNotEmpty() }?.let { group(v, path, section, item, item.title, it, prefix) }
                 ?: row(item.title, item.detail, right = ON_THE_PANEL, dim = item.detail.isEmpty())
             is SettingsItem.Group -> group(v, path, section, item, item.title, item.items, prefix)
@@ -551,6 +567,12 @@ ${ownCard(v, s, "log")}<section class="card logs">$rows</section>"""
         /** The Security page's id; the core's section of that id draws on it ([security]). */
         const val SECURITY = "security"
 
+        /** A section's anchor on the one page; `s-` keeps it apart from the item rows' anchors. */
+        fun anchorOf(id: String) = "s-$id"
+
+        /** Where the nav sends a section: its anchor on the one page. */
+        fun jump(id: String) = "/#" + anchorOf(id)
+
         /** Disables Manage → Security submit buttons while a frame-agent ADB action is in flight. */
         const val SECURITY_SCRIPT = "/manage/js/security.js"
 
@@ -597,6 +619,7 @@ ${ownCard(v, s, "log")}<section class="card logs">$rows</section>"""
             """<span class="tip" id="lgtip" role="tooltip">${esc(manageText("manage.overview.legacy"))}</span></span>"""
 
         val MANAGE_CSS = """body{display:block}
+.sect{margin-top:44px;scroll-margin-top:20px}
 .dot{display:inline-block;width:8px;height:8px;border-radius:50%;flex:none;background:var(--faint)}.dot.ok{background:var(--green)}.dot.work{background:var(--amber)}.dot.bad{background:var(--rose)}.dot.off{background:var(--faint)}
 .side{position:fixed;inset:0 auto 0 0;width:280px;padding:28px 18px;border-right:1px solid var(--edge);display:flex;flex-direction:column;overflow:auto}
 .brand{display:flex;gap:14px;align-items:center;padding:0 12px 26px}.brand .bm{width:34px;height:34px;flex:none}.brand b{display:block;font-size:18px;font-weight:500}.brand small{color:var(--muted);font-size:14px}
