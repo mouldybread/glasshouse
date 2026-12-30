@@ -28,6 +28,7 @@ import dev.glassworks.i18n.PanelLanguage
 import dev.glassworks.engine.PageHost
 import dev.glassworks.engine.PagePort
 import dev.glassworks.engine.TrustedPages
+import dev.glassworks.engine.hideBars
 import dev.glassworks.pane.applyFrom
 import dev.glassworks.pane.intentExtras
 import dev.glassworks.pane.permissionsToAsk
@@ -270,7 +271,7 @@ open class MainActivity : Activity() {
         handler.post(setupTick)
         // The app's upkeep on each start (the S1's direct-boot splash).
         Thread({ runtime.app.activityStarted(applicationContext) }, "glassworks-boot-splash").start()
-        hideSystemUi()
+        window.hideBars()
         // Service.onCreate shares this looper. Finish opening the engine before requesting a timed start.
         KioskService.start(this)
     }
@@ -813,32 +814,20 @@ open class MainActivity : Activity() {
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        if (hasFocus) hideSystemUi()
+        if (hasFocus) window.hideBars()
     }
 
     override fun onResume() {
         super.onResume()
         resumed = true
         VitroSentinel.checkStable() // a start that slept past Vitro's crash window is a stable one
-        hideSystemUi()
+        window.hideBars()
         requestRuntimePermissions() // at start, and what was turned on while another screen was in front
     }
 
     override fun onPause() {
         resumed = false
         super.onPause()
-    }
-
-    @Suppress("DEPRECATION")
-    private fun hideSystemUi() {
-        if (!Platform.hideSystemBarsWithInsets(window)) {
-            window.decorView.systemUiVisibility = (View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
-                or View.SYSTEM_UI_FLAG_LAYOUT_STABLE
-                or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
-                or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
-                or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
-                or View.SYSTEM_UI_FLAG_FULLSCREEN)
-        }
     }
 
     // ---- hidden settings gesture (doesn't consume the touch)
