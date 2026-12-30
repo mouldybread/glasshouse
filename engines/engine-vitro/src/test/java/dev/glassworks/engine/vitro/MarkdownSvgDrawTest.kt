@@ -38,6 +38,32 @@ class MarkdownSvgDrawTest {
         return bmp
     }
 
+    /** Up to Android 11 a path of one `addRect` box is drawn in whole units of the picture, before it's scaled up (#4248). */
+    @Test
+    @Config(sdk = [29, 34])
+    fun aBoxWithFractionsIsDrawnWhereItSays() {
+        val bmp = draw("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 2 2'><rect x='0.5' y='0.5' width='1' height='1' fill='#000'/></svg>")
+        for (at in listOf(27, 50, 72)) assertEquals("inside, $at", Color.BLACK, bmp.getPixel(at, at))
+        for (at in listOf(20, 80)) assertEquals("outside, $at", Color.WHITE, bmp.getPixel(at, at))
+        // Its outline too: 0.2 wide round the same box, so from 20 to 30 px.
+        val line = draw("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 2 2'><rect x='0.5' y='0.5' width='1' height='1' fill='none' stroke='#000' stroke-width='0.2'/></svg>")
+        assertEquals("on the outline", Color.BLACK, line.getPixel(25, 50))
+        assertEquals("inside it", Color.WHITE, line.getPixel(50, 50))
+    }
+
+    @Test
+    fun textBetweenTagsAndQuotedAngleBracketsSurviveTheScan() {
+        val root = "<svg viewBox='0 0 100 100'>"
+        val text = "<text x='3' y='40' font-size='18'>A &amp; B</text>"
+        val rect = "<rect y='60' width='100' height='40' fill='red'/>"
+        val expected = draw(root + text + rect + "</svg>")
+        val actual = draw(root + "<!-- gap -->" + text.replace("A &amp; B", "A &#38; B") +
+            "<g id='a>b'>" + rect + "</g></svg>")
+        assertTrue(expected.sameAs(actual))
+        assertEquals(Color.RED, actual.getPixel(50, 80))
+        assertTrue((0 until 50).any { y -> (0 until 100).any { x -> actual.getPixel(x, y) != Color.WHITE } })
+    }
+
     @Test
     fun aGroupsOpacityAppliesToTheGroupAsAWhole() {
         // Two overlapping black squares in a half-opaque group: one 50% grey where they overlap, not a darker one.

@@ -32,7 +32,7 @@ internal fun VitroRender.horizontalBounds(vt: VitroText, start: Int, end: Int): 
     return (origin + left) / density.toDouble() to (origin + right) / density.toDouble()
 }
 
-internal data class TextMatch(val run: VitroText, val start: Int, val elided: Boolean)
+internal data class TextMatch(val run: VitroText, val start: Int, val elided: Boolean, val length: Int)
 
 /** Compare the aligned edge of a whole label, or remove just the advance difference of an inline
  * prefix. Its translation still counts against the suffix. A clipped or wrapped range has no such anchor. */
@@ -103,7 +103,7 @@ private fun TextCheck.changedRow(runs: List<TextCheck>, resize: Double): Boolean
     }
 }
 
-/** There is no reference for the new neighbours' spacing after a split or join (#3399). */
+/** Only a flow with independent spacing rules (see [LegendPositions]) can judge these in their new rows. */
 internal fun ParityMeasure.reflowedRows(): Set<TextCheck> = buildSet {
     for (slot in 0 until minOf(slotsHa, slotsVitro)) {
         val resize = vitroSlots[slot].h - haSlots[slot].h
@@ -113,17 +113,62 @@ internal fun ParityMeasure.reflowedRows(): Set<TextCheck> = buildSet {
     }
 }
 
-/** Pair runs before judging their metrics. Each slot has its own search cursors. */
+/** Whether [hit] shows [text] about where HA does: its font size to a CSS px, and its row. */
+private fun VitroRender.near(text: RefText, hit: TextMatch): Boolean {
+    val vt = hit.run
+    val (_, center, size) = rangeMetrics(vt, vt.offsets[hit.start], vt.offsets[hit.start + hit.length - 1])
+    return abs(size - text.size) <= 1.0 && abs(center - slots[text.slot].y - (text.box.y + text.box.h / 2)) <= POSITION_LIMIT
+}
+
+/**
+ * What each slot draws on a canvas, by its description, as words HA's texts use up: one "22.0 °C" on a thermostat's dial
+ * stands for one "22", one ".0" and one "°C" of HA's, never for a second label that reads the same.
+ */
+internal class CanvasTexts(private val described: Map<Int, List<String>>) {
+    private val used = HashMap<Pair<Int, Int>, BooleanArray>()
+
+    /** Uses up the first copy of [needle] left in [slot]'s descriptions; false when none is. */
+    fun take(slot: Int, needle: String): Boolean {
+        described[slot].orEmpty().forEachIndexed { i, text ->
+            val spent = used.getOrPut(slot to i) { BooleanArray(text.length) }
+            var at = indexOfFolded(text, needle, whole = standalone(needle))
+            while (at >= 0) {
+                val range = at until at + needle.length
+                if (range.none { spent[it] }) {
+                    range.forEach { spent[it] = true }
+                    return true
+                }
+                at = indexOfFolded(text, needle, at + 1, whole = standalone(needle))
+            }
+        }
+        return false
+    }
+}
+
+/**
+ * Pair runs before judging their metrics. Each slot has its own search cursors. [described] is what each slot draws on a
+ * canvas: a thermostat's dial says "22", ".0" and "°C", and so does the target's "22.0 °C" under it, the one run a view
+ * holds. HA's dial texts, which come first, are left to the canvas where that run is nowhere near them and another HA
+ * text it is near holds the same words (#3338), once for each copy the canvas has ([CanvasTexts]). With no such text the
+ * run stays theirs, and fails for its place.
+ */
 internal fun matchTexts(
     render: VitroRender, haSlots: List<CssRect>, texts: List<RefText>, needles: List<String>,
-    runs: Map<Int, List<VitroText>>,
+    runs: Map<Int, List<VitroText>>, described: Map<Int, List<String>> = emptyMap(),
 ): Map<Int, TextMatch> = buildMap {
     val copies = wholeLabels(render, haSlots, texts, needles, runs)
     val nonblank = texts.indices.filter { needles[it].isNotEmpty() }
     for ((slot, indices) in nonblank.groupBy { texts[it].slot }) {
         val candidates = runs[slot] ?: continue
+        fun elsewhere(i: Int, hit: TextMatch): Boolean {
+            val needle = needles[i]
+            return !render.near(texts[i], hit) && indices.any { j ->
+                j != i && indexOfFolded(needles[j], needle) >= 0 && render.near(texts[j], hit)
+            }
+        }
         fun assign(split: Set<Int> = emptySet()): Map<Int, TextMatch> = buildMap {
             val used = HashMap<VitroText, Int>()
+            val canvas = CanvasTexts(described)
             for (i in indices) {
                 val copy = copies[i]?.takeUnless { it in used }
                 val search = when {
@@ -132,8 +177,11 @@ internal fun matchTexts(
                     else -> candidates
                 }
                 val clamp = haCuts(texts[i], haSlots.getOrNull(slot)) || texts[i].shown != null
-                val match = firstMatch(render, texts[i], search, used, needles[i], clamp) ?: continue
-                used[match.run] = match.start + needles[i].length
+                val match = firstMatch(render, texts[i], search, used, needles[i], clamp)
+                // A text only the canvas can hold uses its copy up too, so a later label can't borrow it.
+                if ((match == null || elsewhere(i, match)) && canvas.take(slot, needles[i])) continue
+                if (match == null) continue
+                used[match.run] = match.start + match.length
                 put(i, match)
             }
         }
@@ -166,7 +214,7 @@ private fun firstMatch(
     val slot = text.slot
     fun match(vt: VitroText, idx: Int): TextMatch {
         val cut = !haClamps && ParityViews.elided(vt, vt.offsets[idx], vt.offsets[idx + needle.length - 1] + 1)
-        return TextMatch(vt, idx, cut)
+        return TextMatch(vt, idx, cut, needle.length)
     }
     var elided: TextMatch? = null
     for (exact in listOf(true, false)) {
@@ -179,6 +227,21 @@ private fun firstMatch(
         }
     }
     if (elided != null) return elided
+
+    // A canvas-drawn view cut with TextUtils.ellipsize (PictureStateBadge: "Temperat…") holds the literal ellipsis
+    // instead of the uncut needle, so match it against a clipped HA text by its prefix (#3441).
+    if (haClamps) {
+        for (exact in listOf(true, false)) {
+            for (vt in candidates) {
+                if ((used[vt] ?: 0) != 0 || !vt.normalized.endsWith('…')) continue
+                val stem = vt.normalized.removeSuffix("…").trimEnd()
+                if (stem.isEmpty() || !needle.startsWith(stem, ignoreCase = !exact)) continue
+                if (ParityCompare.shows(render, vt, vt.offsets[0], vt.offsets[vt.normalized.lastIndex] + 1, render.slots[slot], render.slotViews[slot])) {
+                    return TextMatch(vt, 0, elided = false, length = vt.normalized.length)
+                }
+            }
+        }
+    }
 
     for (vt in candidates) {
         val idx = belowViewport(render, text, vt, needle, used[vt] ?: 0)

@@ -82,10 +82,13 @@ internal class SheetSwipeRecognizer(private val density: Float) {
  * | HA | Vitro |
  * |---|---|
  * | `ha-control-slider`, `ha-slider`, `volume-slider-container` | [VerticalSliderPillView], [ColorTempSliderView], [SeekBar] |
- * | `ha-control-switch` | [VerticalTogglePillView] |
+ * | `ha-slider` in a number's row or under a light's wheel | tagged |
+ * | `ha-control-switch` | [VerticalTogglePillView]; [HaControlSwitchView] is tagged |
  * | `ha-control-circular-slider` | [ThermostatDialView] |
- * | `ha-state-control-cover` | [VerticalCoverSliderView] |
+ * | `ha-state-control-cover` | [VerticalCoverSliderView]; [CoverControlView] is tagged |
  * | `ha-hs-color-picker` | [RgbColorWheelView] |
+ * | `.forecast`, `.camera-player-zoomed` | tagged; [CameraPlayerOverlay] only while it's zoomed in |
+ * | `ha-control-slider` on a card | tagged ([SliderAccess.lockSheet]) |
  * | `ha-chart-base` | [ChartView] |
  * | `ha-more-info-control-select-container`, and anything else tagged `vitro_sheet_swipe_locked` | [selectContainer] |
  */
@@ -128,6 +131,8 @@ internal class SheetDrag(
     dp: Float,
     private val dismiss: () -> Unit,
 ) {
+    /** Called only once the panel is at rest. Another drag cancels a pending snap-back. */
+    var onSettled: (() -> Unit)? = null
     private val swipe = SheetSwipeRecognizer(dp)
     private val touchSlop = android.view.ViewConfiguration.get(panel.context).scaledTouchSlop
 
@@ -203,6 +208,7 @@ internal class SheetDrag(
     private fun snapBack() {
         panel.animate().cancel()
         panel.animate().translationY(0f).setDuration(SheetSwipeRecognizer.SNAP_BACK_MS)
-            .setInterpolator(android.view.animation.PathInterpolator(0f, 0f, 0.58f, 1f)).start()
+            .setInterpolator(android.view.animation.PathInterpolator(0f, 0f, 0.58f, 1f))
+            .withEndAction { onSettled?.invoke() }.start()
     }
 }

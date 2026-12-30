@@ -5,6 +5,7 @@
 package dev.glassworks.engine.vitro
 
 import dev.glassworks.engine.vitro.cards.MarkdownInline
+import dev.glassworks.engine.vitro.theme.CardModClasses
 import dev.glassworks.engine.vitro.theme.CardModStyle
 import dev.glassworks.engine.vitro.theme.ResolvedTheme
 import dev.glassworks.engine.vitro.theme.CssBackground
@@ -12,6 +13,7 @@ import dev.glassworks.engine.vitro.theme.ThemeBackground
 import dev.glassworks.engine.vitro.theme.ProfileTheme
 import dev.glassworks.engine.vitro.theme.ThemeCatalog
 import dev.glassworks.engine.vitro.theme.ThemeResolver
+import dev.glassworks.engine.vitro.theme.ViewImageBackground
 import org.json.JSONObject
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -342,10 +344,12 @@ class ThemeResolverTest {
         assertEquals(argb(0x80FFFFFF), ThemeResolver.parseColor("hsla(0, 0%, 100%, 0.5)"))
         assertEquals(argb(0xFF336699), ThemeResolver.parseColor("hsl(210deg, 50%, 40%)"))
         assertEquals(argb(0xFFFF0000), ThemeResolver.parseColor("hsl(360, 100%, 50%)")) // hue wraps
+        // CodeRabbit's #3417 review: a hue too big for a double is no color, where NaN reached roundToInt and threw.
+        assertEquals(null, ThemeResolver.parseColor("hsl(1${"0".repeat(400)}, 100%, 50%)"))
     }
 
     @Test
-    fun cardModUsesCssNamedColorsWithoutChangingTheHomeAssistantPalette() {
+    fun cardModUsesCssNamedColors() {
         val style = ThemeResolver.parseCardMod(
             "ha-card { background: var(--ink); color: red; border: 2px solid RebeccaPurple }",
             mapOf("ink" to "papayawhip"),
@@ -353,7 +357,6 @@ class ThemeResolverTest {
         assertEquals(argb(0xFFFFEFD5), style.backgroundColor)
         assertEquals(argb(0xFFFF0000), style.textColor)
         assertEquals(argb(0xFF663399), style.borderColor)
-        assertEquals(argb(0xFFF44336), ThemeResolver.parseColor("red"))
         assertNull(ThemeResolver.parseCardMod("ha-card { background: amber }").backgroundColor)
     }
 
@@ -398,13 +401,15 @@ class ThemeResolverTest {
     }
 
     @Test
-    fun parseColorReadsNamedColors() {
-        assertEquals(argb(0xFFF44336), ThemeResolver.parseColor("red"))
+    fun parseColorReadsTheBrowsersNames() {
+        assertEquals(argb(0xFFFF0000), ThemeResolver.parseColor("red"))
         assertEquals(argb(0xFFFFFFFF), ThemeResolver.parseColor("WHITE"))
         assertEquals(argb(0xFF000000), ThemeResolver.parseColor("black"))
         assertEquals(0, ThemeResolver.parseColor("transparent"))
         assertEquals(ThemeResolver.parseColor("gray"), ThemeResolver.parseColor("grey"))
-        assertEquals(argb(0xFF2196F3), ThemeResolver.parseColor(" Blue "))
+        assertEquals(argb(0xFF0000FF), ThemeResolver.parseColor(" Blue "))
+        assertEquals(argb(0xFFDC143C), ThemeResolver.parseColor("crimson"))
+        assertNull("a name of Home Assistant's palette only", ThemeResolver.parseColor("amber"))
     }
 
     @Test
@@ -437,18 +442,33 @@ class ThemeResolverTest {
     @Test
     fun backgroundColorIsSolid() {
         assertEquals(ThemeBackground.Solid(argb(0xFF112233)), ThemeResolver.parseBackground("#112233", 0))
-        assertEquals(ThemeBackground.Solid(argb(0xFFF44336)), ThemeResolver.parseBackground("red", 0))
+        assertEquals(ThemeBackground.Solid(argb(0xFFFF0000)), ThemeResolver.parseBackground("red", 0))
     }
 
     @Test
     fun backgroundUrlIsAnImageWithTheFallbackColor() {
-        assertEquals(ThemeBackground.ImageUrl("/local/bg.jpg", 0x22), ThemeResolver.parseBackground("url('/local/bg.jpg') center / cover", 0x22))
-        assertEquals(ThemeBackground.ImageUrl("/local/bg.png", 0x22), ThemeResolver.parseBackground("""url("/local/bg.png")""", 0x22))
-        assertEquals(ThemeBackground.ImageUrl("/local/bg.webp", 0x22), ThemeResolver.parseBackground("url(/local/bg.webp)", 0x22))
-        assertEquals(
-            ThemeBackground.ImageUrl("http://192.0.2.10:8123/local/bg.jpg", 0x22),
-            ThemeResolver.parseBackground("URL( 'http://192.0.2.10:8123/local/bg.jpg' )", 0x22),
-        )
+        val cover = ThemeResolver.parseBackground("url('/local/bg.jpg') center / cover", 0x22) as ThemeBackground.ImageUrl
+        assertEquals("/local/bg.jpg", cover.url)
+        assertEquals(0x22, cover.fallbackColor)
+        assertEquals(ViewImageBackground.Size.Cover, cover.style.size)
+        assertEquals(ViewImageBackground.Align.Fraction(0.5f), cover.style.alignX)
+        assertEquals(ViewImageBackground.Align.Fraction(0.5f), cover.style.alignY)
+        assertTrue(cover.style.repeatX && cover.style.repeatY)
+
+        val plain = ThemeResolver.parseBackground("""url("/local/bg.png")""", 0x22) as ThemeBackground.ImageUrl
+        assertEquals("/local/bg.png", plain.url)
+        assertEquals(0x22, plain.fallbackColor)
+        assertEquals(ViewImageBackground.Size.Auto, plain.style.size)
+        assertEquals(ViewImageBackground.Align.Fraction(0f), plain.style.alignX)
+        assertEquals(ViewImageBackground.Align.Fraction(0f), plain.style.alignY)
+
+        val unquoted = ThemeResolver.parseBackground("url(/local/bg.webp)", 0x22) as ThemeBackground.ImageUrl
+        assertEquals("/local/bg.webp", unquoted.url)
+        assertEquals(0x22, unquoted.fallbackColor)
+
+        val upper = ThemeResolver.parseBackground("URL( 'http://192.0.2.10:8123/local/bg.jpg' )", 0x22) as ThemeBackground.ImageUrl
+        assertEquals("http://192.0.2.10:8123/local/bg.jpg", upper.url)
+        assertEquals(0x22, upper.fallbackColor)
     }
 
     @Test
@@ -607,7 +627,7 @@ class ThemeResolverTest {
         assertFalse("invalid natively", "b" in chained.vars)
         assertEquals("#222222", chained.vars["c"])
         // A stylesheet with one missing reference keeps its other declarations.
-        val sheet = resolveWith("""{"card-mod-card": "ha-card { color: var(--missing); background: #123456; border-radius: 24px; }"}""")
+        val sheet = resolveWith("""{"card-mod-theme": "t", "card-mod-card": "ha-card { color: var(--missing); background: #123456; border-radius: 24px; }"}""")
         assertEquals(argb(0xFF123456), sheet.cardBackgroundColor)
         assertEquals(24f, sheet.cardBorderRadiusDp, 0.01f)
     }
@@ -639,7 +659,9 @@ class ThemeResolverTest {
         assertEquals(argb(0xFF0A0A14), themed.backgroundColor)
 
         val view = resolveWith(vars, viewBackground = "url(/local/x.png)")
-        assertEquals(ThemeBackground.ImageUrl("/local/x.png", argb(0xFF0A0A14)), view.background)
+        val img = view.background as ThemeBackground.ImageUrl
+        assertEquals("/local/x.png", img.url)
+        assertEquals(argb(0xFF0A0A14), img.fallbackColor)
 
         // A blank view background does not hide the theme's.
         assertTrue(resolveWith(vars, viewBackground = "  ").background is ThemeBackground.LinearGradient)
@@ -662,11 +684,70 @@ class ThemeResolverTest {
         assertFalse(m.hasComplexSelectors)
     }
 
+    /** #4385: the first `background` anywhere in the sheet took visionOS its tint, the first `border` Frosted Glass its line. */
     @Test
-    fun cardModReadsPlainDeclarationsAndTheYamlVariable() {
-        val m = ThemeResolver.parseCardMod(mapOf("card-mod-card-yaml" to "background-color: #123456\nborder-radius: 0.5rem\nopacity: 1.5\nborder-width: 4px\nborder-color: #00ff00"))
+    fun aThemesSheetGoesByTheElementARuleIsFor() {
+        fun of(css: String) = ThemeResolver.parseCardMod(mapOf("card-mod-card" to css))
+        for (some in listOf(
+            "ha-card::before", "ha-card:after", "ha-card:hover", "ha-card .content", "ha-card > h1", "ha-card.text-only", "ha-card[style*='x: y']", "ha-card:has(.title)",
+            ":host(hui-heading-card) ha-card", ":host(.type-tile) ha-card", ":host(:not(.a):hover) ha-card", ":host([hidden]) ha-card", "ha-card:not(.a).b", ".navbar ha-card",
+            "ha-card-header", ":host-context(.x) ha-card", ":where(ha-card:hover)", "h1",
+        )) {
+            assertEquals(some, CardModStyle(), of("$some { background: red; border: 5px solid red; opacity: 0.1; border-radius: 3px; }"))
+            assertEquals("$some, beside the card", argb(0xFF0000FF), of("$some { background: red !important; } ha-card { background: blue; }").backgroundColor)
+        }
+        for (any in listOf("ha-card", ":host", ":host ha-card", ":host > ha-card", "HA-CARD", "h1, ha-card", ":where(ha-card)", ":is(h1, ha-card)", "ha-card:not(.a)", ":host(:not(.type-a):not(b-card)) ha-card")) {
+            assertEquals(any, argb(0xFFFF0000), of("$any { background: red; }").backgroundColor)
+        }
+        val visionOs = of("ha-card { backdrop-filter: unset !important; } ha-card::before { content: ''; background: transparent; } :host(hui-heading-card) ha-card { background: none !important; }")
+        assertNull("the theme's own color stays", visionOs.backgroundColor)
+        val frosted = of("ha-card { background: transparent; } :host(hui-heading-card) ha-card, ha-card.text-only { border: none !important; }")
+        assertEquals(0, frosted.backgroundColor)
+        assertNull(frosted.borderWidthDp)
+        // A rule nested in the card's is for something else, and what comes after it is the card's again.
+        val nested = of("ha-card { background: blue; &:hover { background: red; } .content { opacity: 0.1; span { border-radius: 1px } } border-radius: 9px; & > p { border: 3px solid red } }")
+        assertEquals(argb(0xFF0000FF), nested.backgroundColor)
+        assertEquals(9f, nested.borderRadiusDp!!, 0f)
+        assertNull(nested.opacity)
+        assertNull(nested.borderWidthDp)
+        assertEquals(argb(0xFF0000FF), of("ha-card { &:hover { background: red !important } background: blue }").backgroundColor)
+        assertEquals(CardModStyle(), of("ha-card { @media (hover: hover) { background: red; } }"))
+        // `@media` isn't judged, a dark or light one neither. `@supports` is taken to hold.
+        for (query in listOf("(prefers-contrast: more)", "(hover: hover)", "(prefers-color-scheme: dark)", "(max-width: 600px)")) {
+            assertEquals(query, argb(0xFF0000FF), of("ha-card { background: blue; } @media $query { ha-card { background: red !important; } }").backgroundColor)
+        }
+        assertEquals(argb(0xFFFF0000), of("ha-card { background: blue; } @supports (backdrop-filter: blur(1px)) { ha-card { background: red; } .x { opacity: 0 } }").backgroundColor)
+        // The cascade among the card's own: the last one, an important one first.
+        assertEquals(argb(0xFF0000FF), of("ha-card { background: red; } ha-card { background: blue; }").backgroundColor)
+        assertEquals(argb(0xFFFF0000), of("ha-card { background-color: red !important; } ha-card { background: blue; }").backgroundColor)
+    }
+
+    /** Matched card by card too, once a sheet has a rule with a class: Frosted Glass's took every card its border so (#4385). */
+    @Test
+    fun aRuleForSomeCardsIsntEveryCardsWhereClassesAreMatched() {
+        val sheet = "ha-card { background: blue; } ha-card.text-only { border: 3px solid red; } ha-card[style*=\"background: transparent\"] { border: none; } ha-card::before { opacity: 0; }"
+        fun of(card: String) = ThemeResolver.parseCardMod(CardModClasses.select(sheet, null, null, JSONObject(card)).orEmpty())
+        val tile = of("""{"type": "tile"}""")
+        assertEquals(argb(0xFF0000FF), tile.backgroundColor)
+        assertNull("no border of its own, so the theme's stays", tile.borderWidthDp)
+        assertNull(tile.opacity)
+        assertEquals("the class still matches", 3f, of("""{"type": "markdown", "text_only": true}""").borderWidthDp!!, 0f)
+    }
+
+    @Test
+    fun aRadiusCompetesBeforeItsVariablesAreResolved() {
+        fun radius(css: String) = ThemeResolver.parseCardMod(mapOf("card-mod-card" to "ha-card { border-radius: 28px; border-radius: $css; }")).borderRadiusDp
+        assertEquals(28f, radius("4px / !important"))
+        assertEquals(10f, radius("calc(6px + 4px)"))
+        val substituted = ThemeResolver.parseCardMod("ha-card { --r: 4px /; border-radius: 28px; border-radius: var(--r); }")
+        assertEquals(0f, substituted.borderRadiusDp)
+    }
+
+    @Test
+    fun cardModReadsPlainDeclarations() {
+        val m = ThemeResolver.parseCardMod(mapOf("card-mod-card" to "background-color: #123456\nborder-radius: 0.5rem\nopacity: 1.5\nborder-width: 4px\nborder-color: #00ff00"))
         assertEquals(argb(0xFF123456), m.backgroundColor)
-        assertEquals(8f, m.borderRadiusDp!!, 0.001f)
+        assertEquals("0.5rem on Home Assistant's 14px root", 7f, m.borderRadiusDp!!, 0.001f)
         assertEquals(1f, m.opacity!!, 0.001f) // clamped
         assertEquals(4f, m.borderWidthDp!!, 0.001f)
         assertEquals(argb(0xFF00FF00), m.borderColor)
@@ -714,15 +795,13 @@ class ThemeResolverTest {
         }
         // The simple parts of a complex rule still apply.
         assertEquals(argb(0xFF000000), ThemeResolver.parseCardMod(mapOf("card-mod-card" to complex[0])).backgroundColor)
-        // Complex rules in the -yaml variable count too.
-        assertTrue(ThemeResolver.parseCardMod(mapOf("card-mod-card-yaml" to complex[1])).hasComplexSelectors)
         assertFalse(ThemeResolver.parseCardMod(mapOf("card-mod-card" to "ha-card { background: #000000; }")).hasComplexSelectors)
     }
 
     @Test
     fun cardModOverridesTheCardLookInAResolvedTheme() {
         val t = resolveWith(
-            """{"card-mod-card": "ha-card { background: rgba(10, 20, 30, 0.8); border-radius: 24px; opacity: 0.9; backdrop-filter: blur(12px); border: 3px solid #00ff00; }"}""",
+            """{"card-mod-theme": "t", "card-mod-card": "ha-card { background: rgba(10, 20, 30, 0.8); border-radius: 24px; opacity: 0.9; backdrop-filter: blur(12px); border: 3px solid #00ff00; }"}""",
         )
         assertEquals(argb(0xCC0A141E), t.cardBackgroundColor)
         assertEquals(24f, t.cardBorderRadiusDp, 0.001f)
@@ -735,7 +814,7 @@ class ThemeResolverTest {
 
     @Test
     fun complexCardModIsReportedOnTheResolvedTheme() {
-        val t = resolveWith("""{"card-mod-card": "ha-card::part(content) { color: red; } ha-card { border-radius: 8px; }"}""")
+        val t = resolveWith("""{"card-mod-theme": "t", "card-mod-card": "ha-card::part(content) { color: red; } ha-card { border-radius: 8px; }"}""")
         assertTrue(t.cardMod.hasComplexSelectors)
         assertEquals(8f, t.cardBorderRadiusDp, 0.001f)
     }
@@ -1052,7 +1131,7 @@ class ThemeResolverTest {
     fun aLongThemeCardModStylesheetKeepsItsStyling() {
         // A theme's card-mod-card over 16 KiB (a long comment first) with one short variable: it must survive whole.
         val sheet = "/* " + "x".repeat(17_000) + " */ ha-card { background-color: var(--brand); }"
-        val theme = resolveWith("""{"brand": "#ff0000", "card-mod-card": ${org.json.JSONObject.quote(sheet)}}""")
+        val theme = resolveWith("""{"brand": "#ff0000", "card-mod-theme": "t", "card-mod-card": ${org.json.JSONObject.quote(sheet)}}""")
         assertEquals(0xFFFF0000.toInt(), theme.cardMod.backgroundColor)
     }
 
@@ -1105,5 +1184,26 @@ class ThemeResolverTest {
         assertEquals(0.5f, ThemeResolver.parseCardMod("ha-card { opacity: .3; opacity: .5 }").opacity)
         assertEquals(0.2f, ThemeResolver.parseCardMod("ha-card { opacity: .2 !important; opacity: .5 }").opacity)
         assertEquals(0.4f, ThemeResolver.parseCardMod("ha-card { opacity: .2 } :host { opacity: .4 }").opacity)
+    }
+
+    /** `get_theme` (card-mod 4.2.1, helpers/themes.ts): the style of the theme `card-mod-theme` names (#3810, #3811). */
+    @Test
+    fun cardModStylesComeFromTheThemeThatIsNamed() {
+        fun radius(vars: String, others: String = "") = ThemeResolver.resolve(catalog("""{"themes": {"t": $vars$others}}"""), true, "t").cardBorderRadiusDp
+        val other = """, "other": {"card-mod-card": "ha-card { border-radius: 5px; }"}"""
+        val css = """"card-mod-card": "ha-card { border-radius: 24px; }""""
+        val own = radius("{}")
+        assertEquals("its own", 24f, radius("""{"card-mod-theme": "t", $css}"""), 0f)
+        assertEquals("none named", own, radius("""{$css}"""), 0f)
+        assertEquals("an empty name", own, radius("""{"card-mod-theme": "", $css}"""), 0f)
+        assertEquals("a theme that isn't there", own, radius("""{"card-mod-theme": "gone", $css}"""), 0f)
+        assertEquals("another theme's", 5f, radius("""{"card-mod-theme": "other", $css}""", other), 0f)
+        assertEquals("another theme without a style", own, radius("""{"card-mod-theme": "other", $css}""", """, "other": {}"""), 0f)
+        val yaml = """"card-mod-card-yaml": ".: |\n  ha-card { border-width: 7px; }\nha-tile-icon$: |\n  .x { color: red; }""""
+        val both = ThemeResolver.resolve(catalog("""{"themes": {"t": {"card-mod-theme": "t", $css, $yaml}}}"""), true, "t")
+        assertEquals("the YAML form alone", own, both.cardBorderRadiusDp, 0f)
+        assertEquals(7f, both.cardBorderWidthDp, 0f)
+        assertEquals("a YAML form without a sheet for the card", own, radius("""{"card-mod-theme": "t", $css, "card-mod-card-yaml": "ha-tile-icon$: 'a {}'"}"""), 0f)
+        assertEquals("an empty one doesn't count", 24f, radius("""{"card-mod-theme": "t", $css, "card-mod-card-yaml": ""}"""), 0f)
     }
 }

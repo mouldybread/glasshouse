@@ -22,6 +22,35 @@ if (!customElements.get('ha-card')) {
     '{margin-top:calc(var(--ha-space-2,8px) * -1);padding-top:0}' +
     ':host ::slotted(.card-content){padding:var(--ha-space-4,16px)}' +
     ':host ::slotted(.card-actions){border-top:1px solid var(--divider-color,#e8e8e8);padding:var(--ha-space-2,8px)}';
+  const vitroPendingHaCards = new Set();
+  let vitroHaCardModArmed = false;
+  const vitroRunHaCardFirstUpdated = (el) => {
+    if (el._vitroFirstUpdated || typeof el.firstUpdated !== 'function') return false;
+    el._vitroFirstUpdated = true;
+    // card-mod's own test: the ha-card's parent is the card's shadow root (`this.parentNode.host`).
+    const host = el.parentNode && el.parentNode.host;
+    if (host && host.__vitroIslandCard) return true;
+    try {
+      Promise.resolve(el.firstUpdated(new Map())).then(() => {
+        if (typeof window.__vitroAfterCardMod === 'function') window.__vitroAfterCardMod();
+      }, () => {});
+    } catch (e) {}
+    return true;
+  };
+  const vitroFlushHaCards = (attempt) => {
+    let remaining = 0;
+    for (const el of Array.from(vitroPendingHaCards)) {
+      if (!el.isConnected) { vitroPendingHaCards.delete(el); continue; }
+      if (vitroRunHaCardFirstUpdated(el)) vitroPendingHaCards.delete(el);
+      else remaining++;
+    }
+    if (remaining > 0 && attempt < 4) setTimeout(() => vitroFlushHaCards(attempt + 1), attempt === 0 ? 50 : 200);
+  };
+  const vitroArmHaCardMod = () => {
+    if (vitroHaCardModArmed) return;
+    vitroHaCardModArmed = true;
+    customElements.whenDefined('card-mod').then(() => setTimeout(() => vitroFlushHaCards(0), 0));
+  };
   customElements.define('ha-card', class extends HTMLElement {
     static get observedAttributes() { return ['header', 'raised']; }
     constructor() {
@@ -38,21 +67,25 @@ if (!customElements.get('ha-card')) {
       // patches onto ha-card's class (patch/ha-card.ts): Lit calls it once, in a microtask after the first connect,
       // once the card that holds it has its config. This element calls it the same way, so card-mod (a Lovelace
       // resource like any other) styles a card a custom card makes inside the island (a stack's) as it does in HA.
-      // Without card-mod, there is none to call. Not the island's own card's ha-card: card-mod's patch returns at once
-      // for a card whose host sits in a hui-card, as every dashboard card does on HA's page, and its hui-card patch
-      // styles that card instead, from the card's own shadow root (vitroCardModHook). Styled from here, card-mod put its
-      // <card-mod> in ha-card itself, after the card's own children: mini-graph-card's last block (`ha-card >
-      // div:last-child { padding-bottom: 0 }`) kept 16 px of padding, and the island was 16 px taller than HA's card
-      // (device parity run, x-census-mini-graph-card-thresholds-extrema-style).
+      // Because resource modules load async, card-mod may arrive after an inner ha-card connects; keep unstyled
+      // ha-cards queued until card-mod defines and patches firstUpdated. Not the island's own card's ha-card:
+      // card-mod's patch returns at once for a card whose host sits in a hui-card, as every dashboard card does on
+      // HA's page, and its hui-card patch styles that card instead, from the card's own shadow root
+      // (vitroCardModHook). Styled from here, card-mod put its <card-mod> in ha-card itself, after the card's own
+      // children: mini-graph-card's last block (`ha-card > div:last-child { padding-bottom: 0 }`) kept 16 px of
+      // padding, and the island was 16 px taller than HA's card (device parity run,
+      // x-census-mini-graph-card-thresholds-extrema-style).
       if (this._vitroFirstUpdated) return;
-      this._vitroFirstUpdated = true;
       Promise.resolve().then(() => {
-        if (typeof this.firstUpdated !== 'function') return;
-        // card-mod's own test: the ha-card's parent is the card's shadow root (`this.parentNode.host`).
-        const host = this.parentNode && this.parentNode.host;
-        if (host && host.__vitroIslandCard) return;
-        try { Promise.resolve(this.firstUpdated(new Map())).catch(() => {}); } catch (e) {}
+        if (!this.isConnected || this._vitroFirstUpdated) return;
+        if (!vitroRunHaCardFirstUpdated(this)) {
+          vitroPendingHaCards.add(this);
+          vitroArmHaCardMod();
+        }
       });
+    }
+    disconnectedCallback() {
+      vitroPendingHaCards.delete(this);
     }
     attributeChangedCallback(name, _old, v) { if (name === 'header') this.header = v; }
     // HA: the header, when set, as an h1 above the card's content; none without one.
@@ -167,9 +200,17 @@ if (!customElements.get('ha-icon')) {
   const MDI_PREFIXES = ['mdi', 'hass', 'hassio', 'hademo'];
   // HA's ha-icon (src/components/ha-icon.ts): `:host { fill: currentcolor }`, and in its shadow root an ha-svg-icon
   // that gets the icon's path once it has loaded. No icon draws nothing (Bubble Card's button for an entity that
-  // doesn't exist leaves its icon empty: never a stand-in house). A prefix that isn't MDI's goes to a custom iconset
-  // or to iron-icon in HA, neither of which HA's page defines: nothing here either. A name with no prefix or nothing
-  // after it gets the ha-svg-icon with no path, as in HA.
+  // doesn't exist leaves its icon empty: never a stand-in house). A name with no prefix or nothing after it gets the
+  // ha-svg-icon with no path, as in HA. A prefix that isn't MDI's is an icon set's (`phu:`), which one of the dashboard's
+  // resources registers on window: customIcons, or customIconsets of old (src/data/custom_icons.ts, custom_iconsets.ts).
+  // One nobody registers goes to HA's iron-icon, which draws nothing: nothing here either, until the page has loaded, as
+  // the set's script may come after the card's. `_legacy` and `_loadIcon` are HA's private names: a set that registers
+  // late (custom-brand-icons) finds the icons drawn before it by them, and has them load again.
+  const iconSet = (prefix) => {
+    const set = (window.customIcons || {})[prefix];
+    if (set) return typeof set.getIcon === 'function' ? (name) => set.getIcon(name) : () => ({});
+    return (window.customIconsets || {})[prefix];
+  };
   customElements.define('ha-icon', class extends HTMLElement {
     static get observedAttributes() { return ['icon']; }
     constructor() {
@@ -188,8 +229,13 @@ if (!customElements.get('ha-icon')) {
       this._shown = icon;
       const [prefix, name] = icon.split(':', 2);
       const mdi = !prefix || !name || MDI_PREFIXES.includes(prefix);
-      if (!icon || !mdi) {
+      const custom = mdi ? null : iconSet(prefix);
+      this._legacy = !mdi && !custom;
+      if (!icon || this._legacy) {
         if (this._svgIcon) { this._svgIcon.remove(); this._svgIcon = null; }
+        if (this._legacy && document.readyState !== 'complete') {
+          window.addEventListener('load', () => { if (this._legacy) this._loadIcon(); }, { once: true });
+        }
         return;
       }
       if (!this._svgIcon) {
@@ -198,6 +244,19 @@ if (!customElements.get('ha-icon')) {
       }
       const target = this._svgIcon;
       // A new icon drops the old path at once, as HA's willUpdate does.
+      target.secondaryPath = undefined;
+      target.viewBox = undefined;
+      if (custom) {
+        target.path = undefined;
+        // The set's own code: whatever it throws or answers, the icon is empty at worst.
+        new Promise((done) => done(custom(name))).then((i) => {
+          if (!i || this._shown !== icon || this._svgIcon !== target) return;
+          target.path = i.path;
+          target.secondaryPath = i.secondaryPath;
+          target.viewBox = i.viewBox;
+        }).catch(() => {});
+        return;
+      }
       target.path = (prefix && name && iconPaths.get(name)) || undefined;
       if (!prefix || !name || iconPaths.has(name)) return;
       fetch('/__vitro/icon/' + encodeURIComponent(name))
@@ -211,6 +270,7 @@ if (!customElements.get('ha-icon')) {
         })
         .catch(() => {});
     }
+    _loadIcon() { this._shown = undefined; this._render(); return Promise.resolve(); }
   });
 }
 // More HA elements upstream HACS cards render or extend (button-card, mini-media-player, …). Each is defined only
@@ -608,7 +668,7 @@ class VitroHaSlider extends HTMLElement {
     this._thumb.style.setProperty('--position', this._pct(value) + '%');
     const s = this._slider;
     s.setAttribute('aria-disabled', this.disabled ? 'true' : 'false');
-    s.setAttribute('aria-readonly', this.disabled ? 'true' : 'false');
+    s.setAttribute('aria-readonly', this.disabled || this.readonly ? 'true' : 'false');
     s.setAttribute('aria-valuemin', String(this.min));
     s.setAttribute('aria-valuenow', String(value));
     s.setAttribute('aria-valuemax', String(this.max));
@@ -886,6 +946,8 @@ function vitroCreateCardElement(c, kind) {
   return el;
 }
 window.loadCardHelpers = () => Promise.resolve({
+  showEnterCodeDialog: (node, params) => window.__vitroCode?.(node, params, 'pin') ?? Promise.resolve(null),
+  showPromptDialog: (node, params) => window.__vitroCode?.(node, params, 'password') ?? Promise.resolve(null),
   createCardElement: (c) => vitroCreateCardElement(c, 'card'),
   createHuiElement: (c) => vitroCreateCardElement(c, 'element'),
   importMoreInfoControl: () => Promise.resolve(),

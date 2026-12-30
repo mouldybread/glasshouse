@@ -9,36 +9,54 @@ import android.graphics.drawable.GradientDrawable
 import android.view.Gravity
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+import dev.glassworks.engine.vitro.ui.A11yRole
+import dev.glassworks.engine.vitro.ui.CardSurface
 import dev.glassworks.engine.vitro.ui.MdiIconView
 import dev.glassworks.engine.vitro.ui.MirrorFrameLayout
+import dev.glassworks.engine.vitro.ui.VitroAccess
 import dev.glassworks.engine.vitro.ui.VitroCardContext
+import dev.glassworks.engine.vitro.ui.showInkPast
 import dev.glassworks.engine.vitro.ui.pageRtl
-import dev.glassworks.ui.Inter
 
 /**
- * `ha-button` (webawesome's, 40 px): a pill with 16 px inside a 1 px border, a 14 px medium label. [accent]
- * (`appearance="accent"`, webawesome's default): filled in `--ha-color-fill-primary-loud-resting` with white text;
- * [filled] (`appearance="filled"`, ha-button.ts): `--ha-color-fill-primary-normal-resting` with its label in
- * `--ha-color-on-primary-normal`; else `plain`, the label in `--ha-color-on-primary-normal` on nothing. [small] is
- * `size="s"` (32 px, 12 px inside the border), as a timer's actions are. Disabled, each takes HA's disabled colors;
- * loading, the label hides behind a spinner. With [wraps] the label wraps (ha-button's `.button { text-wrap: wrap;
- * line-height: 1 }`) and the pill stays `--wa-form-control-height` (40 px) tall: a button its row narrows below its
- * text keeps its height, and its lines spill out of it above and below, as HA's do (GeckoView, device parity).
+ * `ha-button` (webawesome's, 40 px): a pill with 16 px inside a 1 px border, a 14 px medium label. Supports all four
+ * appearances (`accent`, webawesome's default: loud fill + white text; `filled`: tinted normal fill + normal text;
+ * `outlined`: 1 px loud border + quiet text on transparent; `plain`: normal text on transparent) across all five
+ * variants ([Variant]: `brand` → primary, `neutral`, `success`, `warning`, `danger`). [small] is `size="s"` (32 px,
+ * 12 px inside the border), as a timer's actions are. Disabled, each takes HA's disabled colors; loading, the label
+ * hides behind a spinner. With [wraps] the label wraps (ha-button's `.button { text-wrap: wrap; line-height: 1 }`) and
+ * the pill stays `--wa-form-control-height` (40 px, 32 for a [small] one) tall: a button its row narrows below its text keeps its height,
+ * and its lines spill out of it above and below, as HA's do (GeckoView, device parity).
  */
 internal class HaButton(
     private val ctx: VitroCardContext,
     private val accent: Boolean,
-    small: Boolean = false,
+    private val small: Boolean = false,
     private val filled: Boolean = false,
     wraps: Boolean = false,
+    private val outlined: Boolean = false,
+    private val variant: Variant = Variant.BRAND,
+    private val labelSize: Float = 14f,
 ) : MirrorFrameLayout(ctx.context), dev.glassworks.engine.vitro.ui.FlexMinWidth {
+    internal enum class Variant { BRAND, NEUTRAL, SUCCESS, WARNING, DANGER }
+
+    /** The button's current border color (0 when unstroked), for tests. */
+    internal var borderColor: Int = Color.TRANSPARENT
+        private set
     // One line cut as HA's `white-space: nowrap` text is (GeckoCutText), or lines broken between words as CSS breaks
     // them (CssBlockText) for a button whose text wraps.
-    private val label: android.widget.TextView = (if (wraps) cssBlockText(ctx, 14f, Color.WHITE, Inter.MEDIUM) else cssText(ctx, 14f, Color.WHITE, Inter.MEDIUM)).apply {
+    private val label: android.widget.TextView = (if (wraps) {
+        cssBlockText(ctx, labelSize, Color.WHITE, ctx.pageWeight(PageWeight.MEDIUM))
+    } else {
+        cssText(ctx, labelSize, Color.WHITE, ctx.pageWeight(PageWeight.MEDIUM))
+    }).apply {
         maxLines = if (wraps) Int.MAX_VALUE else 1
         gravity = Gravity.CENTER
     }
     private val wraps = wraps
+
+    /** The label: its lines, which a wrapping button spills past its pill ([PictureServiceButton]'s hit area). */
+    internal val labelView: android.view.View get() = label
 
     override fun minContentWidth(): Int {
         if (!wraps) return 0
@@ -64,9 +82,9 @@ internal class HaButton(
             super.onMeasure(widthMeasureSpec, heightMeasureSpec)
             return roundStartSlotPill(widthMeasureSpec)
         }
-        // The label as tall as its lines; the pill 40 px, the label centered on it (overflowing it, unclipped).
+        // The label as tall as its lines; the pill as tall as always, the label centered on it (overflowing it, unclipped).
         super.onMeasure(widthMeasureSpec, MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED))
-        setMeasuredDimension(measuredWidth, ctx.px(40f))
+        setMeasuredDimension(measuredWidth, ctx.px(if (small) 32f else 40f))
     }
     /**
      * A content-sized pill with a start icon or spinner, as GeckoView sizes it (#2267): its borders, paddings, icon and
@@ -107,6 +125,10 @@ internal class HaButton(
     private val spinner = HaSpinner(ctx, 14f, small = true)
     private val fill = GradientDrawable().apply { cornerRadius = 999f * ctx.dp }
     private var loading = false
+    /** [setProgressLook]'s variant while `ha-progress-button` makes the button an accent one, else null. */
+    private var progressVariant: String? = null
+    /** [setProgressLook]'s result: the label and the spinner hidden under the result icon. */
+    private var resultShown = false
 
     init {
         val side = ctx.px(if (small) 13f else 17f)
@@ -116,7 +138,8 @@ internal class HaButton(
         if (wraps) { clipChildren = false; clipToPadding = false }
         addView(spinner, LayoutParams(ctx.px(14f), ctx.px(14f), Gravity.CENTER))
         isClickable = true
-        isFocusable = true
+        // A dialog has its own window outside VitroView's accessibility pass.
+        VitroAccess.role(this, A11yRole.BUTTON)
         applyHaRipple(this, 999f * ctx.dp, ctx.theme.dark)
         setState(enabled = true, loading = false)
     }
@@ -153,8 +176,12 @@ internal class HaButton(
 
     fun setLabel(text: String) {
         label.text = text
-        // Wrapped lines on `line-height: 1`, 14 px each.
-        if (wraps) lineBox(ctx, label, 14f, 1f, cumulative = true)
+        // Wrapped lines use `line-height: 1` at the label’s own size.
+        if (wraps) {
+            lineBox(ctx, label, labelSize, 1f, cumulative = true)
+            // ha-button's `.label { overflow: hidden; padding: 4px 0 }`: the letters show that far past the lines.
+            label.showInkPast(ctx.px(4f))
+        }
         contentDescription = text
     }
 
@@ -215,20 +242,84 @@ internal class HaButton(
         tiny.visibility = VISIBLE
     }
 
-    fun setState(enabled: Boolean, loading: Boolean) {
-        isEnabled = enabled && !loading
+    private fun v(name: String) = ctx.theme.color(name)
+
+    private fun fillLoud(target: Variant = variant) = when (target) {
+        Variant.BRAND -> v("ha-color-fill-primary-loud-resting")
+        Variant.NEUTRAL -> v("ha-color-fill-neutral-loud-resting")
+        Variant.SUCCESS -> v("ha-color-fill-success-loud-resting")
+        Variant.WARNING -> v("ha-color-fill-warning-loud-resting")
+        Variant.DANGER -> v("ha-color-fill-danger-loud-resting")
+    }
+
+    private fun fillNormal() = when (variant) {
+        Variant.BRAND -> v("ha-color-fill-primary-normal-resting")
+        Variant.NEUTRAL -> v("ha-color-fill-neutral-normal-resting")
+        Variant.SUCCESS -> v("ha-color-fill-success-normal-resting")
+        Variant.WARNING -> v("ha-color-fill-warning-normal-resting")
+        Variant.DANGER -> v("ha-color-fill-danger-normal-resting")
+    }
+
+    private fun onLoud(target: Variant = variant) = when (target) {
+        Variant.BRAND -> v("ha-color-on-primary-loud")
+        Variant.NEUTRAL -> v("ha-color-on-neutral-loud")
+        Variant.SUCCESS -> v("ha-color-on-success-loud")
+        Variant.WARNING -> v("ha-color-on-warning-loud")
+        Variant.DANGER -> v("ha-color-on-danger-loud")
+    }
+
+    private fun onNormal() = when (variant) {
+        Variant.BRAND -> v("ha-color-on-primary-normal")
+        Variant.NEUTRAL -> v("ha-color-on-neutral-normal")
+        Variant.SUCCESS -> v("ha-color-on-success-normal")
+        Variant.WARNING -> v("ha-color-on-warning-normal")
+        Variant.DANGER -> v("ha-color-on-danger-normal")
+    }
+
+    private fun onQuiet() = when (variant) {
+        Variant.BRAND -> v("ha-color-on-primary-quiet")
+        Variant.NEUTRAL -> v("ha-color-on-neutral-quiet")
+        Variant.SUCCESS -> v("ha-color-on-success-quiet")
+        Variant.WARNING -> v("ha-color-on-warning-quiet")
+        Variant.DANGER -> v("ha-color-on-danger-quiet")
+    }
+
+    private fun borderLoud() = when (variant) {
+        Variant.BRAND -> v("ha-color-border-primary-loud")
+        Variant.NEUTRAL -> v("ha-color-border-neutral-loud")
+        Variant.SUCCESS -> v("ha-color-border-success-loud")
+        Variant.WARNING -> v("ha-color-border-warning-loud")
+        Variant.DANGER -> v("ha-color-border-danger-loud")
+    }
+
+    fun setState(enabled: Boolean, loading: Boolean) = applyLook(enabled, loading, disableWhileLoading = true)
+
+    private fun applyLook(enabled: Boolean, loading: Boolean, disableWhileLoading: Boolean) {
+        isEnabled = enabled && (!disableWhileLoading || !loading)
         this.loading = loading
-        fun v(name: String) = ctx.theme.color(name)
-        val (bg, fg) = when {
-            !enabled && accent -> v("ha-color-fill-disabled-loud-resting") to v("ha-color-on-disabled-loud")
+        val progressTarget = when (progressVariant) {
+            null -> null
+            "success" -> Variant.SUCCESS
+            "danger" -> Variant.DANGER
+            else -> Variant.BRAND
+        }
+        val (bg, fg, border) = when {
+            !enabled && accent -> Triple(v("ha-color-fill-disabled-loud-resting"), v("ha-color-on-disabled-loud"), Color.TRANSPARENT)
             // `:host([appearance~="filled"]) .button.disabled` (ha-button.ts): neutral-20 / -50 dark, -95 / -70 light.
-            !enabled && filled -> v("ha-color-fill-disabled-normal-resting") to v("ha-color-on-disabled-normal")
-            !enabled -> Color.TRANSPARENT to v("ha-color-on-disabled-quiet")
-            accent -> v("ha-color-fill-primary-loud-resting") to v("ha-color-on-primary-loud")
-            filled -> filledFill(ctx) to onPrimaryNormal(ctx)
-            else -> Color.TRANSPARENT to onPrimaryNormal(ctx)
+            !enabled && filled -> Triple(v("ha-color-fill-disabled-normal-resting"), v("ha-color-on-disabled-normal"), Color.TRANSPARENT)
+            !enabled && outlined -> v("ha-color-on-disabled-quiet").let { c -> Triple(Color.TRANSPARENT, c, c) }
+            !enabled -> Triple(Color.TRANSPARENT, v("ha-color-on-disabled-quiet"), Color.TRANSPARENT)
+            // ha-progress-button's accent look: webawesome's `--wa-color-fill-loud` / `--wa-color-on-loud` of the variant.
+            progressTarget != null -> Triple(fillLoud(progressTarget), onLoud(progressTarget), Color.TRANSPARENT)
+            accent -> Triple(fillLoud(), onLoud(), Color.TRANSPARENT)
+            filled -> Triple(fillNormal(), onNormal(), Color.TRANSPARENT)
+            // WebAwesome `:host([appearance=outlined]) .button`: on-quiet text, border-loud 1 px border, transparent fill.
+            outlined -> Triple(Color.TRANSPARENT, onQuiet(), borderLoud())
+            else -> Triple(Color.TRANSPARENT, onNormal(), Color.TRANSPARENT)
         }
         fill.setColor(bg)
+        borderColor = border
+        fill.setStroke(if (border != Color.TRANSPARENT) CardSurface.borderPx(1f, ctx.dp) else 0, border)
         label.setTextColor(fg)
         spinner.color = fg
         // webawesome's button, which ha-button extends: `:host([disabled]) { opacity: .5 }` over the disabled colors
@@ -236,9 +327,24 @@ internal class HaButton(
         // read 94 in Vitro where HA's page drew 61 on its 28 background.
         alpha = if (enabled) 1f else DISABLED_OPACITY
         // `:host([loading])`: the label keeps its room, hidden; the spinner turns in its place.
-        label.visibility = if (loading) INVISIBLE else VISIBLE
-        spinner.visibility = if (loading) VISIBLE else GONE
+        label.visibility = if (loading || resultShown) INVISIBLE else VISIBLE
+        // `ha-button.result::part(spinner) { visibility: hidden }`: a result hides the spinner too.
+        spinner.visibility = if (loading && !resultShown) VISIBLE else GONE
         startIcon?.let { it.tintColor = fg; it.visibility = label.visibility }
+    }
+
+    /**
+     * `ha-progress-button` (frontend 20261125.5) over this button: while it works or shows a result, the button is an
+     * accent one (`appearance = progress || _result ? "accent"`) in [variant] (`primary`, or `success` / `danger` for the
+     * result). The button stays enabled while [loading] so keyboard/D-pad focus stays on it (as HA's `pointer-events:
+     * none` keeps focus); the caller ignores repeat presses. With [resultShown] the label and the spinner fade out
+     * (`ha-button.result::part(label) { opacity: 0 }`) under the result icon the caller draws. A null [variant] gives
+     * the button its own look back.
+     */
+    fun setProgressLook(variant: String?, resultShown: Boolean, loading: Boolean) {
+        progressVariant = variant
+        this.resultShown = resultShown
+        applyLook(enabled = true, loading = loading, disableWhileLoading = false)
     }
 
     internal companion object {

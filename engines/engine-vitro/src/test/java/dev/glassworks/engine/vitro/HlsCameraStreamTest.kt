@@ -129,6 +129,41 @@ class HlsCameraStreamTest {
     }
 
     @Test
+    fun itsSoundIsHeardOnlyWhileItsAskedForAndAfterAResumeToo() {
+        val s = stream(source = { FakeMediaSource(FakeTimeline(), ExoPlayerTestRunner.VIDEO_FORMAT, ExoPlayerTestRunner.AUDIO_FORMAT) })
+        val events = Events()
+        s.listener = events
+        var told = 0
+        s.sound.onSound = { told++ }
+        s.start()
+        RobolectricUtil.runMainLooperUntil { events.log.isNotEmpty() && s.sound.hasSound }
+        assertEquals("it has sound though it isn't played", 1, told)
+        fun silent(p: ExoPlayer) = p.volume == 0f && C.TRACK_TYPE_AUDIO in p.trackSelectionParameters.disabledTrackTypes
+        fun heard(p: ExoPlayer) = p.volume == 1f && C.TRACK_TYPE_AUDIO !in p.trackSelectionParameters.disabledTrackTypes
+        assertTrue(silent(players.single()))
+        s.sound.muted = false
+        assertTrue(heard(players.single()))
+        s.setActive(false)
+        s.setActive(true)
+        RobolectricUtil.runMainLooperUntil { players.size == 2 }
+        assertTrue("the next player is as this one was", heard(players.last()) && players.size == 2)
+        s.sound.muted = true
+        assertTrue(silent(players.last()))
+        s.close()
+    }
+
+    @Test
+    fun aStreamWithoutSoundSaysSo() {
+        val s = stream()
+        val events = Events()
+        s.listener = events
+        s.start()
+        RobolectricUtil.runMainLooperUntil { events.log.isNotEmpty() }
+        assertFalse(s.sound.hasSound)
+        s.close()
+    }
+
+    @Test
     fun offScreenAfterItsFirstFrameItLetsGoOfTheViewAndTakesItBackOnScreen() {
         val s = stream()
         val events = Events()
@@ -398,6 +433,44 @@ class HlsCameraStreamTest {
         assertEquals(2f, item.liveConfiguration.maxPlaybackSpeed)
         assertEquals("application/x-mpegURL", item.localConfiguration?.mimeType)
         assertEquals("http://192.0.2.10:8123/api/hls/x/master_playlist.m3u8", HlsCameraStream.absolute("http://192.0.2.10:8123/", "/api/hls/x/master_playlist.m3u8"))
+    }
+
+    @Test
+    fun surfaceReadyAndTextureViewCallbacksForwardToBothExoPlayerAndListener() {
+        var ready = false
+        val s = stream(surface = { ready })
+        assertFalse(s.surfaceReady)
+        ready = true
+        assertTrue(s.surfaceReady)
+
+        val surfaceEvents = ArrayList<String>()
+        s.listener = object : CameraStream.Listener {
+            override fun onFirstFrame(sinceStartMs: Long) {}
+            override fun onFrameRendered() {}
+            override fun onError(reason: String) {}
+            override fun onEnded() {}
+            override fun onSurfaceReady() { surfaceEvents += "ready" }
+            override fun onSurfaceLost() { surfaceEvents += "lost" }
+        }
+        val exoEvents = ArrayList<String>()
+        val tv = s.view as android.view.TextureView
+        val exoListener = object : android.view.TextureView.SurfaceTextureListener {
+            override fun onSurfaceTextureAvailable(surface: SurfaceTexture, width: Int, height: Int) { exoEvents += "avail" }
+            override fun onSurfaceTextureSizeChanged(surface: SurfaceTexture, width: Int, height: Int) { exoEvents += "size" }
+            override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean { exoEvents += "destroyed"; return true }
+            override fun onSurfaceTextureUpdated(surface: SurfaceTexture) { exoEvents += "updated" }
+        }
+        tv.surfaceTextureListener = exoListener
+        assertEquals(exoListener, tv.surfaceTextureListener)
+
+        // Dispatch through TextureView's internal bridge listener (what Android's HardwareRenderer invokes).
+        val bridge = org.robolectric.util.ReflectionHelpers.getField<android.view.TextureView.SurfaceTextureListener>(tv, "mListener")
+        val st = SurfaceTexture(2)
+        bridge.onSurfaceTextureAvailable(st, 640, 360)
+        bridge.onSurfaceTextureDestroyed(st)
+        assertEquals(listOf("avail", "destroyed"), exoEvents)
+        assertEquals(listOf("ready", "lost"), surfaceEvents)
+        s.close()
     }
 
     private companion object {

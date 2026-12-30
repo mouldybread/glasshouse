@@ -1,3 +1,6 @@
+/* SPDX-License-Identifier: MIT
+ * Copied from libs/sendspin (MIT), as upstream Glassworks did before it became a library. */
+
 package dev.glassworks.auth
 
 import java.io.BufferedInputStream
@@ -321,7 +324,7 @@ public class WsClient private constructor(
                 "wss" -> true
                 else -> throw IOException("only ws:// and wss:// are supported: $url")
             }
-            val host = uri.host ?: throw IOException("no host in $url")
+            val host = uri.host?.removeSurrounding("[", "]") ?: throw IOException("no host in $url")
             val port = if (uri.port > 0) uri.port else if (tls) 443 else 80
             val path = (uri.rawPath?.ifEmpty { "/" } ?: "/") + (uri.rawQuery?.let { "?$it" } ?: "")
             val plain = try { openSocket(host, port, connectTimeoutMs) } catch (e: RuntimeException) { throw IOException(e.message, e) }

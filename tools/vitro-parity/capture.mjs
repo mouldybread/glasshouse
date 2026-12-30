@@ -45,22 +45,25 @@ import { connect, loadCredentials, redact } from './lib/ha.mjs';
 import { referencedEntities, scrubStates, scrubText, scrubTextAt, checkDenylist, findPrivate, hasMacFragment, pickerDeviceKeys, scrubGraphCalls } from './lib/scrub.mjs';
 import { buildCaseRef, buildSharedRef, captureEnvNote, captureGroups, checkCorpusTree, checkCorpusWrite, frameMixRefusal, isCommittedCorpus, parseArgs, pick, refCaptureEnv, sharedInputsDiffer, writeCorpusFile, writeCorpusFiles, writesShared } from './lib/args.mjs';
 import { aliasPaths, assetDestination, canonicalPath, capturableImage, staleAssets } from './lib/assets.mjs';
-import { buttonCardTemplates, withMjpegToken, withoutMjpegToken } from './lib/batches.mjs';
+import { buttonCardTemplates, caseTheme, viewThemeOf, withMjpegToken, withoutMjpegToken } from './lib/batches.mjs';
 import { cameraCodecGaps, camerasConnecting, holdCameraControls, releaseCameraControls, streamWaitDone } from './lib/camerahold.mjs';
 import { STRATEGY_DEVICE_KEYS, applyEntityEvent, followsAllEntities, pickKeys, snapshotStates, unmetExpectations, usesOriginalStates } from './lib/states.mjs';
 import { haMissing, imageOutcomes, imageResponse, noteSaved } from './lib/images.mjs';
-import { buildDisplay, capturedAreaIds } from './lib/display.mjs';
+import { buildDisplay, capturedAreaIds, targetEntities, targetNames } from './lib/display.mjs';
+import { cardTap, cardZoom, tapPoint } from './lib/cardtap.mjs';
 import { typePickerSearch } from './lib/pickersearch.mjs';
-import { wsRecorder, snapshotCalls, pendingOneShots, pendingFirstEvents, restHistoryRequest, keepCall } from './lib/wsdata.mjs';
+import { wsRecorder, snapshotCalls, pendingOneShots, pendingFirstEvents, restHistoryRequest, keepCall, energyEntities } from './lib/wsdata.mjs';
 import { HARNESS, HARNESS_META, MARKER_KEY, MARKER_VALUE, cardElement, navigateFromWarmup, notOurs, warmup } from './lib/harness.mjs';
+import { notCollected } from './lib/wanted.mjs';
 import { FIXTURE_PREFIX, fixtureBody, fixtureFile, fixtureFrames, fixtureResources } from './lib/fixtures.mjs';
-import { awaitPanelReady, masonrySettle, moreInfoDialog } from './lib/devicepage.mjs';
+import { awaitPanelReady, cardTapState, cardZoomSettle, masonrySettle, moreInfoDialog } from './lib/devicepage.mjs';
 import { afterGrow, captureMode, capturedWithTouch } from './lib/pointer.mjs';
 import { installCaptureFonts, ROBOTO_FACES } from './lib/panel-fonts.mjs';
 import { interBytes } from './lib/inter.mjs';
 import { checkCaptureEnv, launchForCapture, newCaptureContext, openCaptureDocument } from './lib/browser.mjs';
 import { topLevelViewCards } from './lib/slots.mjs';
 import { slotTexts } from './lib/texts.mjs';
+import { onlyFake } from './lib/corpus.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const DEFAULT_CORPUS = join(ROOT, 'engines', 'engine-vitro', 'src', 'test', 'parity');
@@ -173,7 +176,7 @@ function panelElement(c) {
 }
 
 function needsReference(c) {
-  return !(c.compare === 'route' || (c.route === 'frontend' && GENERATED_ONLY_ROUTED.includes(c.generated)));
+  return !(c.compare === 'route' || c.panel_words || (c.route === 'frontend' && GENERATED_ONLY_ROUTED.includes(c.generated)));
 }
 
 function loadCases() {
@@ -206,14 +209,17 @@ function harnessConfig(cases) {
     [MARKER_KEY]: MARKER_VALUE,
     ...(Object.keys(templates).length ? { button_card_templates: templates } : {}),
     views: cases.filter((c) => c.card || c.view_config).map((c) => {
-      if (c.view_config) return { ...c.view_config, title: c.id, path: c.id };
+      if (c.view_config) {
+        const theme = viewThemeOf(c);
+        return { ...c.view_config, ...(theme ? { theme } : {}), title: c.id, path: c.id };
+      }
       const span = c.span || 1;
       return {
         title: c.id,
         path: c.id,
         type: 'sections',
         max_columns: span,
-        ...(c.theme ? { theme: c.theme } : {}),
+        ...(viewThemeOf(c) ? { theme: viewThemeOf(c) } : {}),
         sections: [{ type: 'grid', ...(span > 1 ? { column_span: span } : {}), cards: [c.card] }],
       };
     }),
@@ -321,12 +327,51 @@ function loadCasesAll() {
 /**
  * Runs in the page: the top-level card slots, in order, document px. A Sections view's are the grid cells of each grid
  * section; another view's are its top-level cards (`topLevelViewCards`, lib/slots.mjs, passed in as source: a
- * stack's rows are part of the stack's slot, never slots of their own).
+ * stack's rows are part of the stack's slot, never slots of their own). The view's badges come last, each its own slot.
  */
 const slotsInPage = (topLevelViewCards) => {
   const all = [];
   const walk = (r) => r.querySelectorAll('*').forEach((e) => { all.push(e); if (e.shadowRoot) walk(e.shadowRoot); });
   walk(document);
+  const row = all.find((e) => e.localName === 'hui-view-badges' && !e.hidden);
+  // An entity-filter badge draws nothing itself: the badges in it are the slots (#4438).
+  const badges = row && row.shadowRoot ? [...row.shadowRoot.querySelectorAll('.badges hui-badge')].filter((b) => ![...b.children].some((c) => c.localName === 'hui-entity-filter-badge')) : [];
+  const pillOf = (root) => {
+    for (const e of root.querySelectorAll('*')) {
+      const own = e.localName === 'ha-badge' && e.shadowRoot ? e.shadowRoot.querySelector('.badge') : e.shadowRoot && pillOf(e.shadowRoot);
+      if (own) return own;
+    }
+    return null;
+  };
+  // GeckoView lays a border out in whole device px, rounded down (`CardSurface.borderPx`). Chromium lays HA's 1 px out as
+  // 1.5 device px at 1.5x, and a row of eight badges ended 8 device px further than on a panel. It takes no width between
+  // whole CSS px, so a badge's padding gives the difference, once.
+  for (const pill of badges.map(pillOf)) {
+    if (!pill || pill.dataset.gwBorder) continue;
+    const { borderLeftWidth, paddingLeft } = getComputedStyle(pill);
+    const border = parseFloat(borderLeftWidth);
+    const over = border - Math.max(Math.floor(border * devicePixelRatio), 1) / devicePixelRatio;
+    if (!(border > 0) || !(parseFloat(paddingLeft) > 0)) continue;
+    if (over > 0) pill.style.padding = `0 ${parseFloat(paddingLeft) - over}px`;
+    pill.dataset.gwBorder = 'whole';
+  }
+  // The corners a badge is drawn with (`ha-badge`'s `.badge`), CSS px across, from the top left clockwise: where two
+  // don't fit beside each other all of them are made smaller, as CSS does (a pill's 999 px on 36 px are 18).
+  const cornerOf = (badge, r) => {
+    const pill = pillOf(badge);
+    if (!pill) return {};
+    const s = getComputedStyle(pill);
+    // "6px", "50%", or both ways of an ellipse: "6px 8px".
+    const both = ['TopLeft', 'TopRight', 'BottomRight', 'BottomLeft'].map((c) => {
+      const [x, y] = String(s[`border${c}Radius`]).split(' ');
+      const px = (v, side) => (v.endsWith('%') ? (parseFloat(v) / 100) * side : parseFloat(v)) || 0;
+      return [px(x, r.width), px(y || x, r.height)];
+    });
+    const [tl, tr, br, bl] = both;
+    const fit = (room, sum) => (sum > room ? room / sum : 1);
+    const f = Math.min(fit(r.width, tl[0] + tr[0]), fit(r.width, bl[0] + br[0]), fit(r.height, tl[1] + bl[1]), fit(r.height, tr[1] + br[1]));
+    return { corners: both.map(([x]) => Math.round(x * f * 100) / 100) };
+  };
   const slots = [];
   for (const sec of all.filter((e) => e.localName === 'hui-grid-section')) {
     for (const cell of sec.shadowRoot.querySelectorAll('.container > .card')) {
@@ -346,14 +391,38 @@ const slotsInPage = (topLevelViewCards) => {
       slots.push({ x: r.x + scrollX, y: r.y + scrollY, w: r.width, h: r.height, type: inner ? inner.localName : null, ...(fixed ? { fixed } : {}) });
     }
   }
+  const vf = all.find((e) => e.localName === 'hui-view-footer');
+  if (vf && !vf.hidden && vf.shadowRoot) {
+    const cell = vf.shadowRoot.querySelector('.container > .card');
+    const card = cell && (cell.querySelector('hui-card') || cell.firstElementChild);
+    if (cell && card && !card.hidden) {
+      const inner = card.localName === 'hui-card' ? [...card.children].find((c) => c.localName !== 'style') : card;
+      let r = cell.getBoundingClientRect();
+      if ((r.width < 1 || r.height < 1) && inner) {
+        const ir = inner.getBoundingClientRect();
+        const ha = inner.shadowRoot && inner.shadowRoot.querySelector('ha-card');
+        r = ir.width >= 1 && ir.height >= 1 ? ir : (ha ? ha.getBoundingClientRect() : ir);
+      }
+      if (r.width >= 1 && r.height >= 1) {
+        slots.push({ x: r.x + scrollX, y: r.y + scrollY, w: r.width, h: r.height, type: inner ? inner.localName : null });
+      }
+    }
+  }
   // The other view layouts (masonry, sidebar, layout-card's): every top-level card, in document order.
-  if (!all.some((e) => e.localName === 'hui-grid-section')) {
+  if (!all.some((e) => e.localName === 'hui-grid-section' || e.localName === 'hui-view-footer')) {
     for (const card of topLevelViewCards(document)) {
       const inner = [...card.children].find((c) => c.localName !== 'style');
       const r = card.getBoundingClientRect();
       if (r.width < 1 || r.height < 1) continue;
       slots.push({ x: r.x + scrollX, y: r.y + scrollY, w: r.width, h: r.height, type: inner ? inner.localName : null });
     }
+  }
+  // The view's badges (`hui-view-badges`), after its cards.
+  for (const badge of badges) {
+    const inner = [...badge.children].find((c) => c.localName !== 'style');
+    const r = badge.getBoundingClientRect();
+    if (r.width < 1 || r.height < 1) continue;
+    slots.push({ x: r.x + scrollX, y: r.y + scrollY, w: r.width, h: r.height, type: inner ? inner.localName : null, ...cornerOf(badge, r) });
   }
   // A panel case's page (`panel`: HA's History panel, #1736) has no cards: its panel element is its one slot, the
   // whole page, once it's done loading (no spinner of its own left: its charts or its empty state drawn).
@@ -520,9 +589,18 @@ async function openVacuumCleanAreas(page, picks) {
  * A panel case's step after its page settles (`panel_action`, #1736): `add_target` taps the History panel's sources pane
  * "Add target" (`ha-target-picker`'s `ha-generic-picker`), waits for its picker's list (`ha-picker-combo-box` in its
  * popover, rows drawn), then types [search] (`panel_search`) into the picker's search field, as a user does, and waits
- * for its list to show what that finds.
+ * for its list to show what that finds. `zoom` shows 40 to 60 % of the History panel's charts, as its zoom bar does (#3783).
  */
 async function panelAction(page, action, search) {
+  if (action === 'zoom') {
+    await page.locator('ha-panel-history').evaluate((el) => el._zoomSliderChanged({ detail: { start: 40, end: 60 } }));
+    await page.locator('ha-panel-history .zoom-bar').waitFor();
+    // The charts' own animation to the new axes.
+    await page.waitForTimeout(1500);
+    const shown = await page.locator('ha-panel-history ha-chart-base').evaluateAll((els) => els.map((el) => el._zoomRange));
+    if (!shown.length || shown.some((r) => r?.[0] !== 40 || r?.[1] !== 60)) throw new Error(`HA's charts aren't zoomed: ${JSON.stringify(shown)}`);
+    return;
+  }
   const filterTag = {
     filter_integrations: 'ha-filter-integrations',
     filter_types: 'ha-filter-entity-types',
@@ -730,6 +808,11 @@ async function newPage(browser, frame, dark, now, cardModUrl, tz, fonts, capture
   // Every page starts as a fresh browser's: HA's frontend keeps the last language it applied in localStorage
   // (`selectedLanguage`), and a case with no language of its own must not inherit the one before it.
   await ctx.addInitScript(() => { try { localStorage.removeItem('selectedLanguage'); } catch {} });
+  // The devices chart writes whether it's bars or a donut as it starts, and the next page would start from that.
+  await ctx.addInitScript(() => {
+    const { setItem } = Storage.prototype;
+    Storage.prototype.setItem = function (key, value) { if (!String(key).startsWith('energy-devices-')) setItem.call(this, key, value); };
+  });
   // apexcharts-card keeps each series' history in IndexedDB and, on the next load, only asks for what came after it:
   // the cases of one page would share it. Dropped before each load's scripts run (the card's open waits for it).
   await ctx.addInitScript(() => { try { indexedDB.deleteDatabase('apexchart-card'); } catch {} });
@@ -777,7 +860,7 @@ async function newPage(browser, frame, dark, now, cardModUrl, tz, fonts, capture
   const page = await ctx.newPage();
   if (frame.input === 'touch') touchPages.add(page);
   page.on('pageerror', (e) => log(`  pageerror: ${scrubText(e.message, creds).slice(0, 200)}`));
-  const graphs = wsRecorder();
+  const graphs = wsRecorder({ fake: fakeMode });
   // HA's REST history (mini-graph-card reads it this way): recorded with the WebSocket calls, answered or not.
   const restCalls = new Map();
   page.on('request', (req) => {
@@ -831,6 +914,8 @@ async function fullShot(page, opts) {
 }
 
 /** The window each grown page had ([growTo]), to put back. */
+/** The pages whose pointer is on a tapped card ([restoreWindow]). */
+const tapped = new Set();
 const grownPages = new WeakMap();
 
 /** Grows [page]'s window to [height] CSS px (`grow` capture mode), remembering the panel's own. */
@@ -861,6 +946,8 @@ async function setTouch(page, on) {
  * size, and touch emulation back on after a pinned page's full-page shot turned it off.
  */
 async function restoreWindow(page) {
+  // Off the card a `card_tap` clicked: the page is the next case's too, and its card would stand under the pointer.
+  if (tapped.delete(page)) await page.mouse.move(0, 0);
   const vp = grownPages.get(page);
   if (vp) {
     grownPages.delete(page);
@@ -1134,11 +1221,15 @@ function profileLocale(c) {
   return v && typeof v === 'object' ? v : null;
 }
 
-/** Points the fake HA at one case: its states, registries and data come from the case's `fixture` from now on. */
-async function fakeCase(c) {
+/**
+ * Points the fake HA at one case: its states, registries and data come from the case's `fixture` from now on, and its
+ * own theme ([caseTheme] over HA's [themes]) is one of HA's themes until the next case.
+ */
+async function fakeCase(c, themes) {
   if (!c.fixture || typeof c.fixture !== 'object') throw new Error('no `fixture` in the case: the fake HA has nothing to serve it (see the README, "Fixtures")');
+  const own = caseTheme(c, themes);
   // More Info's camera with the access token its MJPEG stream needs, as the device batches give it (#2938).
-  return fakePost('/vitro-parity/case', { id: c.id, fixture: withMjpegToken(c.more_info, c.fixture) });
+  return fakePost('/vitro-parity/case', { id: c.id, fixture: withMjpegToken(c.more_info, c.fixture), ...(own ? { themes: { [own.name]: own.vars } } : {}) });
 }
 
 const round = (v) => Math.round(v * 100) / 100;
@@ -1182,7 +1273,7 @@ async function capture() {
       }
     }
   };
-  const displayFor = async (ids, shown, areaIds) => {
+  const displayFor = async (ids, shown, areaIds, targets) => {
     const first = buildDisplay(ids, registry, devices, () => undefined, () => undefined);
     const { domains, platforms } = first.requested;
     await fetchDisplay('frontend/get_icons', 'entity_component', domains);
@@ -1192,20 +1283,23 @@ async function capture() {
     const deviceClasses = Object.fromEntries(Object.entries(shown).map(([id, st]) => [id, st.a?.device_class]).filter(([, dc]) => dc));
     return buildDisplay(ids, registry, devices,
       (category, n) => displayCache.get(`frontend/get_icons|${category}|${n}|`),
-      (category, n) => displayCache.get(`frontend/get_translations|${category}|${n}|${language}`), deviceClasses, areas, areaIds, floors);
+      (category, n) => displayCache.get(`frontend/get_translations|${category}|${n}|${language}`), deviceClasses, areas, areaIds, floors, targets);
   };
   if (!cardModUrl) log('card-mod is not a Lovelace resource: card_mod styles will not apply in HA');
   const cases = loadCases();
+  // A case's own theme is served by the fake HA (#3438): a real HA has only the themes its owner made.
+  for (const c of cases) if (caseTheme(c) && !fakeMode) fail(`${c.id}: \`theme_vars\` needs the fake HA (capture.mjs capture), which serves the case's own theme`);
   const wantedFile = args.templates || join(ROOT, 'engines', 'engine-vitro', 'build', 'vitro-parity', committed ? 'templates-wanted.json' : 'templates-wanted-local.json');
   const wanted = existsSync(wantedFile) ? JSON.parse(readFileSync(wantedFile, 'utf8')) : {};
-  if (!existsSync(wantedFile)) log(`no ${wantedFile}: Vitro's templates stay unrendered (run.sh runs the collect step first)`);
+  const uncollected = notCollected(cases, wanted);
+  if (uncollected) fail(uncollected);
 
   const refs = join(corpusRoot, 'refs');
   mkdirSync(refs, { recursive: true });
   const shared = buildSharedRef({
     fake: fakeMode,
     haVersion: haConfig.version,
-    haConfig: { time_zone: haConfig.time_zone, unit_system: haConfig.unit_system, language: haConfig.language, location_name: 'Home' },
+    haConfig: { time_zone: haConfig.time_zone, unit_system: haConfig.unit_system, language: haConfig.language, currency: haConfig.currency, location_name: 'Home' },
     themes,
   });
   const sharedText = scrubText(JSON.stringify(shared, null, 1), creds);
@@ -1262,6 +1356,7 @@ async function capture() {
       if (!group.length) continue;
       const { ctx, page, states, images, graphs } = await newPage(browser, frame, dark, now, cardModUrl, haConfig.time_zone, fonts, captureEnv);
       let loaded = false;
+      let kept = [];
       for (const c of group) {
         const t0 = Date.now();
         images.failed.clear();
@@ -1271,8 +1366,10 @@ async function capture() {
           // A panel case opens its own URL on HA (`/history?entity_id=…&start_date=…&end_date=…`).
           const path = c.panel ?? (c.card || c.view_config ? `/${HARNESS}/${c.id}` : `/${c.dashboard}/${c.view}`);
           const resources = fixtureResources(c);
+          const refused = onlyFake(c, fakeMode);
+          if (refused) throw new Error(refused);
           // The fake HA serves this case's fixture from now on; its page loads afresh (new states, new registries).
-          const selected = fakeMode ? await fakeCase(c) : null;
+          const selected = fakeMode ? await fakeCase(c, themes.themes) : null;
           if (fakeMode) await loadRegistries();
           // Each fake panel mounts with its own four recorder preferences, including an empty set.
           // Use an inert same-origin document before HA's decorators read storage.
@@ -1284,6 +1381,18 @@ async function capture() {
                 else localStorage.removeItem(key);
               }
             }, c.recorder);
+          }
+          // What the case's page keeps in localStorage (`storage`) is gone again before the next case's.
+          if (fakeMode && (c.storage || kept.length)) {
+            await page.goto(creds.origin + '/static/icons/favicon-16x16.png');
+            await page.evaluate(([old, values]) => {
+              for (const key of old) localStorage.removeItem(key);
+              for (const [key, value] of Object.entries(values)) localStorage.setItem(key, value);
+            }, [kept, c.storage || {}]);
+            kept = Object.keys(c.storage || {});
+            // The page drops every write of these (see the init script): the case's would be gone without a word.
+            const dropped = kept.filter((key) => key.startsWith('energy-devices-'));
+            if (dropped.length) throw new Error(`\`storage\` can't hold ${dropped.join(', ')}: the capture keeps the devices charts' own settings out`);
           }
           const userLocale = profileLocale(c);
           language = userLocale?.language || 'en';
@@ -1298,6 +1407,14 @@ async function capture() {
             loaded = !c.dashboard && !resources.length && !c.more_info && !c.panel;
           } else {
             await page.evaluate((p) => { history.pushState(null, '', p); window.dispatchEvent(new CustomEvent('location-changed', { detail: { replace: false } })); scrollTo(0, 0); }, path);
+          }
+          // A comparison (`energy_compare`) once the card has its data, as the energy date picker's menu asks for one.
+          if (c.energy_compare) {
+            const collections = `(() => { const k = document.querySelector('home-assistant')?.hass?.connection; return k ? Object.keys(k).filter((x) => x.startsWith('_energy_')).map((x) => k[x]) : []; })()`;
+            await page.waitForFunction(`${collections}.length && ${collections}.every((x) => x.state)`, null, { timeout: 15000 });
+            await page.evaluate(`${collections}.forEach((x) => { x.setCompare(${JSON.stringify(c.energy_compare)}); x.refresh(); })`);
+            // It stays on in the page's collection, which another case's card would find: the next case gets a page of its own.
+            loaded = false;
           }
           if (resources.length) {
             // As HA's loadLovelaceResources does for `type: css`: a <link rel=stylesheet> in <head>, per resource.
@@ -1391,6 +1508,24 @@ async function capture() {
               await growTo(page, page.viewportSize().height + Math.ceil(info.slots[0].scrollExcess));
               ({ info, stable } = await settle(page, panelElement(c), 15000, false, errorCardOk(c), false, c.panel));
             }
+            const tap = cardTap(c);
+            if (tap && info.slots.length) {
+              // A mouse's click, which leaves the pointer on the card: what a finger's tap does in GeckoView, and doesn't here.
+              const at = tapPoint(info.slots[0], tap);
+              tapped.add(page);
+              await page.mouse.click(at.x, at.y);
+              ({ info, stable } = await settle(page, c.card ? cardElement(c.card) : null, 15000, false, errorCardOk(c), false, c.panel));
+              // A graph still waiting for its history takes no tap, and its picture would pass for a tapped one.
+              const state = await page.evaluate(cardTapState, tap);
+              if (!state.touched) throw new Error(`the tap showed nothing: ${JSON.stringify(state)}`);
+            }
+            if (cardZoom(c)) {
+              for (let i = 0; await page.evaluate(cardZoomSettle, Boolean(c.more_info)); i++) {
+                if (i > 60) throw new Error("HA's charts aren't zoomed");
+                await page.waitForTimeout(200);
+              }
+              ({ info, stable } = await settle(page, c.card ? cardElement(c.card) : null, 15000, Boolean(c.more_info), errorCardOk(c), false, c.panel));
+            }
             if (c.panel && c.panel_action) {
               await panelAction(page, c.panel_action, c.panel_search);
               ({ info, stable } = await settle(page, panelElement(c), 15000, false, errorCardOk(c), false, c.panel));
@@ -1435,6 +1570,10 @@ async function capture() {
             // The entities a case expects a state of are part of its snapshot even when HA has no state for them yet:
             // one that appears during the capture then starts it over, like any other change.
             for (const id of Object.keys(c.expect || {})) ids.add(id);
+            // An energy card's entities are named by the home's energy preferences, not by its config.
+            for (const id of energyEntities(graphs.calls)) if (states[id]) ids.add(id);
+            // A logbook card's target can stand for entities it doesn't name.
+            for (const id of targetEntities(config, graphs.calls)) if (states[id]) ids.add(id);
             drawnStates = snapshotStates(states, ids, allStates);
             // The history and statistics the graphs drew, as of the screenshot (an answer after it would be data HA
             // never showed: the same check as the states).
@@ -1469,7 +1608,7 @@ async function capture() {
             // registry, which a state removed from `hass.states` doesn't touch, and cards read it without a state (the
             // statistic card's display precision, getNumberFormatOptions(undefined, hass.entities[id])).
             display = await displayFor(statesBefore ? new Set([...ids, ...Object.keys(statesBefore)]) : ids, drawnStates,
-              [...capturedAreaIds(config, areas), ...(Array.isArray(c.more_info_clean_areas) ? mappedAreaIds(c) : [])]);
+              [...capturedAreaIds(config, areas), ...(Array.isArray(c.more_info_clean_areas) ? mappedAreaIds(c) : [])], targetNames(config, drawnGraphs));
             // One instant for the PNG, its states and its images: anything that moved meanwhile starts it over.
             const sameStates = JSON.stringify(snapshotStates(states, ids, allStates)) === JSON.stringify(drawnStates);
             const sameImages = JSON.stringify(await page.evaluate(DRAWN_IMAGES_JS, slots)) === JSON.stringify(drawn);

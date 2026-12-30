@@ -7,14 +7,12 @@ package dev.glassworks.engine.vitro.cards
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.drawable.GradientDrawable
-import android.text.InputType
 import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
-import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -23,13 +21,15 @@ import dev.glassworks.engine.vitro.data.EntityState
 import dev.glassworks.engine.vitro.data.HaDisplay
 import dev.glassworks.engine.vitro.model.CardConfig
 import dev.glassworks.engine.vitro.ui.CardSurface
+import dev.glassworks.engine.vitro.ui.CssColumn
+import dev.glassworks.engine.vitro.ui.ExactHeight
+import dev.glassworks.engine.vitro.ui.cssRow
 import dev.glassworks.engine.vitro.ui.ExactOrigin
 import dev.glassworks.engine.vitro.ui.GeckoCutText
 import dev.glassworks.engine.vitro.ui.GeckoTextCut
 import dev.glassworks.engine.vitro.ui.MdiIconView
 import dev.glassworks.engine.vitro.ui.MdiIcons
 import dev.glassworks.engine.vitro.ui.VitroCardContext
-import dev.glassworks.engine.vitro.theme.ThemeResolver
 import dev.glassworks.engine.vitro.ui.setGuardedClickListener
 import dev.glassworks.ui.Inter
 import org.json.JSONArray
@@ -38,22 +38,25 @@ import java.util.Locale
 import dev.glassworks.engine.vitro.ui.setCssLetterSpacing
 import dev.glassworks.engine.vitro.ui.pageRtl
 import dev.glassworks.engine.vitro.ui.MirrorLinearLayout
-import dev.glassworks.engine.vitro.ui.MirrorFrameLayout
+import dev.glassworks.engine.vitro.ui.Typed
+import dev.glassworks.engine.vitro.ui.TypedField
+import dev.glassworks.engine.vitro.ui.whileShown
 
 /**
  * Native HA `alarm-panel` card (`hui-alarm-panel-card`), at HA's measured sizes: a 24 px title with the state chip
  * (32 px, the state's color, its shield icon), the arm or disarm buttons centered under it (32 px tonal pills), and
  * when the panel takes a code, a 150 x 56 code field over a keypad of 56 px round keys 16 px apart.
  */
-class AlarmPanelCardView(ctx: VitroCardContext, private val config: CardConfig) : CardSurface(ctx) {
+class AlarmPanelCardView(ctx: VitroCardContext, private val config: CardConfig) : CardSurface(ctx), ExactHeight, TypedField {
     // A plain text node in HA's flex header: it wraps between words, on the header's 1.2 line height ([AlarmHeader]).
     // The h1 is slotted into ha-card, whose `::slotted(.card-header)` sets `letter-spacing: -0.012em` (ha-card.ts). The
     // chip's label sits in a `<button>`, which resets it. Without it "House" measured 2.4 device px wider than in
     // GeckoView, and the chip beside it sat that much further along (w150/m-alarm-panel-alarm-control-panel-unavailable).
-    private val titleView = extLabel(ctx, 24f, ctx.theme.primaryTextColor, Inter.REGULAR).apply { setCssLetterSpacing(-0.012f) }
+    private val titleView = extLabel(ctx.headerText(), ctx.titleSize(), ctx.titleColor(), Inter.REGULAR).apply { tag = CARD_TITLE; setCssLetterSpacing(-0.012f) }
     private val chipIcon = MdiIconView(ctx.context)
     // ha-assist-chip's `.label`: `overflow: hidden; text-overflow: ellipsis; white-space: nowrap` (ha-chip-base.ts:403-407).
-    private val chipLabel = extLabel(ctx, 12.25f, 0xFFFFFFFF.toInt(), Inter.REGULAR, cut = true).apply {
+    private val chipText get() = ctx.liveColor("text-primary-color")
+    private val chipLabel = extLabel(ctx, 12.25f, chipText, Inter.REGULAR, cut = true).apply {
         maxLines = 1
         ellipsize = TextUtils.TruncateAt.END
     }
@@ -69,56 +72,28 @@ class AlarmPanelCardView(ctx: VitroCardContext, private val config: CardConfig) 
         addView(chipLabel)
     }
     private val actionsRow = CenteredWrapRow(ctx.context, this)
-    private val codeLabel = extLabel(ctx, 14f, ctx.theme.secondaryTextColor).apply { text = HaText.ui("ui.card.alarm_control_panel.code") }
-    private val codeView = extLabel(ctx, 14f, ctx.theme.primaryTextColor).apply { maxLines = 1 }
-    private val codeField = MirrorFrameLayout(ctx.context).apply {
-        // ha-input: a filled field, 4 px top corners, a 1 px indicator line along the bottom.
-        background = android.graphics.drawable.LayerDrawable(arrayOf(
-            GradientDrawable().apply {
-                cornerRadii = floatArrayOf(4f * ctx.dp, 4f * ctx.dp, 4f * ctx.dp, 4f * ctx.dp, 0f, 0f, 0f, 0f)
-                setColor(if (ctx.theme.dark) 0xFF363636.toInt() else 0xFFF5F5F5.toInt())
-            },
-            GradientDrawable().apply { setColor(if (ctx.theme.dark) 0xFFB1B1B1.toInt() else 0xFF6B6B6B.toInt()) },
-        // GeckoView snaps the 1 px line to whole device px, at least one: one row at 1.5x, where 55 px rounded to two (#3075).
-        )).apply { setLayerInsetTop(1, ctx.px(56f) - maxOf(1, kotlin.math.floor(ctx.dp).toInt())) }
-        setPadding(ctx.px(16f), 0, ctx.px(16f), 0)
-        addView(codeLabel, LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.TOP).apply { topMargin = restingLabelTop(codeLabel) })
-        addView(codeView, LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.BOTTOM).apply { bottomMargin = ctx.px(10f) })
-    }
-    /**
-     * The resting label's top in the field, px: ha-input's label sits 20 px down the field on a 1.2 line (wa-input-mixin,
-     * as [HaCodeDialog]'s), its baseline where GeckoView puts it. Centered in the field, it drew a px higher (#3075).
-     */
-    private val restingLabelTop = restingLabelTop(codeLabel)
+    private val codeField = AlarmCodeField(ctx)
+    private val textCode = codeField.input
+    private val keypad = CssColumn(ctx.context).apply { cssPadding(ctx, ctx.px(12f), 12f, ctx.px(12f), 12f) }
 
-    private fun restingLabelTop(label: TextView): Int {
-        val p = label.paint
-        val fm = p.fontMetrics
-        val baseline = kotlin.math.floor(20f * ctx.dp + CssLineBoxSpan.geckoAbove(-fm.ascent, fm.descent, p.textSize, 1.2f * p.textSize) + 0.5f).toInt()
-        return baseline + p.fontMetricsInt.ascent
+    private val code get() = textCode.editableText
+    private var format: String? = null
+    private var disarming = false
+    private var socket: Any? = null
+    private var epoch = 0L
+
+    /** Whether HA has a code of its own for this alarm, which hides the field and the keypad (#3662). */
+    private val defaultCode: AlarmDefaultCode? = config.entity?.let { eid ->
+        AlarmDefaultCode(ctx, eid) { ctx.store[eid]?.let(::render) }
     }
 
-    private val keypad = LinearLayout(ctx.context).apply {
-        orientation = LinearLayout.VERTICAL
-        setPadding(ctx.px(12f), ctx.px(12f), ctx.px(12f), ctx.px(12f))
-    }
-
-    /** HA's masked text field, for an alarm whose `code_format` is `text` (the keypad is for `number` codes). */
-    private val textCode = EditText(ctx.context).apply {
-        inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
-        setSingleLine(true)
-        hint = HaText.ui("ui.card.alarm_control_panel.code")
-        setTextColor(ctx.theme.primaryTextColor)
-        setHintTextColor(ctx.theme.secondaryTextColor)
-        visibility = GONE
-    }
-    private val code = StringBuilder()
+    private fun keyShape() = GradientDrawable().apply { cornerRadius = 28f * ctx.dp }
 
     /** The clear key ([renderClearKey]): its icon, its disabled and `.clear` fills, and the key once built. */
     private val clearIcon = MdiIconView(ctx.context)
-    private val clearFill = TileCardView.featureFill(ctx).apply { cornerRadius = 28f * ctx.dp }
-    private val clearRed = ctx.theme.color("red-color")
-    private val clearRedFill = GradientDrawable().apply { cornerRadius = 28f * ctx.dp; setColor(CardSurface.withAlpha(clearRed, 0.2f)) }
+    private val clearFill = keyShape()
+    private val clearRed get() = ctx.liveColor("red-color")
+    private val clearRedFill = keyShape()
     private var clearKey: KeyFrame? = null
     private val armStates: List<String> = readStates(config.raw.optJSONArray("states"))
 
@@ -129,12 +104,29 @@ class AlarmPanelCardView(ctx: VitroCardContext, private val config: CardConfig) 
     private fun shownArmStates(s: EntityState?): List<String> =
         if (config.raw.optJSONArray("states") != null) armStates else DEFAULT_STATES.filter { supports(s, it) }
 
-    init {
-        val col = LinearLayout(ctx.context).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(0, 0, 0, ctx.px(16f))
+    private val col = object : CssColumn(ctx.context) {
+        /** The chip decides how high the header is, unless the name wraps: 32 CSS px of it. */
+        override fun exactOf(c: View): Double =
+            super.exactOf(c) + if (c === header && chip.visibility != GONE && c.measuredHeight == c.paddingTop + c.paddingBottom + ctx.px(32f)) 32.0 * ctx.dp - ctx.px(32f) else 0.0
+    }.apply {
+        gravity = Gravity.CENTER_HORIZONTAL
+        cssPadding(ctx, 0, 0f, 0, 16f)
+    }
+
+    private lateinit var header: AlarmHeader
+
+    /** The name's lines are 28.8 CSS px each (#3469); the chip beside it and everything under it are whole px at 1.5x. */
+    override val exactHeightPx: Float
+        get() {
+            val content = paddingTop + paddingBottom + col.exactHeightPx
+            if (titleView.visibility == GONE) return content
+            val name = titleView.exactTextPx(1.2f * titleView.textSize)
+            val within = header.measuredHeight - header.paddingTop - header.paddingBottom
+            // The chip's own height is in the column's already.
+            return if (chip.visibility != GONE && within == ctx.px(32f)) content else content - within + maxOf(name, if (chip.visibility == GONE) 0f else chip.measuredHeight.toFloat())
         }
+
+    init {
         // HA's ha-card has no `overflow: hidden`, nor does this card add one: in a narrow column the chip and the keypad
         // show past the card's edges ([CardSurface.contentSpills]), and over the gap and the next column, as GeckoView
         // draws them. Nor at a padding: the card's (its border's inset), the column's or the header's. With
@@ -146,7 +138,7 @@ class AlarmPanelCardView(ctx: VitroCardContext, private val config: CardConfig) 
         col.clipChildren = false
         col.clipToPadding = false
         // h1.card-header: 20 / 16 / 24 px around the title and the chip.
-        val header = AlarmHeader(titleView, chip, chipLabel, this).apply {
+        header = AlarmHeader(titleView, chip, chipIcon, chipLabel, this).apply {
             setPadding(ctx.px(16f), ctx.px(20f), ctx.px(16f), ctx.px(24f))
             clipChildren = false
             // The chip runs past the header's 16 px of padding (`h1.card-header` has no overflow): drawn up to the card's
@@ -154,22 +146,31 @@ class AlarmPanelCardView(ctx: VitroCardContext, private val config: CardConfig) 
             clipToPadding = false
         }
         chip.layoutParams = MarginLayoutParams(WRAP_CONTENT, ctx.px(32f))
-        col.addView(header, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        col.addView(header, ctx.cssRow(MATCH_PARENT, inside = listOf(20f, 24f)))
         col.addView(actionsRow, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
-        col.addView(codeField, LinearLayout.LayoutParams(ctx.px(150f), ctx.px(56f)).apply { topMargin = ctx.px(8f) })
-        col.addView(textCode, LinearLayout.LayoutParams(ctx.px(200f), WRAP_CONTENT).apply { topMargin = ctx.px(8f) })
+        col.addView(codeField, ctx.cssRow(ctx.px(AlarmCodeField.WIDTH), HaInputLook.HEIGHT, top = 8f, bottom = 8f))
         buildKeypad()
         // `.keypad`: a grid of three 56 px columns 16 px apart in 12 px of padding, as wide as that whatever the card's
         // width, centered by the card's `align-items: center`: in a 150 px card it runs past both edges.
         val keypadWidth = 3 * ctx.px(56f) + 2 * ctx.px(16f) + 2 * ctx.px(12f)
-        col.addView(keypad, LinearLayout.LayoutParams(keypadWidth, WRAP_CONTENT).apply { topMargin = ctx.px(8f) })
+        col.addView(keypad, ctx.cssRow(keypadWidth))
         addView(col, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
 
         val eid = config.entity
+        ctx.onColors(chip) {
+            chipLabel.setTextColor(chipText)
+            chipIcon.tintColor = chipText
+            chip.background = pillBackground(chipColor(ctx, eid?.let { ctx.store[it] }), 16f * ctx.dp)
+        }
+        ctx.onColors(clearIcon) { renderClearKey() }
         chip.isClickable = true
         chip.setGuardedClickListener { eid?.let(ctx.openMoreInfo) }
+        renewing { ctx.whileShown.hold { followConnection() } }
+        defaultCode?.let { d -> renewing { ctx.whileShown.hold { d.follow() } } }
         // hui-alarm-panel-card: hui-warning instead of the card while the alarm doesn't exist.
-        if (eid != null) observe(eid) { s -> if (!showEntityNotFound(eid, s)) render(s) } else render(null)
+        if (eid != null) observe(eid) { s ->
+            if (showEntityNotFound(eid, s)) interruptEntry() else render(s)
+        } else render(null)
     }
 
     private fun buildKeypad() {
@@ -185,8 +186,15 @@ class AlarmPanelCardView(ctx: VitroCardContext, private val config: CardConfig) 
                         // `.button ::slotted(*) { opacity: 0.95 }`: the icon is a slotted element (a digit is a text node).
                         addView(clearIcon.apply { alpha = 0.95f }, LayoutParams(ctx.px(24f), ctx.px(24f), Gravity.CENTER))
                     }
-                    else -> KeyFrame(ctx.context, TileCardView.featureFill(ctx).apply { cornerRadius = 28f * ctx.dp }).apply {
-                        addView(extLabel(ctx, 24f, ctx.theme.primaryTextColor, Inter.MEDIUM).apply {
+                    else -> KeyFrame(ctx.context, keyShape()).apply {
+                        fun paintKey() {
+                            fill.setColor(inkOpacity(ctx.featureDisabled, 0.2f))
+                            invalidate()
+                        }
+                        paintKey()
+                        ctx.onColors(this) { paintKey() }
+                        addView(extLabel(ctx, 24f, ctx.primaryInk, Inter.MEDIUM).apply {
+                            ctx.onColors(this) { setTextColor(ctx.primaryInk) }
                             text = key
                             gravity = Gravity.CENTER
                         }, LayoutParams(MATCH_PARENT, MATCH_PARENT))
@@ -198,9 +206,9 @@ class AlarmPanelCardView(ctx: VitroCardContext, private val config: CardConfig) 
                     b.setGuardedClickListener { onKey(key) }
                     applyHaRipple(b, 28f * ctx.dp, ctx.theme.dark)
                 }
-                r.addView(b, LinearLayout.LayoutParams(ctx.px(56f), ctx.px(56f)).apply { if (cIdx > 0) marginStart = ctx.px(16f) })
+                r.addView(b, LinearLayout.LayoutParams(ctx.px(56f), LinearLayout.LayoutParams.MATCH_PARENT).apply { if (cIdx > 0) marginStart = ctx.px(16f) })
             }
-            keypad.addView(r, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { if (rIdx > 0) topMargin = ctx.px(16f) })
+            keypad.addView(r, ctx.cssRow(WRAP_CONTENT, 56f, top = if (rIdx > 0) 16f else 0f))
         }
     }
 
@@ -219,6 +227,7 @@ class AlarmPanelCardView(ctx: VitroCardContext, private val config: CardConfig) 
     private class AlarmHeader(
         private val title: TextView,
         private val chip: View,
+        private val icon: View,
         private val label: TextView,
         private val card: View,
     ) : android.view.ViewGroup(title.context) {
@@ -289,6 +298,7 @@ class AlarmPanelCardView(ctx: VitroCardContext, private val config: CardConfig) 
             val left = ExactOrigin.snap(origin, from)
             val chipTop = top(chip)
             chip.layout(left, chipTop, ExactOrigin.snap(origin, from + chipW), chipTop + chip.measuredHeight)
+            placeIcon(chipTop)
             // The label's baseline where GeckoView puts it in the chip (#3075).
             if (label.visibility != GONE && label.lineCount <= 1) {
                 label.offsetTopAndBottom(geckoBaselineIn(label, chip.height) - label.baseline - label.top)
@@ -296,6 +306,23 @@ class AlarmPanelCardView(ctx: VitroCardContext, private val config: CardConfig) 
             // GeckoView draws the label's glyphs from the chip's exact left, not from the px it rounds the chip's box to.
             (label as? GeckoCutText)?.textOriginPx = if (rtl) 0f else (origin + from - left).toFloat()
         }
+
+        /**
+         * The icon isn't in the chip's middle: its box is (ha-chip-base's `::slotted([slot])`, [CHIP_ICON] px and as large a
+         * font), and in it the svg sits on the middle of a text line, where the strut puts it. The button's `line-height`
+         * is 1 (ha-button.ts). GeckoView draws an svg from a whole px (#4514).
+         */
+        private fun placeIcon(chipTop: Int) {
+            if (icon.visibility == GONE) return
+            val dp = resources.displayMetrics.density
+            strut.set(label.paint)
+            strut.textSize = CHIP_ICON * dp
+            val inBox = SpecialRows.iconOverflowAu(strut, dp, GeckoSnap.au(CHIP_ICON * dp, dp), CHIP_ICON).toDouble() / GeckoSnap.perPx(dp)
+            val top = ExactOrigin.snap(ExactOrigin.ofY(this), chipTop + (chip.height - CHIP_ICON * dp) / 2.0 + inBox)
+            icon.offsetTopAndBottom(top - chipTop - icon.top)
+        }
+
+        private val strut = android.text.TextPaint()
 
         private fun exactWidth(w: Int): Double = exactChildWidth(card, w)
 
@@ -314,6 +341,9 @@ class AlarmPanelCardView(ctx: VitroCardContext, private val config: CardConfig) 
 
         private companion object {
             val WHITESPACE = Regex("\\s+")
+
+            /** `--ha-chip-icon-size`, CSS px. */
+            const val CHIP_ICON = 18f
         }
     }
 
@@ -325,10 +355,10 @@ class AlarmPanelCardView(ctx: VitroCardContext, private val config: CardConfig) 
     private class CenteredWrapRow(
         context: android.content.Context,
         private val card: View,
-    ) : android.view.ViewGroup(context) {
+    ) : android.view.ViewGroup(context), ExactHeight {
         private val lineOf = ArrayList<Int>()
         private val lineWidths = ArrayList<Double>()
-        private val lineHeights = ArrayList<Int>()
+        private val lineHeights = ArrayList<Double>()
         private var exactWidths = DoubleArray(0)
 
         override fun generateDefaultLayoutParams() = MarginLayoutParams(WRAP_CONTENT, WRAP_CONTENT)
@@ -348,6 +378,15 @@ class AlarmPanelCardView(ctx: VitroCardContext, private val config: CardConfig) 
         private fun exactSideMargin(c: View, lpMargin: Int, per: Int): Double =
             if (c is TextView) 240.0 / per else lpMargin.toDouble()
 
+        private val dp = resources.displayMetrics.density.toDouble()
+
+        /** A pill with its margins: 32 CSS px between two of 4. */
+        private fun exactHeight(c: View, lp: MarginLayoutParams): Double =
+            if (c is TextView) 40 * dp else (c.measuredHeight + lp.topMargin + lp.bottomMargin).toDouble()
+
+        override var exactHeightPx = Float.NaN
+            private set
+
         override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
             val width = MeasureSpec.getSize(widthMeasureSpec)
             val bounded = MeasureSpec.getMode(widthMeasureSpec) != MeasureSpec.UNSPECIFIED
@@ -357,7 +396,7 @@ class AlarmPanelCardView(ctx: VitroCardContext, private val config: CardConfig) 
             lineOf.clear(); lineWidths.clear(); lineHeights.clear()
             if (exactWidths.size != childCount) exactWidths = DoubleArray(childCount)
             var lineW = 0.0
-            var lineH = 0
+            var lineH = 0.0
             for (i in 0 until childCount) {
                 val c = getChildAt(i)
                 if (c.visibility == GONE) { lineOf += -1; exactWidths[i] = 0.0; continue }
@@ -369,10 +408,10 @@ class AlarmPanelCardView(ctx: VitroCardContext, private val config: CardConfig) 
                 val cw = exactChildPillWidth(c, per, density)
                 exactWidths[i] = cw
                 val outerW = cw + exactSideMargin(c, lp.leftMargin, per) + exactSideMargin(c, lp.rightMargin, per)
-                val ch = c.measuredHeight + lp.topMargin + lp.bottomMargin
+                val ch = exactHeight(c, lp)
                 if (lineW > 0.0 && lineW + outerW > avail) {
                     lineWidths += lineW; lineHeights += lineH
-                    lineW = 0.0; lineH = 0
+                    lineW = 0.0; lineH = 0.0
                 }
                 lineOf += lineWidths.size
                 lineW += outerW
@@ -385,7 +424,8 @@ class AlarmPanelCardView(ctx: VitroCardContext, private val config: CardConfig) 
                 MeasureSpec.AT_MOST -> minOf(width, contentW)
                 else -> contentW
             }
-            setMeasuredDimension(w, paddingTop + lineHeights.sum() + paddingBottom)
+            exactHeightPx = (paddingTop + lineHeights.sum() + paddingBottom).toFloat()
+            setMeasuredDimension(w, ExactOrigin.roundHalfUp(exactHeightPx.toDouble()))
         }
 
         override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
@@ -397,7 +437,7 @@ class AlarmPanelCardView(ctx: VitroCardContext, private val config: CardConfig) 
             val origin = ExactOrigin.of(this)
             var line = -1
             var x = 0.0
-            var y = paddingTop
+            var y = paddingTop.toDouble()
             for (i in 0 until childCount) {
                 val c = getChildAt(i)
                 val at = lineOf.getOrElse(i) { -1 }
@@ -408,14 +448,19 @@ class AlarmPanelCardView(ctx: VitroCardContext, private val config: CardConfig) 
                     x = paddingLeft + (inner - lineWidths[at]) / 2.0
                 }
                 val lp = c.layoutParams as MarginLayoutParams
-                val top = y + (lineHeights[at] - c.measuredHeight - lp.topMargin - lp.bottomMargin) / 2 + lp.topMargin
+                val margin = if (c is TextView) 4 * dp else lp.topMargin.toDouble()
+                val top = y + (lineHeights[at] - exactHeight(c, lp)) / 2 + margin
                 val cw = exactWidths[i]
                 val startM = exactSideMargin(c, lp.leftMargin, per)
                 val endM = exactSideMargin(c, lp.rightMargin, per)
                 val start = x + startM
                 val from = if (rtl) exactW - start - cw else start
                 val left = ExactOrigin.snap(origin, from)
-                c.layout(left, top, ExactOrigin.snap(origin, from + cw), top + c.measuredHeight)
+                val upper = ExactOrigin.roundHalfUp(top)
+                val lower = ExactOrigin.roundHalfUp(top + exactHeight(c, lp) - 2 * margin)
+                if (lower - upper != c.measuredHeight)
+                    c.measure(MeasureSpec.makeMeasureSpec(c.measuredWidth, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(lower - upper, MeasureSpec.EXACTLY))
+                c.layout(left, upper, ExactOrigin.snap(origin, from + cw), lower)
                 (c as? GeckoCutText)?.textOriginPx = if (rtl) 0f else (origin + from - left).toFloat()
                 x += cw + startM + endM
             }
@@ -428,7 +473,7 @@ class AlarmPanelCardView(ctx: VitroCardContext, private val config: CardConfig) 
      * reads 194, not 225, under the dark theme's 20% `--disabled-color` (as [HaSelectMenuBox]'s fill does). The ripple,
      * the foreground, still draws over both.
      */
-    private class KeyFrame(context: android.content.Context, var fill: android.graphics.drawable.Drawable) : FrameLayout(context) {
+    private class KeyFrame(context: android.content.Context, var fill: GradientDrawable) : FrameLayout(context) {
         /** A digit's baseline where GeckoView puts it in its 56 px button (#3075). */
         override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
             super.onLayout(changed, left, top, right, bottom)
@@ -449,42 +494,60 @@ class AlarmPanelCardView(ctx: VitroCardContext, private val config: CardConfig) 
      */
     private fun renderClearKey() {
         val enabled = code.isNotEmpty()
-        clearIcon.setIcon("mdi:close", if (enabled) clearRed else ctx.theme.disabledTextColor)
+        clearIcon.setIcon("mdi:close", if (enabled) clearRed else ctx.featureDisabledText)
+        if (enabled) clearRedFill.setColor(inkOpacity(clearRed, 0.2f)) else clearFill.setColor(inkOpacity(ctx.featureDisabled, 0.2f))
         val key = clearKey ?: return
         key.fill = if (enabled) clearRedFill else clearFill
         key.isEnabled = enabled
         key.invalidate()
     }
 
+    private fun followConnection(): () -> Unit {
+        var active = true
+        fun refresh() {
+            socket = ctx.connection()
+            epoch = ctx.haConnectionEpoch()
+            textCode.isEnabled = ctx.haConnected() && panel() != null
+            clearCode()
+        }
+        val stop = ctx.watchConnection { ctx.main.post { if (active) refresh() } }
+        refresh()
+        return { active = false; stop() }
+    }
+
+    private fun codeFormat(s: EntityState?) = (s?.attributes?.get("code_format") as? String)?.takeIf { it.isNotEmpty() }
+
+    // The reader can change connections or deliver a new format before the UI gets its callback.
+    private fun sameConnection() = ctx.haConnected() && epoch == ctx.haConnectionEpoch() && socket == ctx.connection()
+
+    private fun panel() = config.entity?.let { ctx.store[it] }?.takeIf { AlarmModes.available(it) && format == codeFormat(it) }
+
+    private fun current() = sameConnection() && panel() != null
+
     private fun onKey(key: String) {
+        if (!current()) return clearCode()
         when (key) {
-            KEY_CLEAR -> code.setLength(0)
-            KEY_BACK -> if (code.isNotEmpty()) code.setLength(code.length - 1)
-            else -> if (code.length < MAX_CODE) code.append(key)
+            KEY_CLEAR -> return clearCode()
+            KEY_BACK -> if (code.isNotEmpty()) code.delete(code.length - 1, code.length)
+            else -> code.append(key)
         }
         renderCode()
     }
 
     private fun renderCode() {
         renderClearKey()
-        // The label floats to the top of the field once there's a code, as the input's label does.
-        val empty = code.isEmpty()
-        codeView.text = "•".repeat(code.length)
-        codeView.visibility = if (empty) GONE else VISIBLE
-        codeLabel.textSize = if (empty) 14f else 12f
-        (codeLabel.layoutParams as FrameLayout.LayoutParams).apply {
-            gravity = Gravity.TOP
-            topMargin = if (empty) restingLabelTop else ctx.px(8f)
-            codeLabel.layoutParams = this
-        }
+        codeField.showDigits()
     }
+
+    // hui-alarm-panel-card shows arm buttons only while disarmed. Disarm stays valid through an entry delay.
+    private fun buttons(s: EntityState?) = if (s == null || s.state == "disarmed") shownArmStates(s) else listOf("disarm")
 
     private fun render(s: EntityState?) {
         // HA's hui-alarm-panel-card: formatEntityName, the device and entity names when no `name` is set.
-        val title = config.name(s) ?: s?.displayName ?: "Alarm"
+        val title = (config.name(s) ?: s?.displayName ?: "Alarm").orNoLine()
         if (titleView.text.toString() != title) {
             titleView.text = title
-            if (title.isNotEmpty()) lineBox(ctx, titleView, 24f, 1.2f)
+            if (title.isNotEmpty()) lineBox(ctx, titleView, ctx.titleSize(), 1.2f, gecko = true)
         }
         // `.card-header { display: flex; justify-content: space-between }`: an empty name leaves no text in the header,
         // so the state chip is its only item and sits at its start ([AlarmHeader]).
@@ -492,26 +555,33 @@ class AlarmPanelCardView(ctx: VitroCardContext, private val config: CardConfig) 
         if ((titleView.visibility == VISIBLE) != named) titleView.visibility = if (named) VISIBLE else GONE
         val state = s?.state ?: "unknown"
         chipLabel.text = s?.let { HaDisplay.stateLabel(it) }?.takeIf { it != state } ?: stateLabel(state)
-        chipIcon.setIcon(s?.let { MdiIcons.resolveIconName(null, it) } ?: stateIcon(state), 0xFFFFFFFF.toInt())
+        chipIcon.setIcon(s?.let { MdiIcons.resolveIconName(null, it) } ?: stateIcon(state), chipLabel.currentTextColor)
         chip.background = pillBackground(chipColor(ctx, s), 16f * ctx.dp)
-        val codeFormat = s?.attributes?.get("code_format")?.toString()
-        val needsCode = codeFormat != null
+        val codeFormat = codeFormat(s)
+        // hui-alarm-panel-card hides both inputs for an empty format or a stored default. On a shared
+        // panel an unfinished entry must also expire when HA changes which input it expects.
+        val needsCode = codeFormat != null && defaultCode?.stored != true
+        val wasDisarming = disarming
+        if (!AlarmModes.available(s)) interruptEntry()
+        disarming = state != "disarmed"
+        // Unknown still offers Disarm, but reports no change of mode that could retire an entry.
+        val changedAction = state != "unknown" && wasDisarming != disarming
+        if (!needsCode || codeFormat != format || changedAction) clearCode()
+        textCode.isEnabled = ctx.haConnected() && AlarmModes.available(s)
+        format = codeFormat
         val textFormat = codeFormat == "text"
         keypad.visibility = if (needsCode && !textFormat) VISIBLE else GONE
-        codeField.visibility = if (needsCode && !textFormat) VISIBLE else GONE
-        textCode.visibility = if (textFormat) VISIBLE else GONE
+        codeField.visibility = if (needsCode) VISIBLE else GONE
+        textCode.visibility = if (needsCode && textFormat) VISIBLE else GONE
         renderCode()
 
         actionsRow.removeAllViews()
-        // hui-alarm-panel-card: the arm buttons only while disarmed, Disarm in any other state (unavailable too).
-        val buttons = if (state == "disarmed" || s == null) shownArmStates(s) else listOf("disarm")
-        buttons.forEach { action ->
+        buttons(s).forEach { action ->
             // ha-button `appearance="filled" size="s"`: a 32 px pill, 14 px / 500, 12 px padding, `variant="brand"`, or
             // `"danger"` for disarm (hui-alarm-panel-card.ts, `#armActions`).
             val danger = action == "disarm"
-            val fg = buttonColor(ctx, if (danger) "danger" else "primary", on = true)
-            val bg = buttonColor(ctx, if (danger) "danger" else "primary", on = false)
-            val b = extLabel(ctx, 14f, fg, Inter.MEDIUM, cut = true).apply {
+            val variant = if (danger) "danger" else "primary"
+            val b = extLabel(ctx, 14f, buttonColor(ctx, variant, on = true), ctx.pageWeight(PageWeight.MEDIUM), cut = true).apply {
                 text = actionLabel(action)
                 gravity = Gravity.CENTER
                 // ha-button `size="s"`: 12 px in inside Web Awesome's transparent 1 px border (CardSurface.borderPx),
@@ -520,10 +590,14 @@ class AlarmPanelCardView(ctx: VitroCardContext, private val config: CardConfig) 
                 setPadding(pad, 0, pad, 0)
                 // A pill rounded a px narrower than its label's whole px must not clip it.
                 clipToPadding = false
-                background = pillBackground(bg)
+                background = pillBackground(buttonColor(ctx, variant, on = false))
+                ctx.onColors(this) {
+                    setTextColor(buttonColor(ctx, variant, on = true))
+                    background = pillBackground(buttonColor(ctx, variant, on = false))
+                }
                 setGuardedClickListener { run(action) }
                 // After the listener, which makes the view clickable again: an unavailable alarm takes no action.
-                isClickable = s != null && !s.isUnavailable
+                isClickable = AlarmModes.available(s)
                 isEnabled = isClickable
             }
             actionsRow.addView(b, MarginLayoutParams(WRAP_CONTENT, ctx.px(32f)).apply {
@@ -532,11 +606,28 @@ class AlarmPanelCardView(ctx: VitroCardContext, private val config: CardConfig) 
         }
     }
 
+    private fun interruptEntry() {
+        if (code.isNotEmpty()) AlarmModes.interrupted(ctx, if (disarming) "alarm_disarm" else null)
+        clearCode()
+    }
+
     /** Forgets a code that wasn't submitted: on a shared panel the next person must not find it entered. */
     private fun clearCode() {
-        if (code.isEmpty() && textCode.text.isNullOrEmpty()) return
-        code.setLength(0)
+        // Even an empty field can undo the deletion of the last code. Replace its editable to forget that history.
         textCode.setText("")
+        renderCode()
+    }
+
+    // A same-turn theme rebuild can hand an entry only to the same format and connection.
+    override val typedName get() = "$format:$epoch"
+
+    override fun typed(): Typed? = if (codeField.visibility == VISIBLE && current()) {
+        Typed.of(listOf(textCode), unsent = code.isNotEmpty(), secret = true)
+    } else null
+
+    override fun putBack(typed: Typed) {
+        if (codeField.visibility != VISIBLE || !current()) return
+        typed.putIn(listOf(textCode)) { v, text -> v.setText(text) }
         renderCode()
     }
 
@@ -558,13 +649,19 @@ class AlarmPanelCardView(ctx: VitroCardContext, private val config: CardConfig) 
 
     private fun run(action: String) {
         val eid = config.entity ?: return
+        if (!isAttachedToWindow || !isShown) return clearCode()
+        val expected = socket
+        if (expected == null || !sameConnection()) {
+            clearCode()
+            return AlarmModes.interrupted(ctx, serviceFor(action), offline = true)
+        }
+        val desired = if (action == "disarm") "disarmed" else action.replaceFirst("arm_", "armed_")
         val data = JSONObject().put("entity_id", eid)
-        val entered = if (textCode.visibility == VISIBLE) textCode.text?.toString().orEmpty() else code.toString()
-        if (entered.isNotEmpty()) data.put("code", entered)
-        ctx.callService("alarm_control_panel", serviceFor(action), data, null)
-        code.setLength(0)
-        textCode.setText("")
-        renderCode()
+        if (code.isNotEmpty()) data.put("code", code.toString())
+        clearCode()
+        AlarmModes.send(ctx, eid, desired, data, expected, offered = { state ->
+            action in buttons(state) && format == codeFormat(state)
+        })
     }
 
     companion object {
@@ -582,7 +679,6 @@ class AlarmPanelCardView(ctx: VitroCardContext, private val config: CardConfig) 
 
         private const val KEY_CLEAR = "Clear"
         private const val KEY_BACK = "⌫"
-        private const val MAX_CODE = 12
 
         /** HA's default `states` for the alarm panel card. */
         val DEFAULT_STATES = listOf("arm_home", "arm_away")
@@ -596,8 +692,7 @@ class AlarmPanelCardView(ctx: VitroCardContext, private val config: CardConfig) 
          */
         fun buttonColor(ctx: VitroCardContext, variant: String, on: Boolean): Int {
             val key = if (on) "ha-color-on-$variant-normal" else "ha-color-fill-$variant-normal-resting"
-            val themed = ctx.theme.vars[key]?.let { ThemeResolver.parseColor(ThemeResolver.resolveValue(it, ctx.theme.vars, 0)) }
-            if (themed != null) return themed
+            ctx.componentInk(key)?.let { return it }
             val dark = ctx.theme.dark
             return when (variant) {
                 "danger" -> if (on) (if (dark) 0xFFF3676C else 0xFFB30532) else (if (dark) 0xFF3E0913 else 0xFFFFDEDC)

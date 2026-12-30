@@ -11,6 +11,8 @@ import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.widget.FrameLayout
 import dev.glassworks.engine.vitro.model.VisibilityCondition
 import dev.glassworks.engine.vitro.ui.VitroCardContext
+import dev.glassworks.engine.vitro.ui.holds
+import dev.glassworks.engine.vitro.ui.FollowsViewport
 
 /** hui-conditional-row hides its wrapper, so even a hidden row can receive the next screen change. */
 internal class ConditionalRowHolder(
@@ -18,7 +20,7 @@ internal class ConditionalRowHolder(
     private val row: View,
     private val conditions: List<VisibilityCondition>,
     private val fixGaps: () -> Unit,
-) : FrameLayout(ctx.context), FractionalHeight {
+) : FrameLayout(ctx.context), FractionalHeight, FollowsViewport {
     init {
         addView(row, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
     }
@@ -32,6 +34,8 @@ internal class ConditionalRowHolder(
         if (row.visibility != GONE) (row as? FractionalHeight)?.placeAt(exactTop, top + row.top)
     }
 
+    override fun viewportChanged() = update()
+
     override fun onConfigurationChanged(newConfig: Configuration?) {
         super.onConfigurationChanged(newConfig)
         update()
@@ -43,10 +47,7 @@ internal class ConditionalRowHolder(
     }
 
     fun update() {
-        val widthDp = resources.configuration.screenWidthDp.takeIf { it > 0 } ?: (resources.displayMetrics.widthPixels / ctx.dp).toInt()
-        val userId = ctx.haUser().optString("id", "").ifEmpty { null }
-        val shown = conditions.all { VisibilityCondition.evaluateAt(it, ctx.now(), ctx.store::get, widthDp, userId, ctx.scope.viewColumns) }
-        val want = if (shown) VISIBLE else GONE
+        val want = if (ctx.holds(conditions)) VISIBLE else GONE
         if (visibility == want) return
         visibility = want
         fixGaps()

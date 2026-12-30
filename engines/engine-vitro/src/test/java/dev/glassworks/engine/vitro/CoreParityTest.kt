@@ -7,7 +7,6 @@ package dev.glassworks.engine.vitro
 import android.app.Activity
 import android.app.Application
 import android.graphics.Typeface
-import android.text.Spanned
 import android.text.style.ForegroundColorSpan
 import android.text.style.StrikethroughSpan
 import android.text.style.StyleSpan
@@ -18,6 +17,7 @@ import android.view.ViewGroup
 import android.widget.LinearLayout
 import android.widget.TableLayout
 import android.widget.TextView
+import dev.glassworks.engine.vitro.cards.HaStateColor
 import dev.glassworks.engine.vitro.cards.MushroomChipsCardView
 import dev.glassworks.engine.vitro.cards.TileCardView
 import dev.glassworks.engine.vitro.data.EntityState
@@ -53,6 +53,10 @@ class CoreParityTest {
     private class Templates {
         val live = LinkedHashMap<String, (String) -> Unit>()
         var unsubscribed = 0
+        fun subscribe(template: String, callback: (String) -> Unit): () -> Unit {
+            live[template] = callback
+            return { unsubscribed++ }
+        }
         fun push(match: String, value: String) {
             val key = live.keys.firstOrNull { match in it } ?: throw AssertionError("no template containing '$match' in ${live.keys}")
             live.getValue(key)(value)
@@ -72,10 +76,12 @@ class CoreParityTest {
             navigate = {},
             openMoreInfo = {},
             fetchHistory = { _, _, _ -> },
-            subscribeTemplate = { tpl, cb ->
-                templates.live[tpl] = cb
-                ({ templates.unsubscribed++ })
+            subscribeWs = { msg, event, _ ->
+                if (msg.optString("type") == "render_template") {
+                    templates.subscribe(msg.getString("template")) { event(JSONObject().put("result", it)) }
+                } else ({})
             },
+            subscribeTemplate = templates::subscribe,
         )
 
     private fun card(json: String) = JSONObject(json).let { CardConfig(it.getString("type"), it) }
@@ -174,17 +180,6 @@ class CoreParityTest {
             ?: throw AssertionError("no view described '$text'")
     }
 
-    // ---- Markdown blocks ----
-
-    // ---- Markdown inline ----
-
-    private inline fun <reified T : Any> Spanned.spansOf(): List<T> =
-        getSpans(0, length, T::class.java).sortedBy { getSpanStart(it) }
-
-    private fun Spanned.covered(span: Any): String = subSequence(getSpanStart(span), getSpanEnd(span)).toString()
-
-    // ---- Markdown card ----
-
     // ---- Mushroom template card ----
 
     @Test
@@ -220,6 +215,10 @@ class CoreParityTest {
         templates.push("is_state", "disabled")
         // HA's `var(--disabled-color)`, the dark theme's (#bdbdbd only in light mode, #1048).
         assertEquals(0xFF464646.toInt(), m.iconColor)
+        // The one name Mushroom's list has and HA's doesn't: a tile's `color: disabled-text` is no color there.
+        templates.push("is_state", "disabled-text")
+        assertEquals(context(store).theme.disabledTextColor, m.iconColor)
+        assertNull(HaStateColor.cssColor(context(store), "disabled-text"))
     }
 
     @Test
@@ -413,7 +412,8 @@ class CoreParityTest {
                "features": [{"type": "toggle"}, {"type": "light-brightness"}]}""",
         ))
         // The toggle comes first in the config, so it's the one beside the info; the brightness goes below it.
-        assertNotNull(t.all().firstOrNull { it.contentDescription == "On" })
+        assertNotNull(t.all().firstOrNull { it.tag == "tile-feature:toggle" })
+        assertNotNull(t.all().firstOrNull { it.contentDescription == "Toggle" })
         assertEquals(1, t.all().count { it is dev.glassworks.engine.vitro.cards.HaHorizontalSliderView })
         assertEquals(2, dev.glassworks.engine.vitro.ui.HaGridSize.of(card(
             """{"type": "tile", "entity": "light.desk", "features_position": "inline",
@@ -464,24 +464,31 @@ class CoreParityTest {
         TileCardView(context(store, calls), card("""{"type": "tile", "entity": "$entity", "features": [$feature]}"""))
 
     @Test
-    fun toggleFeatureTurnsOnAndOffAndLocks() {
+    fun toggleFeatureTurnsOnAndOff() {
         val store = EntityStore()
         store.putLocal(EntityState("light.desk", "off", emptyMap()))
-        store.putLocal(EntityState("lock.front", "locked", emptyMap()))
         val calls = ArrayList<Call>()
         val light = tile(store, calls, "light.desk", """{"type": "toggle"}""")
-        assertTrue(light.byDescription("Off").isSelected)
-        light.byDescription("On").performClick()
+        val sw = light.byDescription("Toggle")
+        val infoOff = android.view.accessibility.AccessibilityNodeInfo.obtain()
+        sw.onInitializeAccessibilityNodeInfo(infoOff)
+        assertFalse(infoOff.isChecked)
+        sw.performClick()
         assertEquals("light.turn_on light.desk", calls.last().toString())
-        assertTrue(light.byDescription("On").isSelected)
-        light.byDescription("Off").performClick()
+        val infoOn = android.view.accessibility.AccessibilityNodeInfo.obtain()
+        sw.onInitializeAccessibilityNodeInfo(infoOn)
+        assertTrue(infoOn.isChecked)
+        sw.performClick()
         assertEquals("light.turn_off light.desk", calls.last().toString())
 
-        val lock = tile(store, calls, "lock.front", """{"type": "toggle"}""")
-        lock.byDescription("Unlock").performClick()
-        assertEquals("lock.unlock lock.front", calls.last().toString())
-        lock.byDescription("Lock").performClick()
-        assertEquals("lock.lock lock.front", calls.last().toString())
+        // assumed_state shows explicit Turn off and Turn on buttons.
+        calls.clear()
+        store.putLocal(EntityState("light.desk", "off", mapOf("assumed_state" to true)))
+        ShadowLooper.idleMainLooper()
+        light.byDescription("Turn on").performClick()
+        assertEquals("light.turn_on light.desk", calls.last().toString())
+        light.byDescription("Turn off").performClick()
+        assertEquals("light.turn_off light.desk", calls.last().toString())
     }
 
     @Test
@@ -507,10 +514,9 @@ class CoreParityTest {
         t.byDescription("Next track").performClick()
         assertEquals(before, calls.size)
 
-        // HA's defaults (power, previous, play/pause, next), on a feature built with its card: narrow, so the track
-        // buttons go (see playbackDecidesNarrowOnceAtItsFirstRender). The power button turns the player on.
+        // HA's defaults (power, previous, play/pause, next). The power button turns the player on.
         val defaults = tile(store, calls, "media_player.den", """{"type": "media-player-playback"}""")
-        assertEquals(listOf("Turn on", "Play"), playbackLabels(defaults).map { it.first })
+        assertEquals(listOf("Turn on", "Previous track", "Play", "Next track"), playbackLabels(defaults).map { it.first })
         defaults.byDescription("Turn on").performClick()
         assertEquals("media_player.turn_on media_player.den", calls.last().toString())
 
@@ -544,25 +550,77 @@ class CoreParityTest {
     }
 
     @Test
-    fun playbackDecidesNarrowOnceAtItsFirstRender() {
-        // hui-media-player-playback-card-feature's `_measureCard` reads its width once, on its first render. Built with
-        // the card (before any layout, 0 px on the panel's GeckoView) it stays narrow: more than three buttons lose
-        // previous and next, however wide the card is laid out later.
+    fun playbackGoesByItsRowsWidthWheneverItChanges() {
+        // hui-media-player-playback-card-feature drops previous and next under 200 px. HA reads the width once, 0 px while
+        // a dashboard loads on a panel, and then has a wide tile without them (#4287). Here the row's own width counts.
+        val features = 152511
+        val all = listOf("Turn off", "Previous track", "Pause", "Next track")
+        val few = listOf("Turn off", "Pause")
+        val store = EntityStore()
+        store.putLocal(EntityState("media_player.den", "playing", mapOf("supported_features" to features)))
+        val t = tile(store, ArrayList(), "media_player.den", """{"type": "media-player-playback"}""")
+        val dp = t.resources.displayMetrics.density
+        // A tile's features sit 12 px in from both its edges: 224 px has a 200 px row.
+        fun at(css: Int): List<String> {
+            layOut(t, Math.round(css * dp))
+            // Nothing waits for another layout: the frame this one is for has these buttons.
+            assertTrue("$css px: laid out", t.all().none { it.visibility == View.VISIBLE && it.isLayoutRequested })
+            return playbackLabels(t).map { it.first }
+        }
+        assertEquals("built and laid out wide", all, at(498))
+        assertEquals("a narrower column", few, at(223))
+        assertEquals("200 px is enough", all, at(224))
+        assertEquals(few, at(150))
+        store.putLocal(EntityState("media_player.den", "paused", mapOf("supported_features" to features)))
+        ShadowLooper.idleMainLooper()
+        assertEquals("an update keeps to the width", listOf("Turn off", "Play"), playbackLabels(t).map { it.first })
+        assertEquals("wide again", listOf("Turn off", "Previous track", "Play", "Next track"), at(498))
+
+        // Built narrow, or before there's any room at all, and wide only later.
+        for (first in listOf(0, 100)) {
+            val late = tile(store, ArrayList(), "media_player.den", """{"type": "media-player-playback"}""")
+            layOut(late, Math.round(first * dp))
+            layOut(late, Math.round(498 * dp))
+            assertEquals("$first px first", 4, playbackLabels(late).size)
+        }
+
+        // Three buttons stay however narrow.
+        val three = tile(store, ArrayList(), "media_player.den",
+            """{"type": "media-player-playback", "controls": ["media_previous_track", "media_play_pause", "media_next_track"]}""")
+        layOut(three, Math.round(150 * dp))
+        assertEquals(3, playbackLabels(three).size)
+    }
+
+    @Test
+    fun aTapOnAPlaybackButtonThatGoesAwayDoesNothing() {
         val features = 152511
         val store = EntityStore()
         store.putLocal(EntityState("media_player.den", "playing", mapOf("supported_features" to features)))
-        val built = tile(store, ArrayList(), "media_player.den", """{"type": "media-player-playback"}""")
-        layOut(built, 498 * 2)
-        store.putLocal(EntityState("media_player.den", "paused", mapOf("supported_features" to features)))
-        ShadowLooper.idleMainLooper()
-        assertEquals(listOf("Turn off" to true, "Play" to true), playbackLabels(built))
+        val calls = ArrayList<Call>()
+        val t = tile(store, calls, "media_player.den", """{"type": "media-player-playback"}""")
+        val dp = t.resources.displayMetrics.density
+        layOut(t, Math.round(498 * dp))
+        // The second of four, previous, where the second of two is pause.
+        val previous = t.byDescription("Previous track")
+        layOut(t, Math.round(150 * dp))
+        assertNull("it's gone", previous.parent)
+        previous.performClick()
+        assertTrue("and pauses nothing: $calls", calls.isEmpty())
+        t.byDescription("Pause").performClick()
+        assertEquals(listOf("media_pause"), calls.map { it.service })
 
-        // A player that appears in a card already laid out: the width it has then, wide enough for all four.
-        val later = tile(store, ArrayList(), "media_player.kitchen", """{"type": "media-player-playback"}""")
-        layOut(later, 498 * 2)
-        store.putLocal(EntityState("media_player.kitchen", "paused", mapOf("supported_features" to features)))
+        // A finger down on it as the row gets narrower: lifting it does nothing either.
+        layOut(t, Math.round(498 * dp))
+        calls.clear()
+        val group = t.all().single { it.tag?.toString()?.endsWith("media-player-playback") == true } as ViewGroup
+        val button = t.byDescription("Previous track")
+        val at = android.os.SystemClock.uptimeMillis()
+        fun send(action: Int) = android.view.MotionEvent.obtain(at, at, action, button.left + button.width / 2f, button.height / 2f, 0).let { group.dispatchTouchEvent(it); it.recycle() }
+        send(android.view.MotionEvent.ACTION_DOWN)
+        layOut(t, Math.round(150 * dp))
+        send(android.view.MotionEvent.ACTION_UP)
         ShadowLooper.idleMainLooper()
-        assertEquals(listOf("Turn off", "Previous track", "Play", "Next track"), playbackLabels(later).map { it.first })
+        assertTrue("$calls", calls.isEmpty())
     }
 
     @Test
@@ -587,23 +645,22 @@ class CoreParityTest {
         layOut(narrow, (150 * narrow.resources.displayMetrics.density).toInt())
         small.putLocal(EntityState("media_player.attic", "playing", mapOf("supported_features" to features)))
         ShadowLooper.idleMainLooper()
+        layOut(narrow, (150 * narrow.resources.displayMetrics.density).toInt())
         assertEquals(listOf("Turn off", "Pause"), playbackLabels(narrow).map { it.first })
     }
 
     @Test
     fun playbackMeasuresAgainAfterTheNotFoundWarning() {
-        // hui-tile-card renders hui-warning alone while its player is gone and drops the feature: the one it renders when
-        // the player comes back is new, and its `_measureCard` reads the card's width again.
+        // hui-tile-card renders hui-warning alone while its player is gone: the feature has the card's width when it's back.
         val features = 152511
         val playing = EntityState("media_player.den", "playing", mapOf("supported_features" to features))
         val removed = JSONObject().put("r", org.json.JSONArray(listOf("media_player.den")))
         val all = listOf("Turn off", "Previous track", "Pause", "Next track")
         val store = EntityStore().also { it.markSnapshot(emptySet()) }
         store.putLocal(playing)
-        // Built with the player: narrow (0 px before the first layout), however wide the card is laid out.
         val built = tile(store, ArrayList(), "media_player.den", """{"type": "media-player-playback"}""")
         layOut(built, 498 * 2)
-        assertEquals(listOf("Turn off", "Pause"), playbackLabels(built).map { it.first })
+        assertEquals(all, playbackLabels(built).map { it.first })
         store.applyCompressedEvent(removed)
         ShadowLooper.idleMainLooper()
         assertNotNull("the warning stands in for the tile", built.missingWarning)
@@ -613,7 +670,7 @@ class CoreParityTest {
         assertNull(built.missingWarning)
         assertEquals(all, playbackLabels(built).map { it.first })
 
-        // The other way: added wide, then gone and back in a card now under 224 px, where HA's new feature is narrow.
+        // The other way: added wide, then gone and back in a card now under 224 px.
         val other = EntityStore().also { it.markSnapshot(emptySet()) }
         val card = tile(other, ArrayList(), "media_player.den", """{"type": "media-player-playback"}""")
         layOut(card, 498 * 2)
@@ -626,14 +683,15 @@ class CoreParityTest {
         layOut(card, (200 * card.resources.displayMetrics.density).toInt())
         other.putLocal(playing)
         ShadowLooper.idleMainLooper()
+        layOut(card, (200 * card.resources.displayMetrics.density).toInt())
         assertEquals(listOf("Turn off", "Pause"), playbackLabels(card).map { it.first })
     }
 
     @Test
     fun inlinePlaybackMeasuresItsSlot() {
         // `features_position: inline` (native on Mushroom's template card; a tile with it falls back to HA's frontend):
-        // the feature sits beside the content, in calc(50% - 16px) less its 12 px end padding, and `_measureCard`
-        // measures that. A player that appears in a 400 px card: a 172 px feature, narrow, where the card's content
+        // the feature sits beside the content, in calc(50% - 16px) less its 12 px end padding, and its width is
+        // that. A player that appears in a 400 px card: a 172 px feature, narrow, where the card's content
         // box (376) would be wide.
         val features = 152511
         fun template(store: EntityStore, position: String) = TileCardView(context(store), card(
@@ -646,6 +704,7 @@ class CoreParityTest {
             layOut(t, (400 * t.resources.displayMetrics.density).toInt())
             store.putLocal(EntityState("media_player.den", "playing", mapOf("supported_features" to features)))
             ShadowLooper.idleMainLooper()
+            layOut(t, (400 * t.resources.displayMetrics.density).toInt())
             assertEquals(position, expected, playbackLabels(t).map { it.first })
         }
     }
@@ -667,7 +726,7 @@ class CoreParityTest {
             val fresh = tile(EntityStore().also { it.putLocal(to) }, ArrayList(), "media_player.den", """{"type": "media-player-playback"}""")
             layOut(fresh, 498 * 2)
             assertEquals("${from.state} -> ${to.state}", playbackLabels(fresh), playbackLabels(updated))
-            assertEquals("${from.state} -> ${to.state}", 2, playbackLabels(updated).size)
+            assertEquals("${from.state} -> ${to.state}", 4, playbackLabels(updated).size)
         }
     }
 
@@ -701,42 +760,22 @@ class CoreParityTest {
     }
 
     @Test
-    fun colorFavoritesSendTheirColors() {
-        val store = EntityStore()
-        store.putLocal(EntityState("light.desk", "on", emptyMap()))
-        val calls = ArrayList<Call>()
-        val t = tile(
-            store, calls, "light.desk",
-            """{"type": "light-color-favorites", "favorites": [{"rgb_color": [255, 0, 0]}, {"color_temp_kelvin": 3000}]}""",
-        )
-        t.byDescription("Favorite color 1").performClick()
-        assertEquals("light.turn_on light.desk", calls.last().toString())
-        assertEquals("[255,0,0]", calls.last().data!!.getJSONArray("rgb_color").toString())
-        t.byDescription("Favorite color 2").performClick()
-        assertEquals(3000, calls.last().data!!.getInt("color_temp_kelvin"))
-
-        // No favorites configured: HA's six defaults.
-        val defaults = tile(store, calls, "light.desk", """{"type": "light-color-favorites"}""")
-        defaults.byDescription("Favorite color 6").performClick()
-        assertTrue(calls.last().data!!.has("rgb_color"))
-    }
-
-    @Test
     fun numericInputStepsWithinLimits() {
         val store = EntityStore()
         store.putLocal(EntityState("input_number.volume", "9", mapOf("min" to 0, "max" to 10, "step" to 1, "unit_of_measurement" to "dB")))
         store.putLocal(EntityState("counter.cups", "3", mapOf("step" to 1)))
         val calls = ArrayList<Call>()
+        val (minus, plus) = listOf("decrement", "increment").map { dev.glassworks.engine.vitro.data.HaText.ui("ui.components.number-buttons.$it") }
         val t = tile(store, calls, "input_number.volume", """{"type": "numeric-input", "style": "buttons"}""")
         assertTrue(t.all().filterIsInstance<TextView>().any { it.text.toString() == "9\u00A0dB" })
-        t.byDescription("Increase").performClick()
+        t.byDescription(plus).performClick()
         assertEquals("input_number.set_value input_number.volume", calls.last().toString())
         // getDouble, not getLong: 10.9 must not pass as 10.
         assertEquals(10.0, calls.last().data!!.getDouble("value"), 0.0)
         val before = calls.size
-        t.byDescription("Increase").performClick() // already at max: nothing, or the max again
+        t.byDescription(plus).performClick() // already at max: nothing, or the max again
         assertTrue(calls.drop(before).all { it.data!!.getDouble("value") == 10.0 })
-        t.byDescription("Decrease").performClick()
+        t.byDescription(minus).performClick()
         assertEquals(9.0, calls.last().data!!.getDouble("value"), 0.0)
 
         // hui-numeric-input-card-feature only supports input_number and number (counters use counter-actions).

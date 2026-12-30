@@ -1,3 +1,7 @@
+/* This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+
 package dev.glassworks.manage
 
 import android.content.Context
@@ -41,7 +45,7 @@ class CodeOverlay(private val context: Context, private val touch: Boolean, priv
             WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.OPAQUE,
         )
-        runCatching { wm.addView(v, lp); view = v }.onFailure { Log.w(TAG, "can't show the Manage code", it) }
+        runCatching { dev.glassworks.platform.OverlayWindow.add(wm, v, lp); view = v }.onFailure { Log.w(TAG, "can't show the Manage code", it) }
     }
 
     companion object {

@@ -1,3 +1,7 @@
+/* This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+
 package dev.glassworks
 
 import android.app.Activity
@@ -24,6 +28,7 @@ import dev.glassworks.i18n.PanelLanguage
 import dev.glassworks.engine.PageHost
 import dev.glassworks.engine.PagePort
 import dev.glassworks.engine.TrustedPages
+import dev.glassworks.engine.hideBars
 import dev.glassworks.pane.applyFrom
 import dev.glassworks.pane.intentExtras
 import dev.glassworks.pane.permissionsToAsk
@@ -171,6 +176,7 @@ open class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        Platform.guardAutofill(window)
         prefs = KioskPrefs(this).also { it.applyTls() }
         glassworks.paneDefinitions(this) // first: a step's one-time check runs before discovery can save an HA URL
         HaAuth.init(this)
@@ -266,7 +272,7 @@ open class MainActivity : Activity() {
         handler.post(setupTick)
         // The app's upkeep on each start (the S1's direct-boot splash).
         Thread({ runtime.app.activityStarted(applicationContext) }, "glassworks-boot-splash").start()
-        hideSystemUi()
+        window.hideBars()
         // Service.onCreate shares this looper. Finish opening the engine before requesting a timed start.
         KioskService.start(this)
     }
@@ -327,9 +333,9 @@ open class MainActivity : Activity() {
     private var awaitingDashboardView = false
     private var firstDashboardView: String? = null
 
-    /** What the web engine should start with now: the test's dashboard while it has one (KioskPrefs.engineStart). */
+    /** What the web engine should have now (KioskPrefs.engineStart): the legacy one a test's dashboard, while there is one. */
     private fun engineStartWanted(): List<String> =
-        KioskPrefs.engineStart(prefs.secureHosts(), glassworks.screen.testDashboard ?: prefs.url)
+        KioskPrefs.engineStart(prefs.secureHosts(), glassworks.screen.testDashboard.takeIf { runtime.engine.lockedDown } ?: prefs.url)
 
     /**
      * A test's dashboard began or ended (ScreenPolicy.testDashboard). The legacy engine holds pages to the origin it
@@ -337,8 +343,7 @@ open class MainActivity : Activity() {
      */
     private fun onTestDashboard() {
         if (page == null || isFinishing || isDestroyed) return
-        val started = glassworks.engine.started
-        if (runtime.engine.lockedDown && engineStartWanted() != KioskPrefs.engineStart(started?.secureHosts.orEmpty(), started?.dashboard)) {
+        if (runtime.engine.lockedDown && !engineHasAddress) {
             restartProcess()
             return
         }
@@ -628,15 +633,30 @@ open class MainActivity : Activity() {
     private fun onHaFound(url: String) {
         val setting = if (prefs.isAutoUrl) KioskPrefs.AUTO else LocalName.forLog(prefs.urlSetting)
         Log.i(TAG, "Home Assistant at ${LocalName.forLog(url)} (dashboard setting: $setting)")
-        if (!prefs.loadsFoundAddress || glassworks.screen.testDashboard != null) return
-        val started = glassworks.engine.started
-        if (engineStartWanted() != KioskPrefs.engineStart(started?.secureHosts.orEmpty(), started?.dashboard)) {
-            // The HA host must be in dom.securecontext.allowlist (mic), which Gecko reads at startup, and the legacy
-            // engine holds every page to the dashboard's origin, which it takes once (#198).
-            restartProcess()
-            return
+        if (prefs.loadsFoundAddress && glassworks.screen.testDashboard == null) loadAtItsAddress()
+    }
+
+    /** The engine has the dashboard's address: its host among the secure contexts, and its origin (#198). */
+    private val engineHasAddress: Boolean
+        get() = glassworks.engine.started.let { engineStartWanted() == KioskPrefs.engineStart(it?.secureHosts.orEmpty(), it?.dashboard) }
+
+    /**
+     * Loads the dashboard, where its address may be a new one. Its host must be a secure context (the microphone), which
+     * Gecko can learn while it runs ([dev.glassworks.engine.Engine.readdress]); the page waits for that. Vitro takes the
+     * address once: the app restarts.
+     */
+    private fun loadAtItsAddress() {
+        if (engineHasAddress) return loadDashboard()
+        if (runtime.engine.lockedDown) return restartProcess()
+        // Where the old address showed a page, a new session: Back doesn't lead to it.
+        val leaves = currentUrl?.startsWith("http") == true
+        runtime.engine.readdress(this) { taken ->
+            when {
+                isFinishing || isDestroyed -> if (!taken) glassworks.commandSink?.invoke(Intent().putExtra("restart", true))
+                taken -> { if (leaves) page?.restart(); loadDashboard() }
+                else -> restartProcess()
+            }
         }
-        loadDashboard()
     }
 
     // ---- intents (see app/README.md):
@@ -683,11 +703,10 @@ open class MainActivity : Activity() {
     private fun applyIntent(intent: Intent?, fromNewIntent: Boolean) {
         intent ?: return
         var needsRestart = false
+        var newUrl = false
         intent.getStringExtra("url")?.takeIf { it.isNotBlank() }?.let {
-            val oldStart = prefs.engineStart()
             prefs.urlSetting = it // a URL, or "auto"
-            needsRestart = needsRestart || prefs.engineStart() != oldStart // hosts, or the dashboard's origin (#198)
-            if (fromNewIntent) loadDashboard()
+            newUrl = fromNewIntent
         }
         intent.getStringExtra("ha_discovered")?.let { if (fromNewIntent) onHaFound(it) }
         if (intent.getBooleanExtra("open_settings", false)) glassworks.frame.openSystemSettings(this)
@@ -770,6 +789,7 @@ open class MainActivity : Activity() {
             restartProcess()
             return
         }
+        if (newUrl) loadAtItsAddress()
         if (fromNewIntent && intent.getBooleanExtra("reload", false)) {
             authRedirectGuard.onDashboardLoad()
             page?.reload()
@@ -809,32 +829,20 @@ open class MainActivity : Activity() {
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        if (hasFocus) hideSystemUi()
+        if (hasFocus) window.hideBars()
     }
 
     override fun onResume() {
         super.onResume()
         resumed = true
         VitroSentinel.checkStable() // a start that slept past Vitro's crash window is a stable one
-        hideSystemUi()
+        window.hideBars()
         requestRuntimePermissions() // at start, and what was turned on while another screen was in front
     }
 
     override fun onPause() {
         resumed = false
         super.onPause()
-    }
-
-    @Suppress("DEPRECATION")
-    private fun hideSystemUi() {
-        if (!Platform.hideSystemBarsWithInsets(window)) {
-            window.decorView.systemUiVisibility = (View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
-                or View.SYSTEM_UI_FLAG_LAYOUT_STABLE
-                or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
-                or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
-                or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
-                or View.SYSTEM_UI_FLAG_FULLSCREEN)
-        }
     }
 
     // ---- hidden settings gesture (doesn't consume the touch)
@@ -1161,6 +1169,7 @@ open class MainActivity : Activity() {
         }
 
         override fun onContentGone(killed: Boolean) {
+            notDrawnAfterAll()
             Log.e(TAG, "Content process ${if (killed) "killed" else "crashed"}; restarting session")
             handler.post {
                 pageShown = false // a new session: the page is gone
@@ -1209,6 +1218,7 @@ open class MainActivity : Activity() {
         }
 
         override fun onPageStart(url: String) {
+            notDrawnAfterAll()
             handler.removeCallbacks(retryLoad)
             handler.removeCallbacks(hideLoading)
             frontendLoading = false
@@ -1240,6 +1250,7 @@ open class MainActivity : Activity() {
                 pageStoppedAt = SystemClock.uptimeMillis()
                 handler.postDelayed(hideLoading, READY_FALLBACK_MS)
             } else {
+                notDrawnAfterAll()
                 if (hasNetwork()) {
                     offlineShown = false
                     showLoadingScreen(LoadingOverlay.State.Unreachable(dashboardHost(), SystemClock.elapsedRealtime() + RETRY_MS))
@@ -1255,9 +1266,7 @@ open class MainActivity : Activity() {
 
         // ---- page <-> app messaging (assets/extension/content.js)
 
-        override fun onConnect(port: PagePort) {
-            port.post(JSONObject().put("type", "state").put("state", stateJson()))
-        }
+        override fun onConnect(port: PagePort) = PageConnect.greet(port, stateJson(), configJson())
 
         override fun onPortMessage(port: PagePort, message: JSONObject) = onPortRequest(message, port)
     }
@@ -1292,7 +1301,7 @@ open class MainActivity : Activity() {
         if (m.optString("type") == "dashboards") { onDashboards(m, port); return }
         if (m.optString("type") == "haTheme") { onHaTheme(m, port); return }
         if (m.optString("type") == "pageStorage") { onPageStorage(m, port); return }
-        if (m.optString("type") == "ready") { onPageReady(port, m.optString("why")); return }
+        if (m.optString("type") == "ready") { onPageReady(port, m.optString("why"), m.optLong("settleMs")); return }
         if (m.optString("type") == "launch") {
             if (port.topLevel) handler.post { frontendLoading = true; Log.i(TAG, "Home Assistant's launch screen is up: waiting for it to go") }
             return
@@ -1313,12 +1322,21 @@ open class MainActivity : Activity() {
         }
     }
 
+    /** What [onPageReady] still has to do for the page that said so; gone with that page ([notDrawnAfterAll]). */
+    private var pageDrawn: Runnable? = null
+
+    /** The page that said it's drawn failed, went, or starts over before that ran: the screen for what comes next stays. */
+    private fun notDrawnAfterAll() {
+        pageDrawn?.let(handler::removeCallbacks)
+        pageDrawn = null
+    }
+
     /**
      * `{type: "ready"}` from content.js: the top-level page is drawn (Home Assistant removed its own
      * launch screen), so the connecting screen cross-fades into it and the frontend's white splash never
-     * shows (#63 round 2). A frame's word doesn't count.
+     * shows (#63 round 2). [settleMs]: how much later its frame is on the glass. A frame's word doesn't count.
      */
-    private fun onPageReady(sender: PagePort, why: String) {
+    private fun onPageReady(sender: PagePort, why: String, settleMs: Long) {
         if (!sender.topLevel) { Log.i(TAG, "A frame said ready ($why): ignored"); return }
         if (!FrontendUrls.isAuthorizePage(sender.url, HaAuth.signedInBase)) authRedirectGuard.reset()
         // Home Assistant's sign-in page is no page to keep: the dashboard after it gets the full loading screen.
@@ -1327,7 +1345,8 @@ open class MainActivity : Activity() {
             awaitingDashboardView = false
             firstDashboardView = currentUrl
         }
-        handler.post {
+        val drawn = Runnable {
+            pageDrawn = null
             frontendLoading = false
             handler.removeCallbacks(hideLoading)
             pageShown = shown
@@ -1335,6 +1354,9 @@ open class MainActivity : Activity() {
             // Vitro's dashboard is drawn, or a page it handed to the web engine: this start got going.
             VitroSentinel.pageDrawn()
         }
+        notDrawnAfterAll()
+        pageDrawn = drawn
+        if (settleMs > 0L) handler.postDelayed(drawn, settleMs.coerceAtMost(SETTLE_MAX_MS)) else handler.post(drawn)
     }
 
     /**
@@ -1495,6 +1517,8 @@ open class MainActivity : Activity() {
         private const val REQ_STARTUP = 1
         private const val REQ_GECKO = 2
         private const val RETRY_MS = 10_000L
+        /** The most a page may ask for between its "ready" and its frame on the glass (content.js asks 150 ms). */
+        private const val SETTLE_MAX_MS = 1_000L
         /** The connecting screen waits this long after the page loaded for the page to say it's drawn. Public for tests. */
         const val READY_FALLBACK_MS = 15_000L
         /** ... and this long while Home Assistant's frontend says it is still loading. Public for tests. */

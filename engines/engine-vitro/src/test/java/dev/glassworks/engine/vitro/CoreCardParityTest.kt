@@ -32,6 +32,7 @@ import dev.glassworks.engine.vitro.cards.logbookPath
 import dev.glassworks.engine.vitro.data.EntityState
 import dev.glassworks.engine.vitro.data.EntityStore
 import dev.glassworks.engine.vitro.data.ForecastDay
+import dev.glassworks.engine.vitro.data.HaTarget
 import dev.glassworks.engine.vitro.model.EntityRowConfig
 import dev.glassworks.engine.vitro.model.LovelaceParser
 import dev.glassworks.engine.vitro.theme.ThemeCatalog
@@ -68,7 +69,7 @@ class CoreCardParityTest {
     private val moreInfo = ArrayList<String>()
     private var forecast: List<ForecastDay> = emptyList()
 
-    private fun ctx(dark: Boolean = true) = VitroCardContext(
+    private fun ctx(dark: Boolean = true, version: String? = null) = VitroCardContext(
         context = activity, haBase = FakeHaServer.BASE, store = store,
         theme = ThemeResolver.resolve(ThemeCatalog(), dark), resources = emptyList(),
         accessToken = { FakeHaServer.TOKEN },
@@ -76,6 +77,7 @@ class CoreCardParityTest {
         navigate = {}, openMoreInfo = { moreInfo += it },
         fetchHistory = { _, _, _ -> }, subscribeTemplate = { _, _ -> {} },
         subscribeForecast = { _, _, on -> on(forecast); {} },
+        haConfig = { JSONObject().put("version", version) },
         now = { NOW },
     )
 
@@ -400,8 +402,7 @@ class CoreCardParityTest {
 
     // ------------------------------------------------------------------ buttons row (#1051)
 
-    private fun chips(card: View): List<LinearLayout> =
-        all(card).filterIsInstance<LinearLayout>().filter { l -> l.isClickable && (0 until l.childCount).any { l.getChildAt(it) is TextView } }
+    private fun chips(card: View): List<View> = all(card).filterIsInstance<dev.glassworks.engine.vitro.cards.ButtonChip>()
 
     @Test
     fun buttonsRowChipKeepsTheLabelGapWithoutAName() {
@@ -711,9 +712,13 @@ class CoreCardParityTest {
             // 2026-11-12 10:08 UTC: yesterday starts 2026-11-11 00:00.
             assertEquals(
                 "/logbook?start_date=2026-11-11T00%3A00%3A00.000Z&back=1&entity_id=light.a%2Cswitch.b",
-                logbookPath(listOf("light.a", "switch.b"), 1_794_478_080_000L),
+                logbookPath(HaTarget(listOf("light.a", "switch.b")), 1_794_478_080_000L),
             )
-            assertEquals("/logbook?start_date=2026-11-11T00%3A00%3A00.000Z&back=1", logbookPath(emptyList(), 1_794_478_080_000L))
+            assertEquals("/logbook?start_date=2026-11-11T00%3A00%3A00.000Z&back=1", logbookPath(HaTarget(), 1_794_478_080_000L))
+            assertEquals(
+                "/logbook?start_date=2026-11-11T00%3A00%3A00.000Z&back=1&device_id=d&area_id=a%2Cb&floor_id=f&label_id=l",
+                logbookPath(HaTarget(devices = listOf("d"), areas = listOf("a", "b"), floors = listOf("f"), labels = listOf("l")), 1_794_478_080_000L),
+            )
         } finally {
             TimeZone.setDefault(tz)
         }
@@ -771,7 +776,14 @@ class CoreCardParityTest {
     }
 
     @Test
-    fun aLegacyForecastThatDropsToTwoEntriesGivesTheLineBackToTheHumidity() {
+    fun aLegacyForecastThatDropsToTwoEntriesGivesTheLineBackToTheHumidity() =
+        checkLegacyForecast("2026.12.0", showsHighAndLow = true)
+
+    @Test
+    fun januaryGivesTheBlankLineBackToTheHumidityWhenALegacyForecastDropsToTwoEntries() =
+        checkLegacyForecast("2027.1.0", showsHighAndLow = false)
+
+    private fun checkLegacyForecast(version: String, showsHighAndLow: Boolean) {
         // getLegacyForecast takes a legacy `forecast` of more than 2 entries only: below that HA has no forecast, so the
         // line under the temperature is the humidity again, not the last forecast's high and low.
         fun day(n: Int) = mapOf("datetime" to java.time.Instant.ofEpochMilli(NOW + n * 86_400_000L).toString(), "condition" to "sunny",
@@ -779,9 +791,10 @@ class CoreCardParityTest {
         fun weather(days: Int) = put("weather.home", "sunny", "friendly_name" to "Home", "temperature" to 14.2,
             "temperature_unit" to "°C", "humidity" to 76, "forecast" to (0 until days).map(::day))
         weather(3)
-        val card = show(WeatherCardView(ctx(), LovelaceParser.parseCard(JSONObject("""{"type": "weather-forecast", "entity": "weather.home"}"""))), 324, 200)
+        val card = show(WeatherCardView(ctx(version = version), LovelaceParser.parseCard(JSONObject("""{"type": "weather-forecast", "entity": "weather.home"}"""))), 324, 200)
         fun texts() = all(card).filterIsInstance<TextView>().filter { it.isShown }.map { it.text.toString() }
-        assertTrue(texts().toString(), texts().any { " / " in it })
+        assertEquals(texts().toString(), showsHighAndLow, texts().any { " / " in it })
+        assertTrue(texts().toString(), "15°" in texts() && texts().none { "76" in it })
         weather(2)
         repeat(3) { idle() }
         assertTrue(texts().toString(), texts().none { " / " in it } && texts().any { "76" in it })
@@ -824,9 +837,9 @@ class CoreCardParityTest {
         // `attribute` are checked here, under Robolectric.
         val nulled = LovelaceParser.parseView(0, JSONObject("""{"type": "sections", "sections": [{"type": "grid", "title": null, "cards": []}]}"""))
         assertEquals(null, nulled.sections.single().title)
-        val cond = dev.glassworks.engine.vitro.model.VisibilityCondition.parse(JSONObject("""{"condition": "state", "entity": "light.a", "state": "on", "attribute": null}"""))
+        val cond = dev.glassworks.engine.vitro.model.VisibilityCondition.parse(JSONObject("""{"condition": "state", "entity": "light.a", "state": "on", "attribute": null}"""), by = dev.glassworks.engine.vitro.model.VisibilityCondition.By.PAGE)
         assertEquals(null, (cond as dev.glassworks.engine.vitro.model.VisibilityCondition.State).attribute)
-        val num = dev.glassworks.engine.vitro.model.VisibilityCondition.parse(JSONObject("""{"condition": "numeric_state", "entity": "sensor.a", "above": 1, "attribute": null}"""))
+        val num = dev.glassworks.engine.vitro.model.VisibilityCondition.parse(JSONObject("""{"condition": "numeric_state", "entity": "sensor.a", "above": 1, "attribute": null}"""), by = dev.glassworks.engine.vitro.model.VisibilityCondition.By.PAGE)
         assertEquals(null, (num as dev.glassworks.engine.vitro.model.VisibilityCondition.NumericState).attribute)
     }
 
@@ -837,11 +850,12 @@ class CoreCardParityTest {
         put("sensor.plug", "standby", "friendly_name" to "Plug", "unit_of_measurement" to "W")
         assertEquals("standby" to "W", EntityCardView.valueAndUnit(JSONObject(), store.get("sensor.plug")))
         assertEquals("standby" to "kW", EntityCardView.valueAndUnit(JSONObject("""{"unit": "kW"}"""), store.get("sensor.plug")))
-        // A gauge's custom unit follows the bare number, not a duration's own unit.
+        // A gauge's custom unit follows `valueFromParts(formatEntityStateToParts)` (hui-gauge-card.ts, 2026.10 to 2026.12): a
+        // duration's parts are its written time alone.
         put("sensor.run", "1.5", "friendly_name" to "Run", "unit_of_measurement" to "h", "device_class" to "duration")
         val gauge = show(dev.glassworks.engine.vitro.cards.GaugeCardView(ctx(), LovelaceParser.parseCard(JSONObject("""{"type": "gauge", "entity": "sensor.run", "unit": "hours"}"""))))
         val dial = all(gauge).filter { it !is ViewGroup && !it.contentDescription.isNullOrBlank() }.map { it.contentDescription.toString() }
-        assertTrue(dial.toString(), dial.any { it.startsWith("1.5 hours") })
+        assertTrue(dial.toString(), dial.any { it.startsWith("1h 30m hours") })
     }
 
     @Test
@@ -954,6 +968,7 @@ class CoreCardParityTest {
 
     @Test
     fun aNullInAFilterConditionIsNoValue() {
+        // On the page alone, as in an entity-filter: core turns such a condition down (ConditionsLikeHaTest).
         // checkConditionsMet's default and addEntityToCondition's `?? "state"`: a null `condition` is a state one, a
         // null `entity` takes the row's (`entity || entityId`), a null `entity_id` gives way to `entity`.
         val on = EntityState("light.a", "on", emptyMap())
@@ -961,7 +976,7 @@ class CoreCardParityTest {
         val filters = org.json.JSONArray("""[{"condition": null, "state": "on"}, {"entity": null, "state": "on"}]""")
         val aimed = dev.glassworks.engine.vitro.model.EntityFilterConfig.conditionsFor(filters, "light.a")
         assertTrue(aimed.toString(), aimed.size == 2 && aimed.all { it.evaluate(lookup) })
-        val core = dev.glassworks.engine.vitro.model.VisibilityCondition.parse(JSONObject("""{"condition": "state", "entity_id": null, "entity": "light.a", "state": "on"}"""))
+        val core = dev.glassworks.engine.vitro.model.VisibilityCondition.parse(JSONObject("""{"condition": "state", "entity_id": null, "entity": "light.a", "state": "on"}"""), by = dev.glassworks.engine.vitro.model.VisibilityCondition.By.PAGE)
         assertTrue(core.toString(), core.evaluate(lookup))
         val time = dev.glassworks.engine.vitro.model.VisibilityCondition.parse(JSONObject("""{"condition": "time", "after": null, "before": null}"""))
         assertTrue(time.toString(), time is dev.glassworks.engine.vitro.model.VisibilityCondition.Time)

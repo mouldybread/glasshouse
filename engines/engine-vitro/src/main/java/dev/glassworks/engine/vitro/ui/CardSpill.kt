@@ -14,20 +14,49 @@ import android.view.ViewParent
  * clipping, at their children's boxes and at their padding boxes, and tells the card ([CardSurface.spillContent]). A
  * card that isn't a [CardSurface] (the chips card) is [SpillsPastEdges], so it has no layer to cut the spill, and the
  * walk stops at the [VitroView], whose grids don't clip.
+ * Views that spill at once (two rows of features) may share what's round them: it clips again once the last one stops.
  * [unspill] puts back each clip as it was and tells the card again. Each runs once per change, so a view can call
- * them on every measure. Call [unspill] when [from] leaves the window: its card keeps a list of the views that spill.
+ * them on every measure.
+ *
+ * Out of the window [from] holds nothing: its card keeps a list of the views that spill, and one rebuilt around a new view
+ * would stay a spilling card, with no layer, for a view nobody has. Back in the window it spills again by itself. A container
+ * that takes a card out and puts the same one back (layout-card's columns) leaves what's in it unmeasured.
  */
-internal class CardSpill(private val from: View) {
+internal class CardSpill(private val from: View) : View.OnAttachStateChangeListener {
+    /** What [from] last asked for. */
+    private var wanted = false
+
+    init {
+        from.addOnAttachStateChangeListener(this)
+    }
+
+    override fun onViewAttachedToWindow(v: View) {
+        // Measured before it was here, it knew only the boxes round it then.
+        if (wanted && card == null) release()
+        if (wanted) hold()
+    }
+
+    override fun onViewDetachedFromWindow(v: View) = release()
+
     /** Whether [from] spills now, and the card it told (null with no card round it). */
     var spilled = false
         private set
     private var card: CardSurface? = null
 
-    /** The views [spill] stopped clipping, and their clips before it ([CLIPS_CHILDREN], [CLIPS_TO_PADDING]). */
+    /** The views [spill] stopped clipping. */
     private val unclipped = ArrayList<ViewGroup>(0)
-    private val flags = ArrayList<Int>(0)
 
     fun spill() {
+        wanted = true
+        hold()
+    }
+
+    fun unspill() {
+        wanted = false
+        release()
+    }
+
+    private fun hold() {
         if (spilled) return
         spilled = true
         var p: ViewParent? = from as? ViewGroup ?: from.parent
@@ -38,29 +67,35 @@ internal class CardSpill(private val from: View) {
                 return
             }
             unclipped += p
-            flags += (if (p.clipChildren) CLIPS_CHILDREN else 0) or (if (p.clipToPadding) CLIPS_TO_PADDING else 0)
+            val group = p
+            held.getOrPut(group) { Held(group.clipChildren, group.clipToPadding) }.by++
             p.clipChildren = false
             p.clipToPadding = false
             p = p.parent
         }
     }
 
-    fun unspill() {
+    private fun release() {
         if (!spilled) return
         spilled = false
         val c = card
         card = null
-        for (i in unclipped.indices) {
-            unclipped[i].clipChildren = flags[i] and CLIPS_CHILDREN != 0
-            unclipped[i].clipToPadding = flags[i] and CLIPS_TO_PADDING != 0
+        for (group in unclipped) {
+            val h = held[group] ?: continue
+            if (--h.by > 0) continue
+            held -= group
+            group.clipChildren = h.children
+            group.clipToPadding = h.padding
         }
         unclipped.clear()
-        flags.clear()
         c?.unspillContent(from)
     }
 
+    /** A view that doesn't clip for [by] views that spill, and its clips before the first of them. */
+    private class Held(val children: Boolean, val padding: Boolean, var by: Int = 0)
+
     private companion object {
-        const val CLIPS_CHILDREN = 1
-        const val CLIPS_TO_PADDING = 2
+        /** Every view a [spill] holds open, over all the cards. Main thread. */
+        val held = java.util.WeakHashMap<ViewGroup, Held>()
     }
 }

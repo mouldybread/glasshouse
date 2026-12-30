@@ -21,6 +21,7 @@ import dev.glassworks.engine.vitro.data.EntityStore
 import dev.glassworks.engine.vitro.model.LovelaceParser
 import dev.glassworks.engine.vitro.theme.ThemeCatalog
 import dev.glassworks.engine.vitro.theme.ThemeResolver
+import dev.glassworks.engine.vitro.ui.CardSurface
 import dev.glassworks.engine.vitro.ui.ContainedCard
 import dev.glassworks.engine.vitro.ui.HaGridLayout
 import dev.glassworks.engine.vitro.ui.MdiIconView
@@ -74,6 +75,13 @@ class ButtonCardViewTest {
     @After
     fun stopIcons() = icons.stop(0)
 
+    /** One it asked would answer for the next test's in this process. */
+    @After
+    fun noQuestionOpen() {
+        dev.glassworks.engine.vitro.cards.HaConfirmDialog.lastShown?.dismiss()
+        dev.glassworks.engine.vitro.cards.HaConfirmDialog.forget()
+    }
+
     private fun ctx(admin: Boolean = false) = VitroCardContext(
         context = activity, haBase = FakeHaServer.BASE, store = store,
         theme = ThemeResolver.resolve(ThemeCatalog(), true), resources = emptyList(),
@@ -90,6 +98,28 @@ class ButtonCardViewTest {
         activity.setContentView(v, ViewGroup.LayoutParams(width, ViewGroup.LayoutParams.WRAP_CONTENT))
         layout(v, width)
         return v
+    }
+
+    /** button-card sets `styles.card` on `ha-card` itself: a variable the page doesn't have makes a property `unset` (#4293). */
+    @Test fun aStyleWhoseVariableIsMissingIsUnset() {
+        put("light.a", "on")
+        fun card(vararg styles: String) = button("""{"type": "custom:button-card", "entity": "light.a", "styles": {"card": [${styles.joinToString { "{$it}" }}]}}""")
+        fun surface(v: View) = all(v).filterIsInstance<CardSurface>().first { it.background != null || it.activeCardMod.backgroundColor != null }
+        fun fill(vararg styles: String) = surface(card(*styles)).activeCardMod.backgroundColor
+        for (name in listOf("background", "background-color")) {
+            assertEquals(name, 0, fill(""""$name": "var(--not-there)""""))
+            assertEquals("$name with a fallback", 0xFFFF0000.toInt(), fill(""""$name": "var(--not-there, red)""""))
+            assertEquals("$name from the card", 0xFFFF0000.toInt(), fill(""""--x": "red"""", """"$name": "var(--x)""""))
+            assertEquals("$name from a variable only ha-card reads", 0, fill(""""$name": "var(--ha-card-background)""""))
+        }
+        assertEquals("one button-card sets itself", null, fill(""""background": "rgba(var(--button-card-light-color-x), 0.2)""""))
+        assertEquals("no line, the card's own", null, fill(""""opacity": "1""""))
+        assertEquals(0f, surface(card(""""border-radius": "var(--not-there)"""")).activeCardMod.borderRadiusDp)
+        // Above and below alone: the icon's size goes by the card's width.
+        val padded = card(""""padding": "20px 0"""")
+        val bare = card(""""padding": "var(--not-there)"""")
+        assertEquals("no padding", padded.height - 40, bare.height)
+        assertEquals("a side of its own", padded.height - 20, card(""""padding": "20px 0"""", """"padding-top": "var(--not-there)"""").height)
     }
 
     private fun layout(v: View, width: Int) {
@@ -332,15 +362,15 @@ class ButtonCardViewTest {
     fun thePaddingIsGeckosAndTheCardRoundsItsEdgesOnce() {
         val four = dev.glassworks.engine.vitro.cards.ButtonCardCss.Length(4f, "%")
         // 4% of 672 CSS px is 1612.8 app units, floored to 1612: 40.3 device px at 1.5x.
-        assertEquals(40.3f, CustomButtonCardView.geckoPaddingPx(four, 672f, 1.5f), 1e-4f)
-        assertEquals(29.85f, CustomButtonCardView.geckoPaddingPx(four, 497.8f, 1.5f), 1e-4f)
+        assertEquals(40.3f, dev.glassworks.engine.vitro.cards.geckoPaddingPx(four, 672f, 1.5f), 1e-4f)
+        assertEquals(29.85f, dev.glassworks.engine.vitro.cards.geckoPaddingPx(four, 497.8f, 1.5f), 1e-4f)
         // A whole result stays whole (4% of 150 is 6 CSS px, not 5.983).
-        assertEquals(9f, CustomButtonCardView.geckoPaddingPx(four, 150f, 1.5f), 1e-4f)
-        assertEquals(4.5f, CustomButtonCardView.geckoPaddingPx(dev.glassworks.engine.vitro.cards.ButtonCardCss.Length(3f, "px"), 300f, 1.5f), 1e-4f)
+        assertEquals(9f, dev.glassworks.engine.vitro.cards.geckoPaddingPx(four, 150f, 1.5f), 1e-4f)
+        assertEquals(4.5f, dev.glassworks.engine.vitro.cards.geckoPaddingPx(dev.glassworks.engine.vitro.cards.ButtonCardCss.Length(3f, "px"), 300f, 1.5f), 1e-4f)
         // 40.3 + 40.3 is 81 px of padding: 40 before the content, 41 after it.
-        assertEquals(40 to 41, CustomButtonCardView.snapSides(40.3f, 40.3f))
-        assertEquals(5 to 4, CustomButtonCardView.snapSides(4.5f, 4.5f))
-        assertEquals(9 to 9, CustomButtonCardView.snapSides(9f, 9f))
+        assertEquals(40 to 41, dev.glassworks.engine.vitro.cards.snapSides(40.3f, 40.3f))
+        assertEquals(5 to 4, dev.glassworks.engine.vitro.cards.snapSides(4.5f, 4.5f))
+        assertEquals(9 to 9, dev.glassworks.engine.vitro.cards.snapSides(9f, 9f))
     }
 
     @Test
@@ -419,6 +449,57 @@ class ButtonCardViewTest {
         assertEquals(calls.toString(), 1, calls.size)
     }
 
+    /** `_finishSetup` puts its default under the card's own keys: a `tap_action` that's there is the card's, even empty (#3645). */
+    @Test
+    fun aTapActionThatIsNotAnActionDoesNothing() {
+        put("light.desk_lamp", "on", "friendly_name" to "Desk lamp")
+        fun taps(rest: String, templates: String = "{}"): List<String> {
+            val merged = dev.glassworks.engine.vitro.cards.ButtonCardTemplates.expand(
+                JSONObject("""{"type": "custom:button-card", "entity": "light.desk_lamp"$rest}"""), JSONObject(templates))!!
+            val surface = button(merged.toString()).getChildAt(0)
+            calls.clear()
+            assertEquals("a button only with something to do: $rest", rest.isEmpty() || "template" in rest && "null" !in rest, surface.isClickable)
+            surface.performClick()
+            shadowOf(Looper.getMainLooper()).idle()
+            return calls.toList()
+        }
+        assertEquals("no tap_action: the default", 1, taps("").size)
+        assertTrue(taps(""", "tap_action": {"action": "none", "data": {"brightness": "[[[ return 127 ]]]"}}""").isEmpty())
+        for (action in listOf("null", "\"none\"", "\"\"", "\"toggle\"", "{}", "{\"action\": null}", "[]", "true")) {
+            assertEquals(action, emptyList<String>(), taps(""", "tap_action": $action"""))
+        }
+        val template = """{"dim": {"tap_action": {"action": "call-service", "service": "light.turn_off"}}}"""
+        assertEquals("a template's action", 1, taps(""", "template": "dim"""", template).size)
+        assertEquals("blanked by the card", emptyList<String>(), taps(""", "template": "dim", "tap_action": null""", template))
+    }
+
+    /** `_evalActions`: the card's `confirmation` for an action whose own is falsy (#3646). */
+    @Test
+    fun theCardsConfirmationAsksUnlessTheActionHasItsOwn() {
+        put("light.desk_lamp", "on", "friendly_name" to "Desk lamp")
+        fun asks(own: String, ofCard: String): String? {
+            dev.glassworks.engine.vitro.cards.HaConfirmDialog.lastShown?.dismiss()
+            calls.clear()
+            val card = button("""{"type": "custom:button-card", "entity": "light.desk_lamp"$ofCard,
+                "tap_action": {"action": "call-service", "service": "light.turn_off"$own}}""")
+            val before = dev.glassworks.engine.vitro.cards.HaConfirmDialog.lastShown
+            card.getChildAt(0).performClick()
+            shadowOf(Looper.getMainLooper()).idle()
+            val dialog = dev.glassworks.engine.vitro.cards.HaConfirmDialog
+            val asked = dialog.lastShown !== before
+            assertEquals("asks or runs", if (asked) 0 else 1, calls.size)
+            return if (asked) dialog.lastView!!.textView.text.toString() else null
+        }
+        val sure = """, "confirmation": {"text": "Sure?"}"""
+        for (own in listOf("", """, "confirmation": false""", """, "confirmation": null""", """, "confirmation": """"", """, "confirmation": 0""")) {
+            assertEquals("the card's, with$own", "Sure?", asks(own, sure))
+            assertEquals("none, with$own", null, asks(own, ""))
+            assertEquals("none, with$own", null, asks(own, """, "confirmation": false"""))
+        }
+        assertEquals("the action's own", "Off?", asks(""", "confirmation": {"text": "Off?"}""", sure))
+        assertEquals("the action's own", "Off?", asks(""", "confirmation": {"text": "Off?"}""", ""))
+    }
+
     @Test
     fun aReleaseOutsideTheCardDoesNotSwallowTheNextClick() {
         put("light.desk_lamp", "on", "friendly_name" to "Desk lamp")
@@ -468,6 +549,8 @@ class ButtonCardViewTest {
         assertEquals(300, swipe.getChildAt(1).left)
     }
 
+    /** On a screen over 460 px, where weather-card has its large text. */
+    @Config(qualifiers = "w600dp-mdpi")
     @Test
     fun weatherCardLaysOutCurrentAndDetails() {
         put("weather.studio_forecast", "partlycloudy", "temperature" to 8.6, "humidity" to 72, "pressure" to 1014,
@@ -487,6 +570,48 @@ class ButtonCardViewTest {
         near("title left", 127f, box(card, text(card, "Studio")).left)
         near("temp right", 403f, box(card, text(card, "8.6")).right.toFloat().toInt())
         assertTrue(all(card).filterIsInstance<TextView>().any { it.text.toString() == "WSW 11 km/h" })
+    }
+
+    @Test
+    fun weatherCardReloadsIconAfterDetachBeforeLoadAndKeepsLoadedIcon() {
+        put("weather.studio_forecast", "partlycloudy", "temperature" to 8.6)
+        val folder = "http://127.0.0.1:${icons.address.port}/icons-gated/"
+        val gate = dev.glassworks.engine.vitro.ui.CardGate(null, shown = false)
+        val base = ctx()
+        val card = LegacyWeatherCardView(
+            VitroCardContext(base.session, base.scope.withGate(gate)),
+            LovelaceParser.parseCard(JSONObject("""{"type": "custom:weather-card", "entity": "weather.studio_forecast", "name": "Studio", "icons": "$folder"}""")),
+        )
+        val icon = all(card).single { it.javaClass.simpleName == "SvgView" }
+        val getSvg = icon.javaClass.getDeclaredMethod("getSvg").apply { isAccessible = true }
+        val host = android.widget.FrameLayout(activity)
+        activity.setContentView(host, ViewGroup.LayoutParams(460, ViewGroup.LayoutParams.WRAP_CONTENT))
+
+        // Attached while hidden, detached before the icon ever loads, then reattached.
+        host.addView(card)
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals("closed gate must not fetch icon", emptyList<String>(), iconRequests.toList())
+        assertNull(getSvg.invoke(icon))
+        host.removeView(card)
+        host.addView(card)
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals("reattach while still hidden must not fetch icon", emptyList<String>(), iconRequests.toList())
+
+        // Opening the gate loads the icon once.
+        val pendingBefore = VitroCardContext.pendingImageLoads.get()
+        gate.show()
+        awaitImageLoads(pendingBefore)
+        assertEquals("opening gate after detach/reattach must load icon once", listOf("/icons-gated/cloudy-day-3.svg"), iconRequests.toList())
+        assertNotNull("icon must be drawn once loaded", getSvg.invoke(icon))
+
+        // Once loaded, detaching and reattaching must not fetch the icon again, even with an empty cache.
+        dev.glassworks.engine.vitro.ui.VitroImageCache.clear()
+        val pendingAfter = VitroCardContext.pendingImageLoads.get()
+        host.removeView(card)
+        host.addView(card)
+        awaitImageLoads(pendingAfter)
+        assertEquals("loaded icon must not be fetched again after detach/reattach", listOf("/icons-gated/cloudy-day-3.svg"), iconRequests.toList())
+        assertNotNull("loaded icon must remain drawn", getSvg.invoke(icon))
     }
 
     /** The card's `ha-card`, the view TalkBack reads. */
@@ -537,5 +662,18 @@ class ButtonCardViewTest {
         assertEquals("Coffee", spoken(button("""{"type": "custom:button-card", "entity": "switch.coffee", "show_name": false, "name": "Coffee", "state": [{"value": "on", "name": "&nbsp;"}]}""")))
         // A name that decodes to words is read decoded.
         assertEquals("Tea & coffee", spoken(button("""{"type": "custom:button-card", "entity": "switch.coffee", "show_name": false, "name": "Tea &amp; coffee"}""")))
+    }
+
+    @Test fun aFailedWeatherCardReleasesItsPendingIcon() {
+        put("weather.studio_forecast", "sunny", "temperature" to 8.6)
+        val gate = dev.glassworks.engine.vitro.ui.CardGate(null, shown = false)
+        val base = ctx()
+        val card = LegacyWeatherCardView(
+            VitroCardContext(base.session, base.scope.withGate(gate)),
+            LovelaceParser.parseCard(JSONObject("""{"type":"custom:weather-card","entity":"weather.studio_forecast","icons":"/icons/"}""")),
+        )
+        assertTrue(gate.holds > 0)
+        card.showErrorTile()
+        assertEquals(0, gate.holds)
     }
 }

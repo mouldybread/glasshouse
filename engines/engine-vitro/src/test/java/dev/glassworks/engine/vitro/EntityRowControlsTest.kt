@@ -14,9 +14,12 @@ import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
 import android.widget.EditText
 import android.widget.TextView
+import dev.glassworks.engine.vitro.cards.CssLineBoxSpan
 import dev.glassworks.engine.vitro.cards.HaCodeDialog
 import dev.glassworks.engine.vitro.cards.EntitiesCardView
 import dev.glassworks.engine.vitro.cards.EntityRowControls
+import dev.glassworks.engine.vitro.cards.HaRowSlider
+import dev.glassworks.engine.vitro.cards.entityRowFlexShrink
 import dev.glassworks.engine.vitro.data.EntityState
 import dev.glassworks.engine.vitro.data.EntityStore
 import dev.glassworks.engine.vitro.data.HaDisplay
@@ -92,7 +95,7 @@ class EntityRowControlsTest {
         return true
     }
     private fun texts(v: View) = all(v).filterIsInstance<TextView>().filter { it !is EditText && shown(it, v) && it.text.isNotEmpty() }.map { it.text.toString() }
-    private fun button(v: View, label: String) = all(v).filterIsInstance<TextView>().first { it.text == label && shown(it, v) }
+    private fun button(v: View, label: String) = all(v).filterIsInstance<TextView>().first { it.text.toString() == label && shown(it, v) }
     private fun put(id: String, state: String, vararg attrs: Pair<String, Any?>) =
         store.putLocal(EntityState(id, state, mapOf(*attrs), lastChanged = (NOW - 5 * 60_000) / 1000.0))
     private fun entities(vararg rows: String) =
@@ -112,12 +115,88 @@ class EntityRowControlsTest {
 
     // ---- numbers ----
 
+    /**
+     * `.state` wraps in the box it shrank to, where GeckoView breaks it: at a space, and after a slash before a letter (Chrome
+     * doesn't there; the device run's `entities-slider-long-state` at 498 px had "1,250 m³/" over "h"). TalkBack reads it whole.
+     */
+    @Test @GraphicsMode(GraphicsMode.Mode.NATIVE) @Config(qualifiers = "w960dp-h480dp-land-hdpi")
+    fun aLongStateBesideASliderWrapsAndTheRowGrows() {
+        // 360 px: 50 of them are left for the state beside the name's share and the slider's 100.
+        fun row(state: String, unit: String, width: Int = 360): Pair<View, TextView> {
+            put("input_number.flow", state, "min" to 0, "max" to 100000, "step" to 10, "mode" to "slider", "unit_of_measurement" to unit, "friendly_name" to "Flow")
+            val c = entities("\"input_number.flow\"")
+            layout(c, width)
+            return c to all(c).filterIsInstance<TextView>().single { shown(it, c) && it.text.any(Char::isDigit) }
+        }
+        val dp = activity.resources.displayMetrics.density
+        val (short, one) = row("1250", "W")
+        assertEquals(1, one.lineCount)
+        val (tall, two) = row("1250", "m³/hour")
+        assertEquals(listOf("1,250\u00A0m³/", "hour"), two.text.toString().split('\n'))
+        assertEquals("1,250\u00A0m³/hour", two.contentDescription.toString())
+        // Two lines of 22.4 px in place of the row's 40.
+        assertEquals(4.8f * dp, (tall.height - short.height).toFloat(), 1.01f)
+        val (_, cut) = row("81250", "m³")
+        assertEquals("no place to break it", 1, cut.lineCount)
+        assertTrue("cut at the box's end", cut.width > (cut.parent as View).width)
+        assertEquals("from its start", 0, cut.left)
+        assertEquals("the row's end cuts it", (cut.parent as View).width, (cut.parent as View).clipBounds.right)
+        assertNull("nothing to cut", (row("35", "%").second.parent as View).clipBounds)
+        // A line that fits stands at the box's end, and a word too wide under it still starts at the box's start.
+        val (_, mixed) = row("5", "W Donaudampfschifffahrt")
+        assertEquals("5\u00A0W", mixed.text.toString().substringBefore('\n'))
+        assertTrue("at its end", mixed.layout.getPrimaryHorizontal(mixed.layout.getLineStart(0)) > 0f)
+        assertEquals("at its start", 0f, mixed.layout.getPrimaryHorizontal(mixed.layout.getLineStart(1)), 0f)
+        // Between any two characters of a Japanese word, as Unicode has it.
+        val (_, japanese) = row("1250", "利用不可能な")
+        assertTrue("wrapped: ${japanese.text}", japanese.lineCount > 1)
+        // With room for it a state shows whole, where HA would still cut it (#3768); the slider keeps its 100 px.
+        val (_, whole) = row("81250", "m³/hour", width = 474)
+        assertEquals(1, whole.lineCount)
+        assertNull("not cut", (whole.parent as View).clipBounds)
+        assertTrue((whole.parent as View).width >= whole.width)
+    }
+
+    /** #3768: HA's own page cuts "Unavaila" in an entities card 498 px wide; Vitro shows the word while there's room, and lays it out as HA does when there isn't. */
+    @Test @GraphicsMode(GraphicsMode.Mode.NATIVE) @Config(qualifiers = "w960dp-h480dp-land-hdpi")
+    fun aStateBesideASliderShowsWholeWhileTheRowHasRoom() {
+        put("input_number.boiler", "unavailable", "min" to 0, "max" to 100, "step" to 1, "mode" to "slider", "friendly_name" to "Boiler")
+        val dp = activity.resources.displayMetrics.density
+        for ((width, fits) in listOf(672 to true, 498 to true, 420 to true, 350 to false)) {
+            val c = entities("\"input_number.boiler\"")
+            layout(c, width)
+            val text = all(c).filterIsInstance<TextView>().single { shown(it, c) && it.text.toString() == "Unavailable" }
+            val box = text.parent as View
+            assertEquals("$width: whole", fits, box.clipBounds == null && box.width >= text.width)
+            val slider = all(c).filterIsInstance<HaRowSlider>().single { shown(it, c) }
+            assertTrue("$width: the slider's 100 px and its 8 each side", slider.width >= (100 * dp).toInt())
+        }
+    }
+
+    /** Without a value the slider compares with NaN, so its lowest place is news too (#3768). */
+    @Test fun aSliderRowWithoutAValueCanBeSetToItsLowest() {
+        put("input_number.volume", "unknown", "min" to 10, "max" to 100, "step" to 5, "mode" to "slider")
+        val c = entities("\"input_number.volume\"")
+        layout(c, 500)
+        val slider = all(c).filterIsInstance<HaRowSlider>().single { shown(it, c) }
+        touch(slider, MotionEvent.ACTION_DOWN, 0f)
+        touch(slider, MotionEvent.ACTION_UP, 0f)
+        idle()
+        assertEquals(listOf(10L), calls.map { (it.third!!.get("value") as Number).toLong() })
+        put("input_number.volume", "10", "min" to 10, "max" to 100, "step" to 5, "mode" to "slider")
+        calls.clear()
+        touch(slider, MotionEvent.ACTION_DOWN, 0f)
+        touch(slider, MotionEvent.ACTION_UP, 0f)
+        idle()
+        assertTrue("nothing for the value it has", calls.isEmpty())
+    }
+
     @Test fun aSliderRowSendsTheSteppedValueWhenLetGo() {
         put("input_number.volume", "35.0", "min" to 0, "max" to 100, "step" to 5, "mode" to "slider", "friendly_name" to "Volume")
         val c = entities("\"input_number.volume\"")
         layout(c, 500)
         assertEquals(listOf("Volume", "35"), texts(c))
-        val slider = all(c).filterIsInstance<EntityRowControls.HaRowSlider>().single { shown(it, c) }
+        val slider = all(c).filterIsInstance<HaRowSlider>().single { shown(it, c) }
         val inset = 8 * activity.resources.displayMetrics.density
         // 62 % of the track: 60 in steps of 5.
         val x = inset + (slider.width - 2 * inset) * 0.62f
@@ -139,7 +218,7 @@ class EntityRowControlsTest {
             put("input_number.volume", "35", "min" to 0, "max" to 100, "step" to 5, "mode" to "slider")
             val card = entities("\"input_number.volume\"")
             layout(card, 500)
-            val slider = all(card).filterIsInstance<EntityRowControls.HaRowSlider>().single { shown(it, card) }
+            val slider = all(card).filterIsInstance<HaRowSlider>().single { shown(it, card) }
             val inset = 8 * activity.resources.displayMetrics.density
             val quarter = (slider.width - 2 * inset) / 4
             touch(slider, MotionEvent.ACTION_DOWN, inset + 3 * quarter)
@@ -161,7 +240,7 @@ class EntityRowControlsTest {
         val c = entities("\"number.offset\"", "\"number.gone\"")
         layout(c, 500)
         assertEquals(listOf("Offset", "0.5", "Gone", "—"), texts(c))
-        val slider = all(c).filterIsInstance<EntityRowControls.HaRowSlider>().first()
+        val slider = all(c).filterIsInstance<HaRowSlider>().first()
         val inset = 8 * activity.resources.displayMetrics.density
         touch(slider, MotionEvent.ACTION_DOWN, inset)
         touch(slider, MotionEvent.ACTION_UP, inset + (slider.width - 2 * inset) * 0.13f)
@@ -174,7 +253,7 @@ class EntityRowControlsTest {
         put("input_number.half", "1.5", "min" to 0.5, "max" to 3.5, "step" to 1, "mode" to "slider", "friendly_name" to "Half")
         val c = entities("\"input_number.half\"")
         layout(c, 500)
-        val slider = all(c).filterIsInstance<EntityRowControls.HaRowSlider>().single { shown(it, c) }
+        val slider = all(c).filterIsInstance<HaRowSlider>().single { shown(it, c) }
         val inset = 8 * activity.resources.displayMetrics.density
         touch(slider, MotionEvent.ACTION_DOWN, inset)
         touch(slider, MotionEvent.ACTION_UP, inset)
@@ -209,7 +288,7 @@ class EntityRowControlsTest {
         // The case's card_mod border (4 px on the left) leaves the rows 113 px: a 147 px card with the theme's 1 px border.
         layout(c, 147)
         val dp = activity.resources.displayMetrics.density
-        val slider = all(c).filterIsInstance<EntityRowControls.HaRowSlider>().single { shown(it, c) }
+        val slider = all(c).filterIsInstance<HaRowSlider>().single { shown(it, c) }
         val sliderSlot = slider.parent.parent as ViewGroup
         val sliderRow = sliderSlot.parent as ViewGroup
         val content = sliderRow.width - sliderRow.paddingLeft - sliderRow.paddingRight
@@ -259,10 +338,70 @@ class EntityRowControlsTest {
         assertTrue(calls.isEmpty())
     }
 
+    /** Android takes the focus off a field it removes, hides or turns off, and a browser sends no `change` for one. */
+    @Test fun aBoxThatLeavesThePageWhileTypingSendsNothing() {
+        fun number(state: String) = put("input_number.away", state, "min" to 0, "max" to 100, "step" to 1, "mode" to "box", "friendly_name" to "Away")
+        val goes = mapOf<String, (android.widget.FrameLayout, View) -> Unit>(
+            "removed" to { root, card -> root.removeView(card) },
+            "hidden" to { root, _ -> root.visibility = View.GONE },
+            "unavailable" to { _, _ -> number("unavailable") },
+        )
+        for ((how, go) in goes) {
+            number("50")
+            val c = entities("\"input_number.away\"")
+            val root = android.widget.FrameLayout(activity).apply { addView(c) }
+            activity.setContentView(root)
+            idle()
+            val input = all(c).filterIsInstance<EditText>().single()
+            assertTrue(input.requestFocus())
+            input.setText("7")
+            go(root, c)
+            idle()
+            input.clearFocus()
+            idle()
+            assertTrue("$how: ${calls.map { it.third }}", calls.isEmpty())
+        }
+        // The user leaving it sends it.
+        number("50")
+        val c = entities("\"input_number.away\"")
+        val other = EditText(activity)
+        activity.setContentView(android.widget.FrameLayout(activity).apply { addView(c); addView(other) })
+        idle()
+        all(c).filterIsInstance<EditText>().single().run { requestFocus(); setText("7") }
+        other.requestFocus()
+        idle()
+        assertEquals(listOf(7L), calls.map { it.third!!.get("value") })
+    }
+
+    /** The row is drawn again after the focus went, before the field's own turn to send: what was typed still goes out (#3577). */
+    @Test fun aRowDrawnAgainAsItsBoxIsLeftKeepsWhatWasTyped() {
+        fun state(value: String) = EntityState("input_number.away", value, mapOf("min" to 0, "max" to 100, "step" to 1, "mode" to "box", "friendly_name" to "Away"))
+        put("input_number.away", "50", "min" to 0, "max" to 100, "step" to 1, "mode" to "box", "friendly_name" to "Away")
+        val c = entities("\"input_number.away\"")
+        activity.setContentView(c)
+        idle()
+        val input = all(c).filterIsInstance<EditText>().single()
+        assertTrue(input.requestFocus())
+        input.setText("7")
+        store.putLocal(state("51")) // its redraw is waiting as the user leaves
+        input.clearFocus()
+        idle()
+        assertEquals(listOf(7L), calls.map { it.third!!.get("value") })
+        // Turned off in between, it isn't the user's any more.
+        calls.clear()
+        assertTrue(input.requestFocus())
+        input.setText("8")
+        store.putLocal(state("unavailable"))
+        input.clearFocus()
+        idle()
+        assertTrue("${calls.map { it.third }}", calls.isEmpty())
+    }
+
     @Test fun anUntouchedBoxSendsNothingWhenLeftAfterHaChangedTheValue() {
         put("input_number.away", "20", "min" to 10, "max" to 25, "step" to 1, "mode" to "box", "friendly_name" to "Away")
         val c = entities("\"input_number.away\"")
-        layout(c, 500)
+        activity.setContentView(c)
+        idle()
         val input = all(c).filterIsInstance<EditText>().single()
         input.requestFocus()
         put("input_number.away", "25", "min" to 10, "max" to 25, "step" to 1, "mode" to "box", "friendly_name" to "Away")
@@ -313,6 +452,21 @@ class EntityRowControlsTest {
     }
 
     // ---- dropdowns ----
+
+    /** ha-combo-box-item centers a 16.1 px label line over a 22.4 px value line in the 56 px field, at 1.5x (#4005). */
+    @Test @GraphicsMode(GraphicsMode.Mode.NATIVE) @Config(qualifiers = "hdpi")
+    fun aDropdownsLabelAndValueSitOnTheirLines() {
+        put("input_select.mode", "Evening", "options" to listOf("Day", "Evening"), "friendly_name" to "House mode")
+        val c = entities("\"input_select.mode\"")
+        activity.setContentView(c)
+        layout(c, 324)
+        /** The top of the text's own box in the field: its ascent over the baseline. */
+        fun top(text: String) = (button(c, text)).let { t ->
+            t.top + t.baseline - CssLineBoxSpan.geckoAscentDescent(-t.paint.fontMetrics.ascent, t.paint.fontMetrics.descent, t.textSize)[0]
+        }
+        assertEquals("the label, 13.1 px down on a 24.2 px line", 16, top("House mode"))
+        assertEquals("the value, on the 33.6 px line under it", 41, top("Evening"))
+    }
 
     @Test fun aDropdownSelectsAnotherOptionOnTheEntitysDomain() {
         put("input_select.mode", "Evening", "options" to listOf("Day", "Evening", "Night"), "friendly_name" to "House mode")
@@ -427,7 +581,7 @@ class EntityRowControlsTest {
     }
 
     @Test fun aScriptLookupAnsweredAfterTheSheetClosedOpensNothing() {
-        // VitroEngine's dispose() closes More Info: a lookup still out then answers into nothing, so no sheet is
+        // VitroEngine's close() closes More Info: a lookup still out then answers into nothing, so no sheet is
         // built on a disposed page.
         put("script.goodnight", "off", "mode" to "single", "current" to 0, "friendly_name" to "Goodnight")
         services = JSONObject("""{"script": {"goodnight": {}}}""")
@@ -753,20 +907,45 @@ class EntityRowControlsTest {
         // 79.3 px button (label 54 + 25.33 of sides), its end margin -6.83. It would shrink to 42 px, so it stops at its
         // widest word, "Cancel" (43.3 + 25.33 = 68.6 px), and wraps there.
         val d = 1.5f
-        val cancel = EntityRowControls.flexShrink(d, 118f * d, listOf(79.3f * d), listOf(68.6f * d), -6.83f * d)
+        val cancel = entityRowFlexShrink(d, 118f * d, listOf(79.3f * d), listOf(68.6f * d), -6.83f * d)
         assertEquals(68.6f * d, cancel.single(), 0.01f)
         // A one-word button can't wrap: it keeps its width however tight the row is.
-        val run = EntityRowControls.flexShrink(d, 118f * d, listOf(50.3f * d), listOf(50.3f * d), -6.83f * d)
+        val run = entityRowFlexShrink(d, 118f * d, listOf(50.3f * d), listOf(50.3f * d), -6.83f * d)
         assertEquals(50.3f * d, run.single(), 0.01f)
         // Room for it: no shrink.
-        val wide = EntityRowControls.flexShrink(d, 500f * d, listOf(79.3f * d), listOf(68.6f * d), -6.83f * d)
+        val wide = entityRowFlexShrink(d, 500f * d, listOf(79.3f * d), listOf(68.6f * d), -6.83f * d)
         assertEquals(79.3f * d, wide.single(), 0.01f)
         // Two buttons that share the overflow by their widths while both stay over their least.
-        val both = EntityRowControls.flexShrink(d, 300f * d, listOf(120f * d, 80f * d), listOf(10f * d, 10f * d), 0f)
+        val both = entityRowFlexShrink(d, 300f * d, listOf(120f * d, 80f * d), listOf(10f * d, 10f * d), 0f)
         val over = 40f * d + 24f * d + 0.3f * 300f * d + 200f * d - 300f * d
         val share = over / (0.3f * 300f * d + 200f * d)
         assertEquals(120f * d * (1 - share), both[0], 0.01f)
         assertEquals(80f * d * (1 - share), both[1], 0.01f)
+    }
+
+    @Test @GraphicsMode(GraphicsMode.Mode.NATIVE) @Config(qualifiers = "w960dp-h480dp-land-hdpi")
+    fun aRunningScriptsLabelCanUnwrapAndWrapAgainAtTheSameWidth() {
+        fun count(n: Int) {
+            store.putLocal(EntityState("script.chime", "on", mapOf("mode" to "queued", "current" to n, "max" to 10, "friendly_name" to "Chime")))
+            idle()
+        }
+        count(2)
+        val c = entities("\"script.chime\"")
+        activity.setContentView(c)
+        layout(c, 150)
+        val cancel = button(c, "Cancel 2")
+        val height = cancel.height
+        assertEquals(2, cancel.lineCount)
+        count(0)
+        layout(c, 150)
+        assertEquals("Cancel", cancel.text.toString())
+        assertEquals(1, cancel.lineCount)
+        assertEquals(1, cancel.maxLines)
+        count(3)
+        layout(c, 150)
+        assertEquals("Cancel 3", cancel.text.toString())
+        assertEquals(2, cancel.lineCount)
+        assertEquals(height, cancel.height)
     }
 
     /**

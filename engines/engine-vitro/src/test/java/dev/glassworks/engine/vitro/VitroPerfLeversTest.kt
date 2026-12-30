@@ -60,11 +60,12 @@ class VitroPerfLeversTest {
 
     private val activity: Activity by lazy { Robolectric.buildActivity(Activity::class.java).setup().get() }
 
-    private fun ctx(store: EntityStore) = VitroCardContext(
+    private fun ctx(store: EntityStore, version: String? = null) = VitroCardContext(
         context = activity, haBase = FakeHaServer.BASE, store = store,
         theme = ThemeResolver.resolve(ThemeCatalog(), true), resources = emptyList(),
         accessToken = { FakeHaServer.TOKEN }, callService = { _, _, _, _ -> }, navigate = {}, openMoreInfo = {},
         fetchHistory = { _, _, _ -> }, subscribeTemplate = { _, _ -> {} },
+        haConfig = { JSONObject().put("version", version) },
     )
 
     private fun vitroView(
@@ -133,12 +134,18 @@ class VitroPerfLeversTest {
         assertEquals("one text set for five changes", 1, sets.sets)
     }
 
+    // The two values, and the secondary line: with no last_changed to show it shows the state, as HA's state-display does
+    // (#926), so it changes with it. Since 2027.1 a missing time leaves the line empty (`resolveEntityContentParts`).
     @Test
     fun aChangeThatLeavesTheRowsWordsSetsNoText() {
+        for ((version, sets) in listOf("2026.12.0" to 3, "2027.1.0" to 2)) onlyChangedWordsAreSet(version, sets)
+    }
+
+    private fun onlyChangedWordsAreSet(version: String, changed: Int) {
         val store = EntityStore()
         put(store, "sensor.kitchen", "20.0")
         put(store, "switch.fan", "off")
-        val card = EntitiesCardView(ctx(store), LovelaceParser.parseCard(JSONObject(
+        val card = EntitiesCardView(ctx(store, version), LovelaceParser.parseCard(JSONObject(
             """{"type": "entities", "entities": ["sensor.kitchen", {"entity": "sensor.kitchen", "secondary_info": "last-changed"}, "switch.fan"]}""",
         )))
         val sets = countTextSets(card)
@@ -150,9 +157,7 @@ class VitroPerfLeversTest {
         put(store, "sensor.kitchen", "21.0")
         idle()
         assertTrue("21.0" in texts(card))
-        // The two values, and the secondary line: with no last_changed to show it shows the state, as HA's
-        // state-display does (#926), so it changes with it.
-        assertEquals("only the two values and the secondary line that changed", 3, sets.sets)
+        assertEquals("$version: only the words that changed", changed, sets.sets)
     }
 
     // ---- L8: a hidden cached view stops rendering, and is current the moment it shows
@@ -501,7 +506,7 @@ class VitroPerfLeversTest {
     // and takes its layer as a card built at that width would.
     @Test
     @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
-    @Config(qualifiers = "w1280dp-h800dp-mdpi")
+    @Config(qualifiers = "w590dp-h800dp-mdpi")
     fun aCardWhoseTitleSpillsGivesItsLayerBackAndTakesItAgainOnceItFits() {
         val store = EntityStore()
         put(store, "sensor.attic", "21", "unit_of_measurement" to "°C")
@@ -515,7 +520,7 @@ class VitroPerfLeversTest {
             vv.layout(0, 0, w, 800)
             idle()
         }
-        lay(150)
+        lay(150) // one column, as at 590: the view isn't built again
         val (graph, attic) = all(vv).filterIsInstance<dev.glassworks.engine.vitro.cards.HistoryGraphCardView>()
         fun held(card: View) = generateSequence(card) { it.parent as? View }.first { vv.layerPool.budgetOf(it) != null }
         val layered = held(graph)
@@ -529,7 +534,7 @@ class VitroPerfLeversTest {
         assertEquals("off its layer", View.LAYER_TYPE_NONE, layered.layerType)
         assertFalse("its share given back", budget.holds(layered))
 
-        lay(1280)
+        lay(590)
         assertFalse("the title fits", graph.contentSpills)
         assertFalse(LayerPool.spillsPastCard(layered))
         assertEquals("clipped again as a card that never spilled", clips(attic), clips(graph))

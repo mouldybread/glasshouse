@@ -27,8 +27,12 @@ import kotlin.math.roundToInt
 internal class CoverRowButtons(
     private val ctx: VitroCardContext,
     private val entityId: String,
-    row: EntityRowLayout,
+    row: LinearLayout,
     gap: Float,
+    /** How far they reach past the row's end, CSS px. */
+    overhang: Float = 8f,
+    /** They tilt a cover that only tilts. */
+    private val tilts: Boolean = true,
 ) {
     private val open = Button("open")
     private val stop = Button("stop")
@@ -47,10 +51,10 @@ internal class CoverRowButtons(
             isFocusable = false
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         }
-        // Snap both edges from the row end, including the 8 CSS px overhang, before converting to local bounds.
+        // Snap both edges from the row end, including the [overhang], before converting to local bounds.
         val slots = listOf(open, stop, close)
         val size = 48f * ctx.dp
-        fun distance(index: Int) = (slots.lastIndex - index) * (size + gap) - 8f * ctx.dp
+        fun distance(index: Int) = (slots.lastIndex - index) * (size + gap) - overhang * ctx.dp
         val end = distance(slots.lastIndex).roundToInt()
         val start = (distance(0) + size).roundToInt()
         row.addView(controls, LinearLayout.LayoutParams(start - end, size.roundToInt()).apply { marginEnd = end })
@@ -72,12 +76,12 @@ internal class CoverRowButtons(
             return
         }
         val modern = HaRelease.has(HaChange.COVER_BUTTONS, ctx.haConfig())
-        val tilt = s.supports(CoverFeatures.OPEN_TILT or CoverFeatures.STOP_TILT or CoverFeatures.CLOSE_TILT) &&
+        val tilt = tilts && s.supports(CoverFeatures.OPEN_TILT or CoverFeatures.STOP_TILT or CoverFeatures.CLOSE_TILT) &&
             !s.supports(CoverFeatures.OPEN or CoverFeatures.STOP or CoverFeatures.CLOSE)
         mode = if (tilt) CoverMode.TILT else CoverMode.POSITION
         open.bind(
             s.supports(if (tilt) CoverFeatures.OPEN_TILT else CoverFeatures.OPEN),
-            if (tilt) CoverLogic.canOpenTilt(s, modern) else CoverState.canOpen(s, modern),
+            if (tilt) CoverLogic.canOpenTilt(s, modern) else CoverState.canOpen(s, modern, HaRelease.has(HaChange.COVER_OPEN_NO_STOP, ctx.haConfig())),
             if (tilt) "mdi:arrow-top-right" else CoverState.openIcon(s, modern),
             HaText.ui(if (tilt) "ui.card.cover.open_tilt_cover" else "ui.card.cover.open_cover"),
         )
@@ -100,6 +104,7 @@ internal class CoverRowButtons(
             background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(Color.TRANSPARENT) }
             applyHaRipple(this, 999f, ctx.theme.dark)
             VitroAccess.role(this, A11yRole.BUTTON)
+            ctx.onColors(icon) { icon.tintColor = ink() }
             addView(icon, LayoutParams(ctx.px(24f), ctx.px(24f), Gravity.CENTER))
             setGuardedClickListener {
                 if (isEnabled) {
@@ -109,12 +114,14 @@ internal class CoverRowButtons(
             }
         }
 
+        private fun ink() = if (isEnabled) ctx.cardInk else ctx.disabledRowIcon()
+
         fun bind(supported: Boolean, enabled: Boolean, image: String, label: String) {
             // Both ha-cover-controls and ha-cover-tilt-controls use visibility:hidden for missing features.
             visibility = if (supported) View.VISIBLE else View.INVISIBLE
             isEnabled = supported && enabled
             contentDescription = label
-            icon.setIcon(image, if (isEnabled) ctx.theme.primaryTextColor else LightCardView.disabledButtonColor(ctx.theme))
+            icon.setIcon(image, ink())
         }
     }
 }

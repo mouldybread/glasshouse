@@ -10,6 +10,7 @@ import dev.glassworks.engine.vitro.camera.CameraPlayers
 import dev.glassworks.engine.vitro.data.EntityStore
 import dev.glassworks.engine.vitro.data.ForecastDay
 import dev.glassworks.engine.vitro.data.HistoryPoint
+import dev.glassworks.engine.vitro.data.ServiceCallOutcome
 import dev.glassworks.engine.vitro.island.VitroIslandServer
 import dev.glassworks.engine.vitro.model.CardConfig
 import dev.glassworks.engine.vitro.model.LovelaceResource
@@ -55,10 +56,19 @@ fun testSession(
     callServiceThen: (domain: String, service: String, data: JSONObject?, target: JSONObject?, done: (Boolean) -> Unit) -> Unit =
         { domain, service, data, target, done -> callService(domain, service, data, target); done(true) },
     callWs: (msg: JSONObject, done: (success: Boolean, result: Any?, error: JSONObject?) -> Unit) -> Unit = { _, done -> done(false, null, null) },
+    connection: () -> Any? = { null },
     navigate: (path: String) -> Unit = {},
     openMoreInfo: (entityId: String) -> Unit = {},
     fetchHistory: (entityIds: List<String>, hours: Int, done: (Map<String, List<HistoryPoint>>) -> Unit) -> Unit = { _, _, _ -> },
+    fetchHistoryUntil: (entityIds: List<String>, hours: Int, endMs: Long, done: (Map<String, List<HistoryPoint>>) -> Unit) -> Unit =
+        { ids, hours, _, done -> fetchHistory(ids, hours, done) },
+    fetchStateHistory: (entityId: String, hours: Int, endMs: Long?, value: (String) -> Double?, done: (List<HistoryPoint>) -> Unit) -> Unit = { _, _, _, _, _ -> },
     subscribeTemplate: (template: String, onRendered: (String) -> Unit) -> () -> Unit = { _, _ -> {} },
+    subscribeTemplateWithError: (
+        template: String,
+        onRendered: (String) -> Unit,
+        onError: (JSONObject?) -> Unit,
+    ) -> () -> Unit = { template, onRendered, _ -> subscribeTemplate(template, onRendered) },
     islandServer: VitroIslandServer? = null,
     openIslandPage: ((url: String) -> Page?)? = null,
     cameraPlayers: CameraPlayers? = null,
@@ -80,7 +90,10 @@ fun testSession(
     },
     now: () -> Long = VitroClock::now,
     pageUrl: () -> String? = { null },
+    watchPage: (onChange: () -> Unit) -> () -> Unit = { { } },
+    cardModPanel: (view: ViewBuildTag) -> JSONObject = { JSONObject() },
     watchEntity: (entityId: String) -> Unit = {},
+    followWhile: (entityIds: Set<String>) -> () -> Unit = { ids -> ids.forEach(watchEntity); { } },
     watchAllEntities: (view: ViewBuildTag) -> Unit = {},
     watchRegistries: (onChange: (JSONObject) -> Unit) -> () -> Unit = { { } },
     watchToken: (onChange: () -> Unit) -> () -> Unit = { { } },
@@ -98,7 +111,11 @@ fun testSession(
     pageStorage: () -> JSONObject? = { null },
     showToast: (HaToast) -> Unit = {},
     navigateReplace: (path: String) -> Unit = navigate,
-    moreInfoInFrontend: (entityId: String, view: String?, reason: String) -> Boolean = { _, _, _ -> false },
+    callServiceWithError: ((String, String, JSONObject?, JSONObject?, (ServiceCallOutcome, JSONObject?) -> Unit) -> Unit)? = null,
+    callServiceWithOutcome: (String, String, JSONObject?, JSONObject?, Any?, (ServiceCallOutcome) -> Unit) -> Unit =
+        { domain, service, data, target, _, done ->
+            callServiceThen(domain, service, data, target) { ok -> done(if (ok) ServiceCallOutcome.ACCEPTED else ServiceCallOutcome.REFUSED) }
+        },
 ): VitroSession = VitroSession(
     haBase = haBase,
     store = store,
@@ -106,11 +123,16 @@ fun testSession(
     haConfig = haConfig,
     callService = callService,
     callServiceThen = callServiceThen,
+    callServiceWithOutcome = callServiceWithOutcome,
     callWs = callWs,
+    connection = connection,
     navigate = navigate,
     openMoreInfo = openMoreInfo,
     fetchHistory = fetchHistory,
+    fetchHistoryUntil = fetchHistoryUntil,
+    fetchStateHistory = fetchStateHistory,
     subscribeTemplate = subscribeTemplate,
+    subscribeTemplateWithError = subscribeTemplateWithError,
     islandServer = islandServer,
     openIslandPage = openIslandPage,
     subscribeForecast = subscribeForecast,
@@ -121,7 +143,10 @@ fun testSession(
     subscribeWsStarted = subscribeWsStarted,
     now = now,
     pageUrl = pageUrl,
+    watchPage = watchPage,
+    cardModPanel = cardModPanel,
     watchEntity = watchEntity,
+    followWhile = followWhile,
     watchAllEntities = watchAllEntities,
     watchRegistries = watchRegistries,
     watchToken = watchToken,
@@ -137,7 +162,9 @@ fun testSession(
     pageStorage = pageStorage,
     showToast = showToast,
     navigateReplace = navigateReplace,
-    moreInfoInFrontend = moreInfoInFrontend,
+    callServiceWithError = callServiceWithError ?: { domain, service, data, target, done ->
+        callServiceThen(domain, service, data, target) { ok -> done(if (ok) ServiceCallOutcome.ACCEPTED else ServiceCallOutcome.REFUSED, null) }
+    },
 )
 
 /**
@@ -177,7 +204,15 @@ fun VitroView.useTestSession(
     navigate: (path: String) -> Unit = {},
     openMoreInfo: (entityId: String) -> Unit = {},
     fetchHistory: (entityIds: List<String>, hours: Int, done: (Map<String, List<HistoryPoint>>) -> Unit) -> Unit = { _, _, _ -> },
+    fetchHistoryUntil: (entityIds: List<String>, hours: Int, endMs: Long, done: (Map<String, List<HistoryPoint>>) -> Unit) -> Unit =
+        { ids, hours, _, done -> fetchHistory(ids, hours, done) },
+    fetchStateHistory: (entityId: String, hours: Int, endMs: Long?, value: (String) -> Double?, done: (List<HistoryPoint>) -> Unit) -> Unit = { _, _, _, _, _ -> },
     subscribeTemplate: (template: String, onRendered: (String) -> Unit) -> () -> Unit = { _, _ -> {} },
+    subscribeTemplateWithError: (
+        template: String,
+        onRendered: (String) -> Unit,
+        onError: (JSONObject?) -> Unit,
+    ) -> () -> Unit = { template, onRendered, _ -> subscribeTemplate(template, onRendered) },
     now: () -> Long = VitroClock::now,
     islandServer: VitroIslandServer? = null,
     openIslandPage: ((url: String) -> Page?)? = null,
@@ -194,7 +229,10 @@ fun VitroView.useTestSession(
         navigate = navigate,
         openMoreInfo = openMoreInfo,
         fetchHistory = fetchHistory,
+        fetchHistoryUntil = fetchHistoryUntil,
+        fetchStateHistory = fetchStateHistory,
         subscribeTemplate = subscribeTemplate,
+    subscribeTemplateWithError = subscribeTemplateWithError,
         now = now,
         islandServer = islandServer,
         openIslandPage = openIslandPage,

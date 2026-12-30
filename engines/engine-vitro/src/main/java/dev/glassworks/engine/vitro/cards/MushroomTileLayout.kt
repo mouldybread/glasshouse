@@ -4,9 +4,19 @@
 
 package dev.glassworks.engine.vitro.cards
 
+import dev.glassworks.engine.vitro.ui.ExactOrigin
+import dev.glassworks.engine.vitro.ui.INK_FREE
+import dev.glassworks.engine.vitro.ui.TileLineSpec
+import dev.glassworks.engine.vitro.ui.TileRowMetrics
+import dev.glassworks.engine.vitro.ui.TileVerticalInput
+import dev.glassworks.engine.vitro.ui.TileVerticalLayout
+import dev.glassworks.engine.vitro.ui.showInkPast
+import dev.glassworks.engine.vitro.ui.tileVerticalGeometry
+import dev.glassworks.engine.vitro.ui.drawnBorderPx
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.text.TextUtils
+import android.util.TypedValue
 import android.view.Gravity
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
@@ -18,7 +28,13 @@ import dev.glassworks.engine.vitro.data.EntityState
 import dev.glassworks.engine.vitro.model.ActionConfig
 import dev.glassworks.engine.vitro.ui.MdiIconView
 import dev.glassworks.engine.vitro.ui.GeckoCutText
+import dev.glassworks.engine.vitro.ui.GeckoWrapText
+import dev.glassworks.engine.vitro.ui.MirrorFrameLayout
+import dev.glassworks.engine.vitro.ui.MirrorLinearLayout
+import dev.glassworks.engine.vitro.ui.pageRtl
+import dev.glassworks.engine.vitro.ui.setCssLetterSpacing
 import dev.glassworks.engine.vitro.ui.HaWeatherSvg
+import dev.glassworks.engine.vitro.ui.SmallPicture
 import dev.glassworks.engine.vitro.ui.VitroCardContext
 import dev.glassworks.engine.vitro.ui.VitroImageCache
 import dev.glassworks.engine.vitro.ui.bindHoldAction
@@ -27,6 +43,7 @@ import dev.glassworks.engine.vitro.ui.VitroFonts
 import dev.glassworks.engine.vitro.ui.A11yRole
 import dev.glassworks.engine.vitro.ui.VitroAccess
 import dev.glassworks.engine.vitro.ui.setGuardedClickListener
+import dev.glassworks.engine.vitro.ui.whileShown
 import java.util.Locale
 import dev.glassworks.engine.vitro.ui.cssTypeface
 import android.view.View.GONE
@@ -35,7 +52,6 @@ import android.view.View.VISIBLE
 import android.view.View.TEXT_ALIGNMENT_CENTER
 import android.widget.FrameLayout.LayoutParams
 import dev.glassworks.engine.vitro.ui.CardSurface.Companion.withAlpha
-import dev.glassworks.engine.vitro.ui.CardSurface.Companion.borderPx
 import dev.glassworks.engine.vitro.cards.TileCardView.Companion.mushroomIconDefault
 import dev.glassworks.engine.vitro.data.HaChange
 
@@ -51,11 +67,21 @@ private fun TileCardView.observe(entityId: String, onState: (EntityState?) -> Un
 /** [TileCardView.renewingSubscription], under the name the bodies here use. */
 private fun TileCardView.renewing(subscribe: () -> (() -> Unit)) = renewingSubscription(subscribe)
 
-/** Mushroom's `weatherSVGs` (`utils/icons/weather-icon.ts`): the conditions an icon `weather-<name>` draws. */
-private val MUSHROOM_WEATHER_SVGS = setOf(
-    "clear-night", "cloudy", "fog", "lightning", "lightning-rainy", "partlycloudy", "pouring", "rainy", "hail",
-    "snowy", "snowy-rainy", "sunny", "windy", "windy-variant",
-)
+/** Mushroom's getWeatherSvgIcon, shared by template cards and template chips. */
+internal fun VitroCardContext.mushroomWeatherIcon(icon: String) =
+    if (icon.startsWith("weather-")) HaWeatherSvg.forCondition(icon.removePrefix("weather-"), night = true, vars = theme.vars, mushroom = true)
+    else null
+
+/**
+ * Mushroom 5's `.content` grows with its lines or fills a fixed slot. Even when card padding leaves
+ * less than [line] px in that slot, the horizontal row keeps its CSS minimum and runs past the padding.
+ */
+private class ContentRow(context: android.content.Context, private val line: Int) : MirrorLinearLayout(context) {
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val tooShort = MeasureSpec.getMode(heightMeasureSpec) != MeasureSpec.UNSPECIFIED && MeasureSpec.getSize(heightMeasureSpec) < line
+        super.onMeasure(widthMeasureSpec, if (tooShort) MeasureSpec.makeMeasureSpec(line, MeasureSpec.EXACTLY) else heightMeasureSpec)
+    }
+}
 
 /**
  * `custom:mushroom-template-card`: a 40 dp shape avatar (icon tinted by `icon_color`, or a round `picture`)
@@ -79,9 +105,11 @@ internal fun TileCardView.buildMushroomTemplate() {
     // a grid card) the vertical info keeps ha-tile-info's own lines, 10 px under the icon.
     val fixedInfo = vertical && ctx.cardLayout == "grid" && haHas(HaChange.TILE_FIXED_INFO_HEIGHT) &&
         raw.optJSONObject("grid_options")?.opt("rows") != "auto"
-    val shapeBox = ctx.px(48f)
-    val shapeSize = ctx.px(36f)
-    val primaryText = ctx.theme.primaryTextColor
+    // At 213 dpi the 48, 36 and 24 CSS px boxes in GeckoView are 64, 48 and 32 px.
+    // Truncating Android's 1.33125 scale shrinks all three and moves the centered SVG.
+    val shapeBox = Math.round(48f * ctx.dp)
+    val shapeSize = Math.round(36f * ctx.dp)
+    val iconSize = Math.round(24f * ctx.dp)
     // Mushroom 5's default icon action: toggle for an entity of a toggling domain, else none.
     val iconAction = ActionConfig.parse(raw.optJSONObject("icon_tap_action"), mushroomIconDefault(config.entity))
     // `icon_hold_action` (no default): the icon is interactive with either (`_hasIconAction`).
@@ -90,15 +118,15 @@ internal fun TileCardView.buildMushroomTemplate() {
     val interactiveIcon = iconAction.action != "none" || iconHold.action != "none" || iconDoubleTap != null
     // With nothing to show (no icon, picture or text: the row is GONE) the `ha-card` is still there, as tall as its
     // top and bottom border, and holds its grid slot.
-    minimumHeight = 2 * borderPx(ctx.theme.cardBorderWidthDp, ctx.dp)
+    minimumHeight = 2 * ctx.theme.drawnBorderPx(ctx.dp)
 
-    val avatarBg = GradientDrawable().apply {
-        shape = GradientDrawable.RECTANGLE
-        cornerRadius = mushIconRadiusPx(ctx) ?: (shapeSize / 2f)
-        setColor(Color.TRANSPARENT)
-    }
+    // It's HA's ha-tile-icon: its corners are HA's variable, not Mushroom's. `ha-tile-icon.weather` is square.
+    var weatherIcon = false
+    val circle = CssCorners.of(18f)
+    val corners = { if (weatherIcon) CssCorners.SQUARE else ctx.tileIconCorners() ?: circle }
+    val avatarBg = CornerShape(ctx.dp, corners).apply { setColor(Color.TRANSPARENT) }
     val icon = MdiIconView(ctx.context)
-    // The shape crops the picture to a circle (`border-radius: 9999px; overflow: hidden`): drawn so, whatever
+    // The shape crops the picture (`border-radius: 9999px; overflow: hidden`): drawn so, whatever
     // renders it (an outline clip is the GPU's only).
     val picture = ImageView(ctx.context).apply {
         scaleType = ImageView.ScaleType.FIT_XY
@@ -106,7 +134,7 @@ internal fun TileCardView.buildMushroomTemplate() {
     }
     val avatar = FrameLayout(ctx.context).apply {
         background = avatarBg
-        addView(icon, LayoutParams(ctx.px(24f), ctx.px(24f), Gravity.CENTER))
+        addView(icon, LayoutParams(iconSize, iconSize, Gravity.CENTER))
         addView(picture, LayoutParams(MATCH_PARENT, MATCH_PARENT))
     }
     val badgeIcon = MdiIconView(ctx.context)
@@ -114,11 +142,11 @@ internal fun TileCardView.buildMushroomTemplate() {
         shape = GradientDrawable.OVAL
         setColor(ctx.theme.primaryColor)
     }
-    // `badge_text`: ha-tile-badge's `<span>` instead of the icon, 0.8rem bold on a 16 px line, in the badge's
-    // white (`--tile-badge-icon-color`).
+    // `badge_text`: ha-tile-badge's `<span>` instead of the icon, 0.8rem (of HA's 14 px root, unchanged by
+    // `--ha-font-size-m`) bold on a 16 px line, in the badge's white (`--tile-badge-icon-color`).
     val badgeText = TextView(ctx.context).apply {
-        val size = ctx.scaledSp(12.8f)
-        textSize = size
+        val size = 0.8f * dev.glassworks.engine.vitro.theme.CssLength.HA_ROOT_FONT_PX
+        setTextSize(TypedValue.COMPLEX_UNIT_DIP, size)
         setTextColor(Color.WHITE)
         cssTypeface = VitroFonts.typeface(ctx.context, 700, size)
         includeFontPadding = false
@@ -126,35 +154,63 @@ internal fun TileCardView.buildMushroomTemplate() {
         maxLines = 1
         visibility = GONE
     }
-    val badge = FrameLayout(ctx.context).apply {
+    val badge = object : FrameLayout(ctx.context) {
+        // Keep the font's full ascent and descent even when they extend past the 16 px badge.
+        override fun measureChildWithMargins(
+            child: android.view.View,
+            parentWidthMeasureSpec: Int,
+            widthUsed: Int,
+            parentHeightMeasureSpec: Int,
+            heightUsed: Int,
+        ) {
+            super.measureChildWithMargins(
+                child,
+                parentWidthMeasureSpec,
+                widthUsed,
+                if (child === badgeText) MeasureSpec.UNSPECIFIED else parentHeightMeasureSpec,
+                heightUsed,
+            )
+        }
+    }.apply {
         background = badgeOvalBg
         visibility = GONE
         clipChildren = false
+        clipToPadding = false
         addView(badgeIcon, LayoutParams(ctx.px(12f), ctx.px(12f), Gravity.CENTER))
-        addView(badgeText, LayoutParams(WRAP_CONTENT, ctx.px(16f), Gravity.CENTER))
+        addView(badgeText, LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.CENTER))
     }
-    val avatarFrame = FrameLayout(ctx.context).apply {
+    val dp = ctx.dp
+    val avatarFrame = MirrorFrameLayout(ctx.context).apply {
         clipChildren = false
         clipToPadding = false
         addView(avatar, LayoutParams(shapeSize, shapeSize, Gravity.CENTER))
         // ha-tile-badge: top right of the shape, hanging over its edge.
-        addView(badge, LayoutParams(ctx.px(16f), ctx.px(16f), Gravity.TOP or Gravity.END).apply {
-            topMargin = ctx.px(3f)
-            rightMargin = ctx.px(3f)
+        val badgeSize = Math.round(16f * dp)
+        addView(badge, LayoutParams(badgeSize, badgeSize, Gravity.TOP or Gravity.END).apply {
+            rightMargin = Math.round(3f * dp)
         })
     }
-    val dp = ctx.dp
-    fun infoStyle(size: Float, weight: Int, lh: Float, ls: Float) = MdStyle().apply {
-        fontSize = size; fontWeight = weight; lineHeight = lh; letterSpacing = ls; color = primaryText
+    fun style(line: TileInfoStyle.Line, height: Float) = MdStyle().apply {
+        fontSize = ctx.scaledSp(line.size)
+        fontWeight = line.weight
+        lineHeight = height
+        letterSpacing = line.spacingEm * fontSize
+        color = line.color
     }
     // `fixed-info-height`: the primary sits on a 16 px line, centered in a 32 px box.
-    val primary = MarkdownRenderer.cssLine(ctx.context, dp, "", infoStyle(14f, 500, if (fixedInfo) 16f else 22.4f, 0.1f)).apply {
+    val primaryHeight = if (fixedInfo) 16f else ctx.scaledSp(infoStyle.primary.line)
+    val secondaryHeight = ctx.scaledSp(infoStyle.secondary.line)
+    val primary = MarkdownRenderer.cssLine(ctx.context, dp, "", style(infoStyle.primary, primaryHeight)).apply {
         ellipsize = TextUtils.TruncateAt.END
     }
-    val secondary = MarkdownRenderer.cssLine(ctx.context, dp, "", infoStyle(12f, 400, 14.4f, 0.4f)).apply {
-        maxLines = if (multiline) Int.MAX_VALUE else 1
-        ellipsize = if (multiline) null else TextUtils.TruncateAt.END
+    val secondaryStyle = style(infoStyle.secondary, secondaryHeight)
+    val secondary: TextView = if (multiline) manyLines(ctx, secondaryStyle, vertical) else MarkdownRenderer.cssLine(ctx.context, dp, "", secondaryStyle).apply {
+        ellipsize = TextUtils.TruncateAt.END
     }
+    // Every unwrapped and multiline template outside fixed-info-height uses GeckoView's cumulative line boxes (#4754).
+    val stackLines = !fixedInfo
+    val primaryLine = if (stackLines) geckoLines(primary, primaryHeight * dp) else null
+    val secondaryLine = if (stackLines) geckoLines(secondary, secondaryHeight * dp) else null
     if (vertical) {
         primary.gravity = Gravity.CENTER_HORIZONTAL
         secondary.gravity = Gravity.CENTER_HORIZONTAL
@@ -163,16 +219,79 @@ internal fun TileCardView.buildMushroomTemplate() {
         (primary as? GeckoCutText)?.centreExactly = true
         (secondary as? GeckoCutText)?.centreExactly = true
     }
-    // A vertical card's height is its content's: GeckoView stacks the 22.4 and 14.4 px lines at their fractional
-    // tops (55.2 device px at 1.5x), where each TextView's own box rounds up (56) ([CssLinesColumn]).
-    val labels = (if (vertical && !fixedInfo && !multiline) CssLinesColumn(ctx.context).apply {
-        line(primary, 22.4f * dp)
-        line(secondary, 14.4f * dp)
-    } else LinearLayout(ctx.context)).apply {
+    var rowAvail: () -> Double = { Double.NaN }
+    fun lostPadTop(): Float {
+        val pad = activeCardMod.paddingInsets?.top ?: activeCardMod.paddingDp
+        return if (pad != null && ctx.px(pad) == paddingTop) pad * dp - paddingTop else 0f
+    }
+    fun lostPadBottom(): Float {
+        val pad = activeCardMod.paddingInsets?.bottom ?: activeCardMod.paddingDp
+        return if (pad != null && ctx.px(pad) == paddingBottom) pad * dp - paddingBottom else 0f
+    }
+    val baseMetrics = TileRowMetrics.ha(dp, vertical, fixedInfo)
+    val metrics = if (multiline && !vertical) baseMetrics.copy(padTopPx = 10.0 * dp, padBottomPx = 10.0 * dp) else baseMetrics
+    fun lineSpec(tv: TextView, css: Float, count: Int, measuring: Boolean): TileLineSpec {
+        if (tv.visibility == GONE) return TileLineSpec(0.0, 0.0, false)
+        val above = if (measuring || multiline) 0.0 else {
+            val fm = tv.paint.fontMetrics
+            CssLineBoxSpan.geckoAbove(-fm.ascent, fm.descent, tv.textSize, css * dp, tv.typeface).toDouble()
+        }
+        return TileLineSpec(css.toDouble() * dp * count, above, true)
+    }
+    fun geometry(measuring: Boolean): TileVerticalLayout {
+        val hasIcon = avatarFrame.visibility != GONE
+        val hasInfo = primary.visibility != GONE || secondary.visibility != GONE
+        val boxes = when {
+            !hasIcon -> metrics.copy(shapeSizePx = 0.0, gapPx = 0.0)
+            !hasInfo -> metrics.copy(gapPx = 0.0)
+            else -> metrics
+        }
+        return tileVerticalGeometry(TileVerticalInput(
+            cardFractionY = ExactOrigin.ofY(this),
+            contentTopPx = paddingTop + lostPadTop() + containerMarginPx.toDouble(),
+            allocatedRowHeightPx = rowAvail(),
+            vertical = vertical,
+            fixedInfo = fixedInfo && hasInfo,
+            primary = lineSpec(primary, primaryHeight, 1, measuring),
+            secondary = lineSpec(secondary, secondaryHeight, secondary.lineCount.coerceAtLeast(1), measuring),
+            svgInsetPx = if (measuring || !hasIcon || weatherIcon || icon.visibility != VISIBLE) 0.0 else
+                ExactOrigin.tileSvgInsetAu(ctx, ExactOrigin.strutPx(activeCardMod.fontSizeCss, ctx)).toDouble() / GeckoSnap.perPx(dp),
+            dp = dp,
+            metrics = boxes,
+            keepNaturalHeight = true,
+        ))
+    }
+    // GeckoView snaps default multiline template lines from the stack's fractional origin (measured at 1x, 4/3x,
+    // 2.625x with borders 0 and 1: at 1x moving ofY from -0.2 to 0.0 shifts line 2 from 58 to 59 px; at 213 dpi
+    // c1 matches 0 px on all 3 lines and c3 matches 0 px in stack coords).
+    val column = when {
+        fixedInfo -> null
+        multiline -> CssLinesColumn.FromOrigin(ctx.context)
+        else -> CssLinesColumn(ctx.context)
+    }
+    val labels = (column?.apply {
+        // Single lines measure from the card. placeContent applies the page fraction at layout,
+        // so an origin-only move gives the same baselines as a fresh measure (ExactScreensTest).
+        // Wrapped lines need it here for each line and remeasure when it changes.
+        originPx = {
+            val page = if (multiline) ExactOrigin.ofY(this).toDouble() else 0.0
+            ExactOrigin.fraction(geometry(measuring = true).infoTopPx + page)
+        }
+        line(primary, primaryHeight * dp)
+        line(secondary, secondaryHeight * dp)
+    } ?: TileLabelColumn(ctx.context)).apply {
+        clipChildren = false
+        clipToPadding = false
+        primary.showInkPast(INK_FREE)
+        secondary.showInkPast(INK_FREE)
         orientation = LinearLayout.VERTICAL
         gravity = if (vertical) Gravity.CENTER_HORIZONTAL else Gravity.START
         if (fixedInfo) {
+            // `--ha-tile-info-min-height: 48px`, the lines centered in it: a name alone keeps the height of two.
+            gravity = Gravity.CENTER
+            minimumHeight = ctx.px(48f)
             addView(FrameLayout(ctx.context).apply {
+                clipChildren = false
                 addView(primary, LayoutParams(MATCH_PARENT, WRAP_CONTENT, Gravity.CENTER_VERTICAL))
             }, LinearLayout.LayoutParams(MATCH_PARENT, ctx.px(32f)).apply { bottomMargin = ctx.px(2f) })
         } else {
@@ -181,27 +300,33 @@ internal fun TileCardView.buildMushroomTemplate() {
         addView(secondary, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
     }
     val gap = ctx.px(4f)
-    val row = LinearLayout(ctx.context).apply {
+    // Match Gravity.CENTER's exact inset inside shapeBox so the 36 px shape doesn't drift +1 px at 213/420 dpi.
+    val avatarInsetTop = (shapeBox - shapeSize) / 2
+    val avatarInsetBottom = shapeBox - shapeSize - avatarInsetTop
+    // `.content:has(.multiline)`: 10 px above and below, which one line's 56 px have room for.
+    val linesPad = if (multiline) ctx.px(10f) else 0
+    val row = ContentRow(ctx.context, if (!vertical && !multiline && (raw.optJSONArray("features")?.length() ?: 0) == 0) ctx.px(56f) else 0).apply {
         orientation = if (vertical) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
-        gravity = if (vertical) Gravity.CENTER_HORIZONTAL or Gravity.TOP else Gravity.CENTER_VERTICAL
+        // Mushroom v5.3.0 `.vertical { justify-content: center; }` centers shape, glyph, and labels together.
+        gravity = if (vertical) Gravity.CENTER else Gravity.CENTER_VERTICAL
         clipChildren = false
         clipToPadding = false
         // HA's tile content: vertical is a centered column with 10 / 8 px padding and 2 px gaps.
-        if (vertical) setPadding(ctx.px(8f), ctx.px(10f), ctx.px(8f), ctx.px(10f)) else setPadding(gap, 0, ctx.px(10f), 0)
+        if (vertical) setPadding(ctx.px(8f), ctx.px(10f), ctx.px(8f), ctx.px(10f)) else setPadding(gap, linesPad, ctx.px(10f), linesPad)
         minimumHeight = ctx.px(56f)
         addView(avatarFrame, LinearLayout.LayoutParams(shapeBox, shapeBox).apply {
             when {
-                fixedInfo -> bottomMargin = ctx.px(2f)
                 // ha-tile-icon's 6 px padding is taken back by a -6 px margin: the column lays out the 36 px
-                // shape, then the content's 10 px gap.
-                vertical -> { topMargin = -ctx.px(6f); bottomMargin = ctx.px(10f - 6f) }
-                else -> marginEnd = gap
+                // shape, then the content's 10 px gap, or 2 px in a fixed info height.
+                vertical -> { topMargin = -avatarInsetTop; bottomMargin = ctx.px(if (fixedInfo) 2f else 10f) - avatarInsetBottom }
+                else -> {
+                    marginEnd = gap
+                    // The same -6 px above and below: with [linesPad], a 36 px icon still fits the 56 px of one line.
+                    if (multiline) { topMargin = -ctx.px(6f); bottomMargin = -ctx.px(6f) }
+                }
             }
         })
         addView(labels, LinearLayout.LayoutParams(if (vertical) MATCH_PARENT else 0, WRAP_CONTENT, if (vertical) 0f else 1f))
-        // HA's vertical tile draws its info 6 px into the icon's 48 px box (measured in HA's DOM: the info
-        // starts 44 px under the icon box's top while the column is centered as if it didn't).
-        if (fixedInfo) labels.translationY = -6f * ctx.dp
     }
     // `features`: HA's own card features under the content (or the first beside it, `features_position: inline`,
     // never on a vertical card), for the card's `entity`, in its color ([buildFeatures], [featureColor]).
@@ -210,22 +335,103 @@ internal fun TileCardView.buildMushroomTemplate() {
     val features = if (!hasFeatures) null else buildFeatures(row, config.entity, ctx.px(10f), vertical) {
         // `.container.horizontal .features-inline`: the content gives up its end padding to the feature beside it.
         inlineFeature = true
-        row.setPaddingRelative(row.paddingStart, 0, 0, 0)
+        row.setPaddingRelative(row.paddingStart, linesPad, 0, linesPad)
         (labels.layoutParams as LinearLayout.LayoutParams).marginEnd = ctx.px(10f)
     }
     // Mushroom 5's horizontal content (`.content`, min-height 56 px) starts at the card's padding: card-mod padding
     // moves it, it doesn't shrink it (HA's DOM: `padding: 8px` puts it 8 px lower and lets it run 8 px past the
-    // bottom). A 56 px card with that padding has 40 px inside, so the height is set, not left to the content.
-    val fixedHeight = !vertical && !multiline && features == null
+    // bottom). A 56 px card with that padding has 40 px inside.
+    val fillRow = !vertical && !multiline && features == null
     // The container runs into the card's bottom padding: drawn there, as HA's overflow shows it.
-    if (fixedHeight) clipToPadding = false
+    if (fillRow) clipToPadding = false
     if (features != null) {
         // `.row { flex: 1 }` over the features: the content takes the height they leave, centered in it.
         addView(features.rootCol, LayoutParams(MATCH_PARENT, MATCH_PARENT))
     } else {
-        addView(row, LayoutParams(MATCH_PARENT, if (fixedHeight) ctx.px(56f) else WRAP_CONTENT, if (fixedHeight) Gravity.TOP else Gravity.CENTER_VERTICAL))
+        addView(row, LayoutParams(MATCH_PARENT, if (fillRow) MATCH_PARENT else WRAP_CONTENT, if (fillRow) Gravity.TOP else Gravity.CENTER_VERTICAL))
+    }
+    rowAvail = {
+        val targetH = if (measuringHeightPx >= 0) measuringHeightPx else height
+        val cellExact = ExactOrigin.exactCellHeightPx(this, targetH).toDouble()
+        // A template fills its slot or measures at natural height. A CSS declaration can
+        // supply the fraction only when the parent actually gave it that many pixels.
+        val modExact = tileAppliedHeightCss(activeCardMod)?.times(dp.toDouble())
+            ?.takeIf { ExactOrigin.roundHalfUp(it) == measuringHeightPx } ?: Double.NaN
+        val exactCard = when {
+            !modExact.isNaN() -> modExact
+            !cellExact.isNaN() -> cellExact
+            measuringHeightPx >= 0 -> {
+                // Stretched by a parent without a known fractional height (horizontal-stack, conditional,
+                // or grid cell of unknown exact height). Keep exact natural height when simply re-measured
+                // at the card's own rounded height.
+                val own = exactHeightPx.toDouble()
+                if (!own.isNaN() && ExactOrigin.roundHalfUp(own) == targetH) Double.NaN else targetH.toDouble()
+            }
+            else -> Double.NaN
+        }
+        if (exactCard.isNaN()) {
+            Double.NaN
+        } else {
+            val borderNet = containerMarginPx + (laidBorderBottomPx - cardTheme.cardBorderWidthDp * dp)
+            val containerAvail = exactCard - (paddingTop + lostPadTop()) - (paddingBottom + lostPadBottom()) - borderNet
+            if (features != null) containerAvail - features.rootCol.featuresHeightPx else containerAvail
+        }
     }
     mushroom = MushroomTemplateViews(row, avatar, icon, picture, badge, badgeIcon, primary, secondary)
+    var aboveSize = Float.NaN
+    var aboveFace: android.graphics.Typeface? = null
+    var aboveAu = 0
+    fun placeBadge(layout: TileVerticalLayout, fraction: Float) {
+        if (badge.visibility != VISIBLE) return
+        // ha-tile-badge is 3 CSS px inside the 48 px icon box. Snap from the card after
+        // the row moves, independently for the circle and for the digit's 16 px line.
+        val exact = layout.iconBoxTopPx + 3.0 * dp
+        val top = ExactOrigin.snap(fraction, exact)
+        badge.offsetTopAndBottom(top - GeckoSnap.topIn(badge, this))
+        if (badgeText.visibility != VISIBLE) return
+        val size = badgeText.textSize
+        val face = badgeText.typeface
+        if (size != aboveSize || face !== aboveFace) {
+            aboveSize = size
+            aboveFace = face
+            aboveAu = GeckoSnap.baselineInLine(badgeText.paint, 960, dp, face)
+        }
+        badgeText.baselineAt(ExactOrigin.snap(fraction, exact + aboveAu.toDouble() / GeckoSnap.perPx(dp)) - top)
+    }
+    mushroom?.placeContent = place@{ grown ->
+        if (row.visibility == GONE) return@place
+        val fraction = ExactOrigin.ofY(this)
+        val layout = geometry(measuring = false)
+        val lp = row.layoutParams as? LayoutParams
+        if (lp != null && lp.gravity and Gravity.VERTICAL_GRAVITY_MASK == Gravity.CENTER_VERTICAL) {
+            val want = if (vertical) {
+                ExactOrigin.snap(fraction, layout.shapeTopPx - 10.0 * dp)
+            } else {
+                val free = height - paddingTop - paddingBottom - row.measuredHeight - lp.topMargin - lp.bottomMargin - grown
+                paddingTop + ExactOrigin.roundHalfUp(free / 2.0) + lp.topMargin
+            }
+            row.offsetTopAndBottom(want - row.top)
+        }
+        if (labels.visibility != GONE) {
+            labels.offsetTopAndBottom(layout.infoClipTop - GeckoSnap.topIn(labels, this))
+            labels.setVerticalClip(0, layout.infoClipBottom - layout.infoClipTop)
+            if (!multiline) {
+                fun snapLine(tv: TextView, baseline: Int) {
+                    tv.translationY = if (tv.visibility == VISIBLE)
+                        (baseline - GeckoSnap.topIn(tv, this) - tv.drawnBaseline).toFloat() else 0f
+                }
+                snapLine(primary, layout.primaryBaseline)
+                snapLine(secondary, layout.secondaryBaseline)
+            }
+        }
+        if (avatarFrame.visibility == VISIBLE) {
+            avatarFrame.offsetTopAndBottom(ExactOrigin.snap(fraction, layout.shapeTopPx) - GeckoSnap.topIn(avatar, this))
+            if (!weatherIcon && icon.visibility == VISIBLE) {
+                icon.offsetTopAndBottom(layout.svgTop - GeckoSnap.topIn(icon, this))
+            }
+            placeBadge(layout, fraction)
+        }
+    }
     if (interactiveIcon) {
         avatar.isClickable = true
         avatar.setGuardedClickListener { if (iconAction.action != "none") ctx.performAction(iconAction, config.entity) }
@@ -256,29 +462,26 @@ internal fun TileCardView.buildMushroomTemplate() {
     isClickable = cardAction
     if (cardAction) {
         setGuardedClickListener { ctx.performAction(tapAction, entityId) }
-        applyHaRipple(this, ctx.theme.cardBorderRadiusDp * ctx.dp, ctx.theme.dark)
+        applyCardRipple(this, ctx.theme.cardBorderRadiusDp * ctx.dp, ctx.theme.dark) { cardRipple(templateTileColor ?: ctx.theme.stateInactiveColor) }
     }
     bindHoldAction(holdAction, entityId)
     bindDoubleTapAction(doubleTap, entityId)
 
     var iconName = ""
     var iconColor: Int? = null
-    var pictureUrl = ""
     /**
      * The card's `picture` as rendered. HA keeps `ha-tile-icon` (and its badge and icon action) for any truthy
-     * picture, even one that fails to load, so the icon box follows this, not [pictureUrl], which a failed load
-     * clears so the next delivery asks again.
+     * picture, even one that fails to load, so the icon box follows this.
      */
     var pictureValue = ""
-    /** The picture of [pictureUrl] has loaded: until then (or when it fails) the icon shows. */
+    /** The picture of [pictureValue] has loaded: until then (or when it fails) the icon shows. */
     var pictureLoaded = false
     var badgeIconName = ""
     var badgeTextValue = ""
     var badgeColorValue: Int? = null
     /**
      * template-card.ts's render: the row only with an icon, a picture or text (`icon || picture || primary ||
-     * secondary`), and, on a vertical card in a fixed info height, the info's 6 px pull into the icon's box only
-     * when there is one. Unnamed text (no primary or secondary) leaves a clickable card nothing to read: it's
+     * secondary`). Unnamed text (no primary or secondary) leaves a clickable card nothing to read: it's
      * named after its entity, or what a tap does, for TalkBack.
      */
     fun refreshContent() {
@@ -286,33 +489,46 @@ internal fun TileCardView.buildMushroomTemplate() {
         val noText = primary.text.isNullOrBlank() && secondary.text.isNullOrBlank()
         // With an inline feature the row stays: it holds the feature beside the (empty) content.
         mushroom?.row?.visibility = if (noIcon && noText && !inlineFeature) GONE else VISIBLE
+        // template-card.ts renders `ha-tile-info` only for a primary or a secondary: an icon alone has no gap under it either.
+        if (vertical) {
+            labels.visibility = if (noText) GONE else VISIBLE
+            val lp = avatarFrame.layoutParams as LinearLayout.LayoutParams
+            val under = if (noText) -avatarInsetBottom else ctx.px(if (fixedInfo) 2f else 10f) - avatarInsetBottom
+            if (lp.bottomMargin != under) {
+                lp.bottomMargin = under
+                avatarFrame.layoutParams = lp
+            }
+        }
         // `.container.feature-only`: no content, the features at the bottom with `--ha-space-3` all around.
         if (features != null && !inlineFeature) {
             features.rootCol.gravity = if (noIcon && noText) Gravity.BOTTOM else Gravity.NO_GRAVITY
             features.rootCol.setPadding(0, if (noIcon && noText) ctx.px(12f) else 0, 0, features.rootCol.paddingBottom)
         }
-        if (fixedInfo) labels.translationY = if (noIcon) 0f else -6f * ctx.dp
         contentDescription = if (!noText || !isClickable) null
             else config.entity?.let { ctx.store[it]?.displayName ?: it } ?: tapActionLabel
     }
     fun refreshAvatar() {
         // template-card.ts renders `ha-tile-icon` only for `icon || picture`: with neither, no shape at all.
         val noIcon = iconName.isBlank() && pictureValue.isBlank()
+        // In the vertical column the icon changes the origin of its sibling, even at the same width.
+        if (vertical && (avatarFrame.visibility == GONE) != noIcon) labels.requestLayout()
         avatarFrame.visibility = if (noIcon) GONE else VISIBLE
         refreshContent()
         // The content's own `padding: 0 10px`: the icon box's 6 px (taken back by its -6 px margin) sits in it, so
         // without the icon the text starts at 10 px.
-        mushroom?.row?.let { r -> if (!vertical) r.setPaddingRelative(if (noIcon) ctx.px(10f) else gap, 0, if (inlineFeature) 0 else ctx.px(10f), 0) }
-        val showPicture = pictureUrl.isNotBlank() && pictureLoaded
+        mushroom?.row?.let { r -> if (!vertical) r.setPaddingRelative(if (noIcon) ctx.px(10f) else gap, linesPad, if (inlineFeature) 0 else ctx.px(10f), linesPad) }
+        val showPicture = pictureLoaded
         picture.visibility = if (showPicture) VISIBLE else GONE
         icon.visibility = if (showPicture) GONE else VISIBLE
         // getWeatherSvgIcon: an icon `weather-<condition>` draws Mushroom's weather picture, 36 px, with no shape
         // (`ha-tile-icon.weather`: `--tile-icon-opacity: 0`, square corners).
-        val weather = iconName.trim().takeIf { it.startsWith("weather-") }?.removePrefix("weather-")
-            ?.takeIf { it in MUSHROOM_WEATHER_SVGS }
-            ?.let { HaWeatherSvg.forCondition(it, night = true, vars = ctx.theme.vars, mushroom = true) }
+        val weather = ctx.mushroomWeatherIcon(iconName.trim())
+        if (weatherIcon != (weather != null)) {
+            weatherIcon = weather != null
+            picture.invalidate()
+        }
         (icon.layoutParams as? LayoutParams)?.let { lp ->
-            val size = ctx.px(if (weather != null) 36f else 24f)
+            val size = if (weather != null) shapeSize else iconSize
             if (lp.width != size) { lp.width = size; lp.height = size; icon.layoutParams = lp }
         }
         avatar.background = if (showPicture) null else avatarBg
@@ -329,7 +545,7 @@ internal fun TileCardView.buildMushroomTemplate() {
         // `--tile-color`, which the features take as their `--feature-color`: the color, else the inactive color.
         if (templateTileColor != iconColor) {
             templateTileColor = iconColor
-            features?.let { f -> bindFeatures(f, config.entity?.let { ctx.store[it] }) }
+            if (features != null) repaintFeatures(config.entity?.let { ctx.store[it] })
         }
     }
     fun refreshBadge() {
@@ -353,98 +569,48 @@ internal fun TileCardView.buildMushroomTemplate() {
             val area = if (raw.isNull("area")) null else raw.opt("area")?.toString()
             val user = ctx.haUser().optString("name", "")
             val sent = withTemplateCardVariables(tpl, entityId, area, user, templateCardConfigVariable(raw))
-            renewing { ctx.subscribeTemplate(sent) { rendered -> ctx.main.post { apply(rendered.trim()) } } }
+            renewing { ctx.whileShown.subscribeTemplate(sent, tpl) { rendered -> ctx.main.post { apply(rendered.trim()) } } }
         } else {
             apply(tpl)
         }
     }
-    fun TextView.setLine(v: String) {
+    fun TextView.setLine(v: String, own: CssLineBoxSpan? = null) {
         val old = text as? android.text.Spanned
-        val span = old?.getSpans(0, old.length, CssLineBoxSpan::class.java)?.firstOrNull()
+        val span = own ?: old?.getSpans(0, old.length, CssLineBoxSpan::class.java)?.firstOrNull()
         val sb = android.text.SpannableStringBuilder(v)
         if (span != null) sb.setSpan(span, 0, sb.length, android.text.Spanned.SPAN_INCLUSIVE_INCLUSIVE)
         text = sb
         visibility = if (v.isEmpty()) GONE else VISIBLE
     }
     // template-card.ts reads `primary` alone: a `name` is not its text.
-    bindTpl("primary", "") { v -> primary.setLine(v); refreshContent() }
-    bindTpl("secondary", "") { v -> secondary.setLine(v); refreshContent() }
+    bindTpl("primary", "") { v -> primary.setLine(cssOneLine(v), primaryLine); refreshContent() }
+    bindTpl("secondary", "") { v -> secondary.setLine(if (multiline) v else cssOneLine(v), secondaryLine); refreshContent() }
     bindTpl("icon", config.icon ?: "") { v -> iconName = v; refreshAvatar() }
-    // migrateTemplateCardConfig: `icon_color` is the old name of `color`, which wins when both are set.
-    bindTpl(if (raw.has("color") || !raw.has("icon_color")) "color" else "icon_color", "") { v ->
+    // migrateTemplateCardConfig: `icon_color` is the old name of `color`, which wins unless it's left blank (`color == null`).
+    bindTpl(if (raw.isNull("color") && !raw.isNull("icon_color")) "icon_color" else "color", "") { v ->
         // template-card.ts's computeCssColor: a theme color name is the theme's `--<name>-color`, anything else a CSS color.
         iconColor = templateCssColor(v); refreshAvatar()
     }
-    /** The one retry owed to a picture skipped or failed ([askForPicture]), until it runs, the value changes or the card leaves. */
-    var pictureRetry: Runnable? = null
-    /** Ends [pictureRetry]'s watch for a sign-in change. */
-    var pictureRetryUnwatch: (() -> Unit)? = null
-    fun cancelPictureRetry() {
-        pictureRetry?.let { ctx.main.removeCallbacks(it) }
-        pictureRetry = null
-        pictureRetryUnwatch?.invoke()
-        pictureRetryUnwatch = null
-    }
-    /**
-     * Fetches [v] as the picture, unless [PictureFallback] holds it back. One skipped or failed is asked for once more
-     * when its backoff runs out, with no new delivery: a literal `picture` is delivered only once (#1845), and a
-     * template's may not change. Off screen it waits for the card's return.
-     *
-     * The backoff is elapsed realtime, the posted delay uptime, which stops in deep sleep: so a card resuming (the
-     * screen back on, its view shown) plans its retry again from [PictureFallback.waitMs], and a sign-in change, which
-     * ends every backoff (#1838), runs it at once.
-     */
-    fun askForPicture(v: String) {
-        cancelPictureRetry()
-        fun later() {
-            if (!isAttachedToWindow) return
-            val retry = Runnable { cancelPictureRetry(); if (pictureValue == v && pictureUrl.isEmpty()) askForPicture(v) }
-            pictureRetry = retry
-            pictureRetryUnwatch = VitroImageCache.onClear { ctx.main.post { if (pictureRetry === retry) retry.run() } }
-            ctx.main.postDelayed(retry, PictureFallback.waitMs(v))
-        }
-        pictureUrl = v
-        // One not fetched now ([PictureFallback]: one that failed within the minute).
-        if (PictureFallback.skip(v)) { pictureUrl = ""; later(); return }
-        val gen = PictureFallback.started()
-        // A request the card left before it showed was never sent: its return asks again (the attach listener below).
-        ctx.loadImage(v, this, dropped = { if (pictureUrl == v) pictureUrl = "" }) { bmp ->
-            PictureFallback.ended(v, gen, bmp)
-            if (pictureUrl != v) return@loadImage
-            if (bmp != null) {
-                picture.setImageDrawable(CircleCropDrawable(bmp))
-                pictureLoaded = true
-                refreshAvatar()
-            } else {
-                // Failed: the icon stays, and the picture is asked for again after the backoff.
-                pictureUrl = ""
-                later()
-            }
-        }
-    }
-    addOnAttachStateChangeListener(object : android.view.View.OnAttachStateChangeListener {
-        override fun onViewAttachedToWindow(v: android.view.View) {
-            if (pictureValue.isNotBlank() && pictureUrl.isEmpty()) askForPicture(pictureValue)
-        }
-        override fun onViewDetachedFromWindow(v: android.view.View) = cancelPictureRetry()
-    })
-    onResumed = { pictureRetry?.run() }
+    val smallPicture = SmallPicture(ctx, this) { picture.width to picture.height }
     bindTpl("picture", "") { v ->
-        val valueChanged = v != pictureValue
+        if (v == pictureValue) return@bindTpl
+        // A new picture: the old one goes at once, and the icon shows until this one loads (or if it fails). It's asked for
+        // whether or not it just failed on another card ([PictureFallback]): a literal is delivered only once (#1845).
+        // One that gets no answer comes from the loader later ([VitroCardContext.loadImage]).
         pictureValue = v
-        if (valueChanged) cancelPictureRetry()
-        if (v == pictureUrl) {
-            // Same URL, but after a failed load `pictureUrl` is blank while the value wasn't: a value that now
-            // goes blank still drops the icon box, as Mushroom does as soon as `picture` is empty.
-            if (valueChanged) refreshAvatar()
-            return@bindTpl
-        }
-        // A new picture: the old one goes at once, and the icon shows until this one loads (or if it fails).
-        pictureUrl = v
         pictureLoaded = false
         picture.setImageDrawable(null)
         refreshAvatar()
-        if (v.isNotBlank()) askForPicture(v)
+        smallPicture.clear()
+        if (v.isBlank()) return@bindTpl
+        val gen = PictureFallback.started()
+        smallPicture.load(v) { bmp ->
+            PictureFallback.ended(v, gen, bmp)
+            if (pictureValue != v || bmp == null) return@load
+            picture.setImageDrawable(RoundedCoverDrawable(bmp, ctx.dp, corners))
+            pictureLoaded = true
+            refreshAvatar()
+        }
     }
     bindTpl("badge_icon", "") { v -> badgeIconName = v; refreshBadge() }
     bindTpl("badge_text", "") { v -> badgeTextValue = v; refreshBadge() }
@@ -456,13 +622,56 @@ internal fun TileCardView.buildMushroomTemplate() {
     if (entityId == null) features?.let { bindFeatures(it, null) }
 }
 
+private val CSS_SPACES = Regex("""[ \t\n\r\f]+""")
+
+/** [text] as `white-space: nowrap` shows it: each line break or run of spaces is one space. */
+private fun cssOneLine(text: String): String = text.replace(CSS_SPACES, " ")
+
+/**
+ * `multiline_secondary`: `white-space: pre-wrap` in ha-tile-info's `overflow: hidden; text-overflow: ellipsis`. A line
+ * breaks between words only, and a word wider than the text is cut there.
+ */
+private fun manyLines(ctx: VitroCardContext, style: MdStyle, centered: Boolean) = GeckoWrapText(ctx.context).apply {
+    preLine = true
+    breakHyphens = true
+    pageParagraph = true
+    centerLines = centered
+    gravity = if (pageRtl(this)) Gravity.RIGHT else Gravity.LEFT
+    setTextSize(TypedValue.COMPLEX_UNIT_PX, style.fontSize * ctx.dp)
+    cssTypeface = MdFonts.typeface(ctx.context, style.fontWeight, false, null, style.fontSize)
+    setTextColor(style.color)
+    includeFontPadding = false
+    if (style.fontSize > 0f) setCssLetterSpacing(style.letterSpacing / style.fontSize)
+}
+
+/** The line boxes of [tv], each [linePx] tall, stacked and placed as GeckoView does. */
+private fun geckoLines(tv: TextView, linePx: Float): CssLineBoxSpan {
+    val fm = tv.paint.fontMetrics
+    val above = CssLineBoxSpan.geckoAbove(-fm.ascent, fm.descent, tv.textSize, linePx, tv.typeface)
+    return CssLineBoxSpan(emptyList(), CssLineBoxSpan.Run(0, 0, above, linePx - above), cumulative = true, baselineAbove = above)
+}
+
 /**
  * Mushroom's `computeCssColor` (`ha/common/color/compute-color.ts`), as the template card reads `color` and
- * `badge_color`: a theme color name (`red`, `primary`, `disabled`, ...) is the theme's `--<name>-color`, so a theme
- * that redefines it wins; anything else is a CSS color. Blank or unreadable: null (the card's default).
+ * `badge_color`: a theme color name (`red`, `primary`, `disabled`, `disabled-text`, ...) is the theme's
+ * `--<name>-color`, a bare RGB triplet (`255, 120, 0`) becomes `rgb(255, 120, 0)`, and anything else is a CSS color.
+ * Blank or unreadable: null (the card's default).
  */
-private fun TileCardView.templateCssColor(v: String): Int? =
-    v.trim().takeIf { it.isNotEmpty() && it != "none" }?.let { HaStateColor.cssColor(ctx, it) ?: MushroomColors.parse(it, ctx.theme) }
+private val MUSHROOM_RGB_TRIPLET = Regex("""^[ \t\n\r\f]*(\d{1,3})[ \t\n\r\f]*,[ \t\n\r\f]*(\d{1,3})[ \t\n\r\f]*,[ \t\n\r\f]*(\d{1,3})[ \t\n\r\f]*$""")
+
+private fun TileCardView.templateCssColor(v: String): Int? {
+    val s = v.trim().takeIf { it.isNotEmpty() && it != "none" } ?: return null
+    // Mushroom's list has one name more than HA's.
+    if (s == "disabled-text") return ctx.theme.disabledTextColor
+    HaStateColor.cssColor(ctx, s)?.let { return it }
+    MUSHROOM_RGB_TRIPLET.matchEntire(s)?.let { m ->
+        val r = m.groupValues[1].toInt().coerceIn(0, 255)
+        val g = m.groupValues[2].toInt().coerceIn(0, 255)
+        val b = m.groupValues[3].toInt().coerceIn(0, 255)
+        return android.graphics.Color.rgb(r, g, b)
+    }
+    return null
+}
 
 /** The views of a Mushroom template tile, for live updates and tests. */
 internal class MushroomTemplateViews(
@@ -475,6 +684,7 @@ internal class MushroomTemplateViews(
     val primary: TextView,
     val secondary: TextView,
 ) {
+    var placeContent: ((grownPx: Int) -> Unit)? = null
     var iconColor: Int = 0
     var badgeColor: Int = 0
 }

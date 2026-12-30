@@ -23,8 +23,8 @@ internal fun stringList(raw: JSONObject, key: String, default: List<String> = em
 internal fun titleCase(s: String): String =
     s.replace('_', ' ').replaceFirstChar { it.titlecase(Locale.ROOT) }
 
-/** [name] when the icon set knows it, else [fallback]: keeps a newer icon name from drawing the `home` glyph. */
-internal fun iconOr(name: String, fallback: String): String = if (MdiIcons.has(name)) name else fallback
+/** [name] when the icon set knows it, else [fallback]: keeps a newer icon name from drawing nothing. */
+internal fun iconOr(name: String, fallback: String): String = if (MdiIcons.has(name) || ':' in MdiIcons.keyOf(name)) name else fallback
 
 // ---------------------------------------------------------------------------------------------------------------
 // Mushroom: shared card shell

@@ -2,6 +2,7 @@
 // com.android.application, and its own build file keeps only its namespace, its dependencies and what differs
 // (minSdk 23 for the libraries, the apps' testing/gecko). Its android {} block runs after this, so it wins.
 import com.android.build.api.dsl.CommonExtension
+import com.android.build.gradle.tasks.PackageAndroidArtifact
 
 // The libraries in libs/ test on their own: no RepoFiles, no repo inputs (RepoFiles.libraries: a module in libs/).
 val library = projectDir.parentFile == rootProject.file("libs")
@@ -42,6 +43,12 @@ tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinJvmCompile>().configureEa
     })
 }
 
+// A full garbage collection before an APK is packaged (#3623, docs/ci.md). Packaging compresses the app's files on several
+// threads in native code, and JDK 21's G1 can't start a full collection while any of them does. Lint, which ends just
+// before, leaves gigabytes of old garbage in the daemon. Only a full collection frees that, so packaging ran out of heap
+// ("Java heap space") with most of it garbage. It takes about half a second. No longer needed from JDK 22 on (JEP 423).
+tasks.withType<PackageAndroidArtifact>().configureEach { doFirst { System.gc() } }
+
 // Robolectric fetches its Android jars (android-all-instrumented) itself while the tests run, from Maven Central by
 // default, and Central's 429s (too many requests) failed whole test classes in CI. This sends it to Google's mirror
 // of Central, the repository settings.gradle.kts asks first. Robolectric 4.17 takes one repository only, so there's
@@ -66,6 +73,12 @@ if (!library) {
             systemProperty("s1.mockupDir", it)
             filter.isFailOnNoMatchingTests = false
         }
+        // All *Mockups suites are screenshot generators gated behind assumeTrue on -Ps1MockupDir or -PvitroMockupDir.
+        // Exclude them when neither is set so CI never boots Robolectric or runs unguarded @Before hooks for suites
+        // that always skip, while still compiling them so UI refactors cannot let them drift.
+        if (project.findProperty("s1MockupDir") == null && project.findProperty("vitroMockupDir") == null) {
+            exclude("**/*Mockups.class", "**/*Mockups\$*.class")
+        }
         (project.findProperty("s1RegenGolden") as String?)?.let { systemProperty("s1.regenGolden", it) }
         // -Ps1MockupLang=<tag> and -Ps1MockupFontScale=<scale> draw the mock-ups in that language and font size (#2130).
         (project.findProperty("s1MockupLang") as String?)?.let { systemProperty("s1.mockupLang", it) }
@@ -87,9 +100,14 @@ if (!library) {
  */
 fun Test.readsRepoFiles(repo: File) {
     val readsDocs = project.path in setOf(":glassworks-core", ":pane-camera")
-    // ApkAbiListsTest reads the workflows, every frame's frame.json and frame-abis.sh.
-    inputs.files(File(repo, ".github/workflows")).withPropertyName("workflows")
-        .withPathSensitivity(PathSensitivity.RELATIVE)
+    // ApkAbiListsTest and TestBuildLabelTest in :glassworks-core read the workflows; scoping them there
+    // keeps unrelated workflow edits from invalidating test caches across every other module.
+    if (project.path == ":glassworks-core") {
+        inputs.files(
+            File(repo, ".github/workflows/release.yml"),
+            File(repo, ".github/workflows/pr.yml"),
+        ).withPropertyName("workflows").withPathSensitivity(PathSensitivity.RELATIVE)
+    }
     inputs.files(fileTree(File(repo, "frames")) { include("*/design/frame.json") }, File(repo, "tools/release/frame-abis.sh"))
         .withPropertyName("frameAbis").withPathSensitivity(PathSensitivity.RELATIVE)
     val roots = listOf("libs", "core", "pane-api", "engines", "panes", "frames") // RepoFiles.SEARCH, by top folder

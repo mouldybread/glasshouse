@@ -26,17 +26,22 @@ import java.util.TimeZone
  * render Home Assistant's own frontend made of it (refs/, from tools/vitro-parity/capture.mjs), on structure: the
  * card's bounds and slots, its texts and their sizes, taps on controls HA disables. How a card looks is the device
  * run's to judge (DeviceParityReportTest), on Android: desktop Chromium against Robolectric can't tell a Vitro bug from
- * how two hosts rasterize. Writes build/reports/vitro-parity/index.html (and report.md, report.json) and fails when a
+ * how two hosts rasterize. One thing about looks is judged here: a fill in a color the other side doesn't have there
+ * ([ColorCheck]). Writes build/reports/vitro-parity/index.html (and report.md, report.json) and fails when a
  * case drifts past its threshold and isn't listed in open.json or baseline.json, or further than they say it does.
  *
  * Needs no device and no Home Assistant: CI runs it on the committed references. Regenerating them needs HA:
  * tools/vitro-parity/run.sh. Options (Gradle -P): vitroParityCases, vitroParityFrames, vitroParityOut,
- * vitroParityLocal (a local corpus of real dashboards), vitroParityCollect, vitroParityUpdateBaseline.
+ * vitroParityLocal (a local corpus of real dashboards), vitroParityCollect, vitroParityUpdateBaseline. CI draws the
+ * generated cases in shards, a subclass each (ParityShards.kt).
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], application = Application::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
-class VitroParityHarnessTest {
+open class VitroParityHarnessTest {
+    /** The shard of the selected cases this class draws, with a report of its own beside the others'. Null: all of them. */
+    protected open val shard: Int? = null
+
     @Test
     fun corpusMatchesHomeAssistant() {
         val fontFile = File(RepoFiles.root, "core/src/main/res/font/inter.ttf")
@@ -62,7 +67,8 @@ class VitroParityHarnessTest {
         }
         if (unknown.isNotEmpty() || badCases.isNotEmpty() || staleOpen.isNotEmpty()) fail("Vitro parity: " + (unknown + badCases + staleOpen).joinToString("; "))
         val frames = allFrames.filter { ParityFiles.onlyFrames == null || it.id in ParityFiles.onlyFrames!! }
-        val outDir = ParityFiles.out
+        val outDir = shard?.let { File(ParityFiles.out, "shard-$it") } ?: ParityFiles.out
+        HostTextColor.stats.reset()
         val tz = TimeZone.getDefault()
         val locale = Locale.getDefault()
         val results = ArrayList<ParityResult>()
@@ -81,7 +87,7 @@ class VitroParityHarnessTest {
                 dev.glassworks.engine.vitro.data.HaLocale.deviceZoneChanged(null)
                 shared?.haConfig?.optString("time_zone")?.takeIf { it.isNotBlank() }?.let { TimeZone.setDefault(TimeZone.getTimeZone(it)) }
                 dev.glassworks.engine.vitro.data.HaLocale.deviceZoneChanged(null)
-                val cases = ParityCase.loadAll(root).filter { ParityFiles.selects(it.id) }
+                val cases = ParityCase.loadAll(root).filter { ParityFiles.selects(it.id) && ParityFiles.inShard(it.id, shard) }
                 val baseline = ParityBaseline(File(root, "baseline.json"))
                 val open = ParityOpen(File(root, "open.json"))
                 val wanted = LinkedHashMap<String, LinkedHashSet<String>>()
@@ -93,7 +99,7 @@ class VitroParityHarnessTest {
                     // Each case in an activity of its own, which ends with it (#1943's follow-up): one activity for a
                     // frame's whole corpus held native drawing memory for every case it drew.
                     for (case in runs) mine += ParityActivity.use(frame) { activity ->
-                        ParityHarnessCase.run(label, root, frame, case, ParityRenderer(activity, frame, root, shared)::render, baseline, open, outDir, wanted)
+                        ParityHarnessCase.run(label, root, frame, case, ParityRenderer(activity, frame, root, shared)::renderForHarness, baseline, open, outDir, wanted)
                     }
                 }
                 if (ParityFiles.collect) writeWanted(label, wanted)
@@ -111,6 +117,7 @@ class VitroParityHarnessTest {
         if (!ParityFiles.collect) ParityReportWriter.write(outDir, results, haVersion)
         println("Vitro parity: ${results.count { it.status == ParityStatus.MATCH }} match, " +
             "${results.count { it.status == ParityStatus.DRIFT }} known drift, ${results.count { it.status == ParityStatus.OPEN }} open (open.json), ${fatalResults(results, false).size} failing; report: ${File(outDir, "index.html")}")
+        println("Vitro host text color: ${HostTextColor.stats.summary()}")
         // A baseline update (and a collect run) accepts visual drift, never a case it couldn't measure.
         val fatal = fatalResults(results, acceptDrift = ParityFiles.collect || ParityFiles.updateBaseline)
             .map { r -> "${r.key} [${r.corpus}]: ${r.status.label}: ${(r.reasons + r.notes).joinToString("; ")}" }
@@ -153,6 +160,8 @@ internal object ParityHarnessCase {
         open: ParityOpen,
         outDir: File,
         wanted: MutableMap<String, LinkedHashSet<String>>,
+        colors: ColorCheck = ColorCheck.of(label, root),
+        onCi: Boolean = System.getenv("CI") == "true",
     ): ParityResult {
         var rendered: VitroRender? = null
         return try {
@@ -180,7 +189,7 @@ internal object ParityHarnessCase {
                     listOf("not drawn: its islands need GW_VITRO_ISLAND_E2E=1 (node, npm ci --prefix tools/vitro-parity, cards.py fetch)"), null)
             }
             // Inside the try: unreadable reference metadata is this case's error, not the end of the run.
-            val ref = ParityReference.find(root, frame, case)
+            val ref = case.panelWords?.inputs(fixtureNowMs) ?: ParityReference.find(root, frame, case)
             val render = renderer(case, ref)
             rendered = render
             wanted.getOrPut(case.id) { LinkedHashSet() }.addAll(render.templatesAsked)
@@ -198,6 +207,12 @@ internal object ParityHarnessCase {
             if (ref != null && !ref.stable) notes += "HA's render was still moving when captured"
             // Collect mode is how templates are found without a reference: they're only checked after it.
             if (ParityFiles.collect) return ParityResult(label, frame, case, ParityStatus.COLLECTED, null, emptyList(), notes, null)
+            case.panelWords?.let { words ->
+                val drawn = render.slotViews.indices.flatMap { i -> render.texts(i).map { it.normalized } + render.describedTexts(i) }
+                val missing = words.missing(drawn).map { "Vitro doesn't draw “$it”, but: ${drawn.joinToString("  |  ").take(600)}" }
+                return ParityResult(label, frame, case, if (missing.isEmpty()) ParityStatus.MATCH else ParityStatus.ERROR, null, missing,
+                    notes + "its words alone are checked here, and the device run compares it: ${words.why} (#${words.issue})", null)
+            }
             if (ref == null) return ParityResult(label, frame, case, ParityStatus.NO_REFERENCE, null, listOf("no refs/${frame.id}/${case.id}.png: run tools/vitro-parity/run.sh"), notes, null)
             // A template Vitro asked for with no result in the reference is a gap in the inputs, like a missing image:
             // grading would compare a card that never got its text.
@@ -236,18 +251,38 @@ internal object ParityHarnessCase {
             val over = structural.over(case.threshold) + render.disabledTaps.distinct().map { "a tap on a control HA's card disables called $it" }
             val known = baseline.entry("${frame.id}/${case.id}")
             val isOpen = open.entry("${frame.id}/${case.id}") != null
-            // On CI, clean matches never upload or display side-by-side PNGs (host parity judges structure only;
-            // the device run judges pixels). Any regression, drift, open bug, or local run still generates the full strip.
-            val needVisual = System.getenv("CI") != "true" || over.isNotEmpty() || known != null || isOpen
+            // A color one side lacks is judged where the structure matches: a card a row taller has its fills elsewhere.
+            // On CI, clean matches never upload or display side-by-side PNGs (the device run judges how a card looks), so
+            // the color is read alone. Any regression, drift, open bug, or local run still generates the full strip.
+            val quickPair = if (onCi && over.isEmpty() && known == null && !isOpen) {
+                ParityCompare.measureColors(case, frame, ref, render, structural.textColorEntries)
+            } else null
+            val quick = quickPair?.let { colors.judge(case.id, it.first) }
+            val quickText = quickPair?.second
+            val needVisual = quick == null || quick.wrong != null || quickText != null
+            var color = quick
+            var textColor = quickText
             val m: ParityMeasure
             val img: String?
             if (needVisual) {
-                val (pixel, side) = ParityCompare.measureVisual(case, frame, ref, render)
-                m = structural.copy(pixel = pixel)
+                val (pixel, side, tc) = ParityCompare.measureVisualWithTextColor(
+                    case, frame, ref, render, if (over.isEmpty()) structural.textColorEntries else emptyList(),
+                )
+                if (over.isEmpty()) {
+                    color = colors.judge(case.id, pixel.stray)
+                    textColor = tc
+                }
+                m = structural.copy(
+                    pixel = pixel,
+                    strayColor = color?.failure,
+                    textColor = textColor?.why,
+                    textColorDelta = textColor?.delta,
+                    textColorEntries = emptyList(),
+                )
                 img = "img/$label/${frame.id}/${case.id}.png"
                 writeStrip(File(outDir, img), pixel, side)
             } else {
-                m = structural
+                m = structural.copy(textColorEntries = emptyList())
                 img = null
             }
             open.judge("${frame.id}/${case.id}", over, known != null, m, case.threshold)?.let { (status, why) ->
@@ -260,7 +295,14 @@ internal object ParityHarnessCase {
                 return ParityResult(label, frame, case, status, m, why, notes, img)
             }
             when {
+                over.isEmpty() && (color?.failure != null || textColor != null) -> {
+                    val colorReasons = listOfNotNull(color?.failure, textColor?.why) + ColorCheck.HINT
+                    ParityResult(label, frame, case, ParityStatus.REGRESSION, m, colorReasons, notes, img)
+                }
+                over.isEmpty() && color?.wrong != null ->
+                    ParityResult(label, frame, case, ParityStatus.DRIFT, m, listOf(color.wrong), notes, img)
                 over.isEmpty() -> {
+                    color?.stale?.let { notes += it }
                     if (known != null) notes += "now within threshold: drop it from baseline.json"
                     ParityResult(label, frame, case, ParityStatus.MATCH, m, emptyList(), notes, img)
                 }

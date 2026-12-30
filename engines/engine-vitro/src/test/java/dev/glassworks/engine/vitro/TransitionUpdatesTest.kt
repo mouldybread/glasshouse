@@ -31,6 +31,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
@@ -47,6 +48,8 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], application = Application::class)
 class TransitionUpdatesTest {
+    @get:Rule val pictures = PictureLoads()
+
     private val activity: Activity by lazy { Robolectric.buildActivity(Activity::class.java).setup().get() }
     private val store = EntityStore()
     private val calls = ArrayList<String>()
@@ -185,23 +188,22 @@ class TransitionUpdatesTest {
         store.putLocal(EntityState("switch.heater", "on", mapOf("friendly_name" to "Heater")))
         val tile = TileCardView(ctx, card("""{"type": "tile", "entity": "switch.heater", "features": [{"type": "toggle"}]}"""))
         idle()
-        val halves = all(tile).filter { it.contentDescription == "On" || it.contentDescription == "Off" }
-        assertEquals(2, halves.size)
-        halves.first { it.contentDescription == "Off" }.performClick()
+        val bar = (all(tile).single { it.tag == "tile-feature:toggle" } as ViewGroup).getChildAt(0)
+        bar.performClick()
         assertEquals(listOf("switch.turn_off"), calls)
 
         calls.clear()
         store.putLocal(EntityState("switch.heater", "unavailable", mapOf("friendly_name" to "Heater")))
         idle()
         // ha-control-switch `disabled`: at half opacity, and a tap (even one already on its way) sends nothing.
-        assertEquals(0.5f, (halves.first().parent.parent as View).alpha)
-        halves.forEach { assertTrue("${it.contentDescription} is disabled", !it.isEnabled) }
-        halves.forEach { it.performClick() }
+        assertEquals(0.5f, bar.alpha)
+        assertTrue("switch is disabled", !bar.isEnabled)
+        bar.performClick()
         assertTrue("no call while unavailable: $calls", calls.isEmpty())
 
         store.putLocal(EntityState("switch.heater", "off", mapOf("friendly_name" to "Heater")))
         idle()
-        halves.first { it.contentDescription == "On" }.performClick()
+        bar.performClick()
         assertEquals(listOf("switch.turn_on"), calls)
     }
 
@@ -213,7 +215,7 @@ class TransitionUpdatesTest {
         idle()
         // The humidifier card's own default tap (humidifier-card.ts setConfig): a toggle, with no tap_action configured.
         card.performClick()
-        assertEquals(listOf("humidifier.toggle"), calls)
+        assertEquals(listOf("humidifier.turn_off"), calls)
 
         calls.clear()
         remove("humidifier.nursery")
@@ -227,7 +229,7 @@ class TransitionUpdatesTest {
         idle()
         assertTrue("the card's own toggle is back", card.isClickable)
         card.performClick()
-        assertEquals(listOf("humidifier.toggle"), calls)
+        assertEquals(listOf("humidifier.turn_off"), calls)
     }
 
     @Test fun aButtonRowKeepsWhatItDrewWhenItsEntityGoes() {
@@ -255,7 +257,7 @@ class TransitionUpdatesTest {
         answered("light.kitchen", "switch.patio")
         store.putLocal(light())
         store.putLocal(EntityState("switch.patio", "on", mapOf("friendly_name" to "Patio")))
-        val glance = PictureCardView(ctx, card("""{"type": "picture-glance", "image": "/local/floor.png", "entities": ["light.kitchen", "switch.patio"]}"""))
+        val glance = PictureCardView(ctx, card("""{"type": "picture-glance", "camera_image": "camera.floor_plan", "entities": ["light.kitchen", "switch.patio"]}"""))
         idle()
         val icons = all(glance).filterIsInstance<MdiIconView>().filter { it.shownIn(glance) }
         assertEquals(2, icons.size)
@@ -263,7 +265,7 @@ class TransitionUpdatesTest {
         assertTrue(bulb != "mdi:alert-outline")
         // The icon is tappable: the light toggles.
         (icons[0].parent as View).performClick()
-        assertEquals(listOf("light.toggle"), calls)
+        assertEquals(listOf("light.turn_off"), calls)
 
         calls.clear()
         remove("light.kitchen")
@@ -281,13 +283,13 @@ class TransitionUpdatesTest {
         assertEquals(bulb, icons[0].icon)
         assertEquals(android.view.Gravity.CENTER, (icons[0].layoutParams as android.widget.FrameLayout.LayoutParams).gravity)
         (icons[0].parent as View).performClick()
-        assertEquals(listOf("light.toggle"), calls)
+        assertEquals(listOf("light.turn_off"), calls)
     }
 
     @Test fun aPictureElementTakesNoTapOrHoldWhileItsEntityIsMissing() {
         answered("light.kitchen")
         store.putLocal(light())
-        val card = PictureElementsCardView(ctx, card("""{"type": "picture-elements", "image": "/local/floor.png", "elements": [
+        val card = PictureElementsCardView(ctx, card("""{"type": "picture-elements", "camera_image": "camera.floor_plan", "elements": [
             {"type": "state-icon", "entity": "light.kitchen", "style": {"left": "50%", "top": "50%"},
              "tap_action": {"action": "perform-action", "perform_action": "light.turn_off"},
              "hold_action": {"action": "perform-action", "perform_action": "light.turn_on"}}]}"""))

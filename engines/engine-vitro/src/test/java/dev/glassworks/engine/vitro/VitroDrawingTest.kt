@@ -47,6 +47,9 @@ import java.util.concurrent.TimeUnit
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], application = Application::class)
 class VitroDrawingTest {
+    /** Its clients never go to the network for HA's frontend files or web fonts ([NoHaFrontendFetch]). */
+    @get:org.junit.Rule val noFrontendFetch = NoHaFrontendFetch()
+
     private val pendingImagesBefore = dev.glassworks.engine.vitro.ui.VitroCardContext.pendingImageLoads.get()
 
     private val base = FakeHaServer.BASE
@@ -291,6 +294,31 @@ class VitroDrawingTest {
         }
     }
 
+    @Test fun aRefusedInlineDrawingSendsOnlyViewsThatUseItToHa() {
+        val uri = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'%3E%3Crect width='10' height='10'/%3E%3C/svg%3E"
+        val plan = """{"title":"Plan","path":"plan","cards":[{"type":"picture","image":"$uri"}]}"""
+        val backdrop = """{"title":"Wall","path":"wall","background":{"image":"$uri"},"cards":[]}"""
+        server.dashboardConfig = views(living, plan, backdrop)
+        val engine = engine()
+        val page = open(engine)
+        ready(page, "$base/wall-test/plan")
+        try {
+            assertNull(engine.drawing()!!.views[1].frontend)
+            assertNull(engine.drawing()!!.views[2].frontend)
+            val key = dev.glassworks.engine.vitro.ui.SvgFallback.inlineKey(uri)
+            dev.glassworks.engine.vitro.ui.SvgFallback.record(key, "a slow draw")
+            vitroView(page).session!!.svgNeedsFrontend(key, "a slow draw")
+            awaitMain("the plan went to HA's frontend") { engine.drawing()?.shown?.frontend != null }
+            val views = engine.drawing()!!.views
+            assertNull(views[0].frontend)
+            assertTrue(views[1].frontend.orEmpty().contains("a slow draw"))
+            assertTrue(views[2].frontend.orEmpty().contains("a slow draw"))
+            assertTrue(views.none { it.frontend.orEmpty().contains("data:") })
+        } finally {
+            dev.glassworks.engine.vitro.ui.SvgFallback.clear()
+        }
+    }
+
     @Test fun theEnginesSvgHookSendsTheViewOnScreenToHomeAssistantsFrontend() {
         // The loader's report goes through the engine's session (VitroEngine's svgNeedsFrontend), which leaves the view
         // on screen at once: no other view is opened to get there.
@@ -342,11 +370,13 @@ class VitroDrawingTest {
             ),
             plan(),
         )
-        assertEquals(listOf("Living", "Wall", "Map"), engine.drawing()!!.views.map { it.name })
+        val listed = engine.drawing()!!.views
+        assertEquals(listOf("Living", "Wall", "Detail", "Map"), listed.map { it.name })
+        assertTrue("the unopened subview explains its fallback", !listed[2].frontend.isNullOrBlank())
     }
 
     @Test fun debugPlanRunsOnlyWhenEnabledAndOnlyOncePerConfigAndResourceChange() {
-        val bubble = """{"cards":[{"type":"custom:bubble-card","entity":"switch.fan","sub_button":[{"entity":"switch.fan"}]}]}"""
+        val bubble = """{"cards":[{"type":"custom:bubble-card","entity":"switch.fan","sub_button":[{"entity":"switch.fan","sub_button_type":"slider"}]}]}"""
         server.dashboardConfig = views(living, bubble)
         ShadowLog.setLoggable(VitroView.TAG, Log.INFO)
         val engine = engine()
@@ -412,15 +442,17 @@ class VitroDrawingTest {
     @Test fun debugPlanUsesExplicitAutoEntitiesRowsWithABlankCardParam() {
         fun route(inner: String, outer: String): String {
             val view = LovelaceParser.parseView(0, JSONObject("""{"cards":[{
-                "type":"custom:auto-entities","card_param":null,"entities":["$outer"],
-                "card":{"type":"entities","entities":["$inner"]},"filter":{"include":[{"domain":"light"}]}
+                "type":"custom:auto-entities","card_param":null,"entities":[$outer],
+                "card":{"type":"entities","entities":[$inner]},"filter":{"include":[{"domain":"light"}]}
             }]}"""))
             return configRoute(view, IslandScripts.ANY, 3, "https://homeassistant.local")
         }
-        // The explicit card's own rows decide: a valve row (HA draws its own control; cover rows are native since #3208)
+        val light = "\"light.porch\""
+        val banner = """{"type":"custom:banner-row","view":"tv"}"""
+        // The explicit card's own rows decide: a custom row
         // sends it to the frontend, the filter's light doesn't, and the other way round it stays native.
-        assertEquals("frontend rule=card-options card 1 type=entities", route("valve.garden", "light.porch"))
-        assertEquals("native islands=0", route("light.porch", "valve.garden"))
+        assertEquals("frontend rule=card-options card 1 type=entities", route(banner, light))
+        assertEquals("native islands=0", route(light, banner))
     }
 
     @Test fun debugPlanHandlesOriginAndBudgetAndNeverPrintsArbitraryConfig() {
@@ -431,22 +463,31 @@ class VitroDrawingTest {
         assertEquals("frontend rule=island-budget card 2 type=custom:other",
             route("""{"cards":[{"type":"custom:first"},{"type":"custom:john-smith-192-0-2-7"}]}""", budget = 1))
         assertEquals("frontend rule=island-budget card 1 type=custom:bubble-card",
-            route("""{"cards":[{"type":"custom:bubble-card","card_type":"pop-up"}]}""", budget = 0))
-        assertEquals("frontend rule=unsupported-card card 1 type=unknown", route("""{"cards":[{"type":"named-room"}]}"""))
+            route("""{"cards":[{"type":"custom:bubble-card","card_type":"climate"}]}""", budget = 0))
+        assertEquals("a card HA has and Vitro doesn't", "frontend rule=unsupported-card card 1 type=unknown", route("""{"cards":[{"type":"map"}]}"""))
+        assertEquals("one HA doesn't have is an error card, and no island: it takes nothing of the budget",
+            "native islands=0", route("""{"cards":[{"type":"named-room"}]}""", budget = 0))
         assertEquals("frontend rule=view-config", route("""{"type":"private-view"}"""))
-        assertEquals("frontend rule=unsupported-card card 1 type=unknown", route("""{"cards":[{"type":"light.private"}]}"""))
+        assertEquals("native islands=0", route("""{"cards":[{"type":"light.private"}]}"""))
     }
 
-    @Test fun subviewsAndViewsHiddenFromThisUserAreNotListedUnlessOnScreen() {
+    @Test fun labsPlansSubviewsButKeepsViewsHiddenFromThisUserOffTheListUntilShown() {
         val secret = """{"title": "Secret", "path": "secret", "visible": false, "cards": [{"type": "tile", "entity": "light.lounge_lamp"}]}"""
         val sub = """{"title": "Detail", "path": "detail", "subview": true, "cards": [{"type": "tile", "entity": "light.lounge_lamp"}]}"""
-        server.dashboardConfig = views(living, secret, sub)
+        val restricted = """{"title":"Restricted","subview":true,"visible":[{"user":"another-user"}],"cards":[]}"""
+        server.dashboardConfig = views(living, secret, sub, restricted)
         val engine = engine()
         val page = open(engine)
         ready(page, "$base/wall-test/living")
-        assertEquals(listOf("Living"), engine.drawing()!!.views.map { it.name })
+        assertEquals(listOf("Living", "Detail"), engine.drawing()!!.views.map { it.name })
         ready(page, "$base/wall-test/detail")
-        assertEquals("the view on screen is listed, tab or not", listOf("Living", "Detail"), engine.drawing()!!.views.map { it.name })
+        val detail = engine.drawing()!!
+        assertEquals(listOf("Living", "Detail"), detail.views.map { it.name })
+        assertSame(detail.shown, detail.views[1])
+        ready(page, "$base/wall-test/secret")
+        val shown = engine.drawing()!!
+        assertEquals(listOf("Living", "Secret", "Detail"), shown.views.map { it.name })
+        assertSame(shown.shown, shown.views[1])
     }
 
     /** [value], failing the test when it's null. */

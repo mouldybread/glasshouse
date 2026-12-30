@@ -2,6 +2,7 @@ package dev.glassworks.engine.gecko;
 
 import android.content.Context;
 import org.json.JSONObject;
+import org.mozilla.geckoview.GeckoPreferenceController;
 import org.mozilla.geckoview.GeckoResult;
 import org.mozilla.geckoview.GeckoRuntime;
 import org.mozilla.geckoview.GeckoRuntimeSettings;
@@ -51,6 +52,20 @@ public final class GeckoShadows {
      */
     public static boolean helperNotRunning;
     public static GeckoResult<WebExtension> install;
+    /**
+     * When true, {@code ensureBuiltIn} finds no helper, or an older one, and installs the app's: it answers with
+     * {@link #ensured}, which {@link #helperInstalled} completes as Gecko does.
+     */
+    public static boolean helperOutdated;
+    private static GeckoResult<WebExtension> ensured;
+    private static WebExtensionController.AddonManagerDelegate addons;
+    private static String ensuredId;
+
+    /** Gecko's list of secure hosts as it goes by it now, and one in its profile, which counts for more ({@link ShadowPreferences}). */
+    public static String secureHosts = "";
+    public static String secureHostsInProfile;
+    /** How it answers a change of them: {@code "ok"}, {@code "fail"} (an exception) or {@code "never"}. */
+    public static String prefAnswer = "ok";
 
     private static GeckoRuntime runtime;
 
@@ -67,6 +82,13 @@ public final class GeckoShadows {
         captured.clear();
         helperNotRunning = false;
         install = null;
+        helperOutdated = false;
+        ensured = null;
+        addons = null;
+        ensuredId = null;
+        secureHosts = "";
+        secureHostsInProfile = null;
+        prefAnswer = "ok";
         runtime = null;
         setStatic(GeckoRuntime.class, "sRuntime", null);
     }
@@ -100,6 +122,11 @@ public final class GeckoShadows {
     }
 
     /** Sets a (final) instance field declared on {@code owner}. */
+    /** As the four-argument form, with the field declared on [target]'s own class. */
+    public static void setField(Object target, String field, Object value) {
+        setField(target, target.getClass(), field, value);
+    }
+
     public static void setField(Object target, Class<?> owner, String field, Object value) {
         try {
             Field f = owner.getDeclaredField(field);
@@ -119,6 +146,39 @@ public final class GeckoShadows {
             runtimeSettings = settings;
             runtime = org.robolectric.util.ReflectionHelpers.callConstructor(GeckoRuntime.class);
             return runtime;
+        }
+    }
+
+    /**
+     * Gecko's prefs while it runs, for the one the app changes. A user value would go into the profile and outlive the
+     * app's own list (#1878), so setting one fails the test.
+     */
+    @Implements(GeckoPreferenceController.class)
+    public static class ShadowPreferences {
+        @Implementation
+        protected static GeckoResult<Void> setGeckoPref(String pref, String value, int branch) {
+            if (branch != GeckoPreferenceController.PREF_BRANCH_DEFAULT) throw new AssertionError("a user value for " + pref + " stays in Gecko's profile");
+            events.add("pref " + pref + "=" + value);
+            if (prefAnswer.equals("never")) return new GeckoResult<>();
+            if (prefAnswer.equals("fail")) return GeckoResult.fromException(new IllegalStateException("made up"));
+            secureHosts = value;
+            return GeckoResult.fromValue(null);
+        }
+
+        @Implementation
+        protected static GeckoResult<GeckoPreferenceController.GeckoPreference<?>> getGeckoPref(String pref) {
+            GeckoPreferenceController.GeckoPreference<?> p = allocate(GeckoPreferenceController.GeckoPreference.class);
+            setField(p, "pref", pref);
+            setField(p, "defaultValue", secureHosts);
+            setField(p, "userValue", secureHostsInProfile);
+            return GeckoResult.fromValue(p);
+        }
+
+        @Implementation
+        protected static GeckoResult<Void> clearGeckoUserPref(String pref) {
+            events.add("pref.clear " + pref);
+            secureHostsInProfile = null;
+            return GeckoResult.fromValue(null);
         }
     }
 
@@ -147,6 +207,11 @@ public final class GeckoShadows {
         @Implementation
         protected GeckoResult<WebExtension> ensureBuiltIn(String uri, String id) {
             events.add("extension " + uri + " " + id);
+            ensuredId = id;
+            if (helperOutdated) {
+                ensured = new GeckoResult<>();
+                return ensured;
+            }
             return GeckoResult.fromValue(helperNotRunning ? extension("") : allocate(WebExtension.class));
         }
 
@@ -156,6 +221,9 @@ public final class GeckoShadows {
             install = new GeckoResult<>();
             return install;
         }
+
+        @Implementation
+        protected void setAddonManagerDelegate(WebExtensionController.AddonManagerDelegate delegate) { addons = delegate; }
     }
 
     @Implements(WebExtension.SessionController.class)
@@ -239,6 +307,22 @@ public final class GeckoShadows {
         protected void coverUntilFirstPaint(int color) {
             events.add(String.format("view.cover #%08x", color));
         }
+    }
+
+    /** Gecko installed the helper it was asked for: the add-on manager's word first, then {@code ensureBuiltIn}'s answer. */
+    public static void helperInstalled() {
+        WebExtension ext = extension("moz-extension://helper/");
+        setField(ext, WebExtension.class, "id", ensuredId);
+        addons.onInstalling(ext);
+        addons.onInstalled(ext);
+        ensured.complete(ext);
+    }
+
+    /** Another add-on is installed. */
+    public static void otherInstalled() {
+        WebExtension ext = extension("moz-extension://other/");
+        setField(ext, WebExtension.class, "id", "other@example.com");
+        addons.onInstalled(ext);
     }
 
     /** An extension whose metadata has [baseUrl]: empty when Gecko has no running policy for it. */

@@ -13,11 +13,16 @@ import dev.glassworks.engine.vitro.cards.ClockWeatherCardModel
 import dev.glassworks.engine.vitro.cards.ClockWeatherCardView
 import dev.glassworks.engine.vitro.cards.ListGrid
 import dev.glassworks.engine.vitro.cards.MeteoconSvg
+import dev.glassworks.engine.vitro.cards.MeteoconView
 import dev.glassworks.engine.vitro.data.EntityState
 import dev.glassworks.engine.vitro.data.EntityStore
 import dev.glassworks.engine.vitro.data.ForecastDay
 import dev.glassworks.engine.vitro.data.FrontendLocale
 import dev.glassworks.engine.vitro.model.CardConfig
+import dev.glassworks.engine.vitro.model.CardRouter
+import dev.glassworks.engine.vitro.model.LovelaceParser
+import dev.glassworks.engine.vitro.ui.Attention
+import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -45,6 +50,17 @@ class ClockWeatherCardTest {
     // 2026-11-12 10:08 UTC.
     private val now = 1_794_478_080_000L
     private fun iso(hoursFromMidnight: Int) = "2026-11-12T%02d:00:00+00:00".format(hoursFromMidnight)
+
+    @Test
+    fun theSunItReadsIsSubscribedWithOrWithoutSunEntity() {
+        // clock-weather-card 3.1.0's resolveConfig: `sun_entity ?? 'sun.sun'`. Its night icon and sunrise come from that state.
+        for ((sun, wanted) in listOf("" to "sun.sun", ", \"sun_entity\": null" to "sun.sun", ", \"sun_entity\": \"sun.cabin\"" to "sun.cabin")) {
+            val card = JSONObject("""{"type": "custom:clock-weather-card", "entity": "weather.home"$sun}""")
+            val view = LovelaceParser.parseView(0, JSONObject().put("cards", JSONArray().put(card)))
+            assertEquals(setOf("weather.home", wanted), CardRouter.referencedEntities(view))
+            assertEquals(wanted, ClockWeatherCardModel(card, FrontendLocale(), JSONObject()).sunEntity)
+        }
+    }
 
     @Test
     fun iconFilesFollowTheCardsMapping() {
@@ -99,7 +115,7 @@ class ClockWeatherCardTest {
         val rows = m.visibleRows(hours, true, 4, now, sun, "°C")
         assertEquals("Now", rows.first().label)
         val items = m.stripItems(rows, false, sun, now)
-        assertEquals(listOf("Now", "11:00 AM", "12:00 PM", "12:30 PM"), items.map { it.label })
+        assertEquals(listOf("Now", "11:00 AM", "12:00 PM", "12:30 PM"), items.map { it.label })
         // 4 % rounds to 0 and hides; 15 % rounds half up to 20 %.
         assertEquals(listOf(null, "20%", null, null), items.map { it.attribute })
         assertEquals(false, items[3].sunrise)
@@ -145,7 +161,7 @@ class ClockWeatherCardTest {
     @Test
     fun whatTheOptionListsCantSayFallsBack() {
         fun reasons(json: String) = ClockWeatherCardModel.optionReasons(JSONObject(json))
-        assertEquals(1, reasons(base).size)
+        assertTrue("its animated icons, the default", reasons(base).isEmpty())
         assertTrue(reasons("""{"entity": "weather.home", "sections": {"header": {"animated_icons": false}}}""").isEmpty())
         assertTrue(reasons("""{"entity": "weather.home", "sections": {"header": {"hide": true}}}""").isEmpty())
         assertEquals(1, reasons("""{"entity": "weather.home", "sections": {"header": {"hide": true}, "forecast_list": {"count": 2.5}}}""").size)
@@ -167,11 +183,11 @@ class ClockWeatherCardTest {
         activity.setContentView(host)
         host.addView(view)
         ShadowLooper.idleMainLooper()
-        assertEquals("10:08 AM", view.timeView.text.toString())
+        assertEquals("10:08 AM", view.timeView.text.toString())
         assertTrue(view.ticking)
         clock += 60_000L
         ShadowLooper.idleMainLooper(60_000L, java.util.concurrent.TimeUnit.MILLISECONDS)
-        assertEquals("10:09 AM", view.timeView.text.toString())
+        assertEquals("10:09 AM", view.timeView.text.toString())
         // Detached: the timer is released, and nothing redraws the clock any more.
         host.removeView(view)
         assertFalse(view.ticking)
@@ -180,11 +196,11 @@ class ClockWeatherCardTest {
         assertEquals(java.time.Duration.ZERO, org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).nextScheduledTaskTime)
         clock += 60_000L
         ShadowLooper.idleMainLooper(120_000L, java.util.concurrent.TimeUnit.MILLISECONDS)
-        assertEquals("10:09 AM", view.timeView.text.toString())
+        assertEquals("10:09 AM", view.timeView.text.toString())
         // Back: the time at once, and the timer again.
         host.addView(view)
         ShadowLooper.idleMainLooper()
-        assertEquals("10:10 AM", view.timeView.text.toString())
+        assertEquals("10:10 AM", view.timeView.text.toString())
         assertTrue(view.ticking)
     }
 
@@ -204,15 +220,15 @@ class ClockWeatherCardTest {
         activity.setContentView(host)
         host.addView(view)
         ShadowLooper.idleMainLooper()
-        assertEquals("10:08 AM", view.timeView.text.toString())
+        assertEquals("10:08 AM", view.timeView.text.toString())
         val minute = now + 60_000L
         reads += minute - 1
         clock = minute
         ShadowLooper.idleMainLooper(30_000L, java.util.concurrent.TimeUnit.MILLISECONDS)
-        assertEquals("10:08 AM", view.timeView.text.toString())
+        assertEquals("10:08 AM", view.timeView.text.toString())
         clock = minute + 2
         ShadowLooper.idleMainLooper(5L, java.util.concurrent.TimeUnit.MILLISECONDS)
-        assertEquals("10:09 AM", view.timeView.text.toString())
+        assertEquals("10:09 AM", view.timeView.text.toString())
     }
 
     @Test
@@ -372,6 +388,29 @@ class ClockWeatherCardTest {
         host.addView(view)
         ShadowLooper.idleMainLooper()
         return view to host
+    }
+
+    /** The list makes its icons again as the temperature changes, all day long: that's nobody looking (what moves on the page rests). */
+    @Test
+    fun aNewTemperatureIsNobodyBackAtThePanel() {
+        val store = EntityStore()
+        fun weather(t: Double) = store.putLocal(EntityState("weather.home", "cloudy", mapOf("temperature" to t, "temperature_unit" to "°C", "supported_features" to 1)))
+        val days = org.json.JSONArray().put(JSONObject().put("datetime", iso(12)).put("condition", "rainy").put("temperature", 14.7).put("templow", 9.1))
+        val (view, _) = attached(store, """{"type": "custom:clock-weather-card", "entity": "weather.home", "sections": {"forecast_strip": {"hide": true}, "forecast_list": {"animated_icons": false}}}""") { _, onEvent, _ ->
+            onEvent(JSONObject().put("type", "daily").put("forecast", days)); {}
+        }
+        weather(12.2)
+        ShadowLooper.idleMainLooper()
+        fun icons(v: android.view.View): List<android.view.View> = if (v is MeteoconView) listOf(v) else (v as? ViewGroup)?.let { g -> (0 until g.childCount).flatMap { icons(g.getChildAt(it)) } } ?: emptyList()
+        val before = icons(view)
+        assertTrue("the header's icon and the list's: ${before.size}", before.size >= 2)
+        assertFalse("the card has just come on screen", Attention.away())
+        ShadowLooper.idleMainLooper(Attention.AWAY_MS + 5_000, java.util.concurrent.TimeUnit.MILLISECONDS)
+        assertTrue(Attention.away())
+        weather(15.9)
+        ShadowLooper.idleMainLooper()
+        assertTrue("the list made its icons again", icons(view).any { it !in before })
+        assertTrue("still nobody there", Attention.away())
     }
 
     @Test
@@ -1008,7 +1047,7 @@ class ClockWeatherCardTest {
         assertTrue("the strip was rebuilt", after === scroll)
         assertTrue("its items were rebuilt", (after.getChildAt(0) as android.view.ViewGroup).getChildAt(0) === firstItem)
         assertEquals(60, after.scrollX)
-        assertEquals("10:09 AM", view.timeView.text.toString().replace(' ', ' '))
+        assertEquals("10:09 AM", view.timeView.text.toString())
     }
 
     @Test
@@ -1149,5 +1188,29 @@ class ClockWeatherCardTest {
         // U+001C..U+001F are whitespace to Kotlin's trim()/Character.isWhitespace, but not to JS Number()/trim().
         assertNull(ClockWeatherCardModel.gradientKey("\u001C20"))
         assertNull(ClockWeatherCardModel.gradientKey("\u001F20"))
+    }
+
+    /** `grid-auto-rows: minmax(28px, auto)`: 73.5 device px a row at 2.625x, five of them 367.5 and not 365 (#3493). */
+    @Test
+    @Config(qualifiers = "420dpi")
+    fun theDailyListsRowsAddUpUncut() {
+        val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+        val store = EntityStore()
+        store.putLocal(EntityState("weather.home", "partlycloudy", mapOf("temperature" to 12.2, "temperature_unit" to "°C", "supported_features" to 3)))
+        val pushes = ArrayList<(JSONObject) -> Unit>()
+        val session = testSession(store = store, now = { now }, subscribeWs = { _, onEvent, _ -> pushes += onEvent; {} })
+        val view = ClockWeatherCardView(testContext(activity, store, session = session),
+            CardConfig("custom:clock-weather-card", JSONObject(base).put("time_zone", "UTC").put("sections", JSONObject().put("forecast_strip", JSONObject().put("hide", true)))))
+        activity.setContentView(FrameLayout(activity).apply { addView(view, FrameLayout.LayoutParams(850, FrameLayout.LayoutParams.WRAP_CONTENT)) })
+        val days = org.json.JSONArray()
+        for (d in 12..16) days.put(JSONObject().put("datetime", "2026-11-${d}T12:00:00+00:00").put("condition", "sunny").put("temperature", 14.7).put("templow", 9.1))
+        pushes.forEach { it(JSONObject().put("forecast", days)) }
+        ShadowLooper.idleMainLooper()
+        fun all(v: View): List<View> = listOf(v) + if (v is ViewGroup) (0 until v.childCount).flatMap { all(v.getChildAt(it)) } else emptyList()
+        val list = all(view).filterIsInstance<ListGrid>().single()
+        assertEquals(20, list.childCount)
+        assertEquals(368, list.height)
+        for (row in 1..4) assertEquals("row $row", row * 73.5f, (list.getChildAt(row * 4).top - list.getChildAt(0).top).toFloat(), 1f)
+        assertEquals("the last row's day isn't 2 px high", 294f, (list.getChildAt(16).top - list.getChildAt(0).top).toFloat(), 0.51f)
     }
 }

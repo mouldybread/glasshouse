@@ -7,39 +7,34 @@ package dev.glassworks.engine.vitro.cards
 import android.annotation.SuppressLint
 import android.graphics.Canvas
 import android.graphics.Paint
-import android.graphics.RectF
 import android.graphics.drawable.GradientDrawable
 import android.text.InputType
+import android.text.Spanned
 import android.text.TextUtils
+import android.util.TypedValue
 import android.view.Gravity
-import android.view.KeyEvent
-import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
-import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.TextView
+import dev.glassworks.engine.TypingField
 import dev.glassworks.engine.vitro.data.EntityState
-import dev.glassworks.engine.vitro.data.HaFormat
-import dev.glassworks.engine.vitro.data.HaLocale
 import dev.glassworks.engine.vitro.data.HaText
 import dev.glassworks.engine.vitro.model.EntityRowConfig
 import dev.glassworks.engine.vitro.model.text
-import dev.glassworks.engine.vitro.theme.ThemeResolver
 import dev.glassworks.engine.vitro.ui.A11yRole
-import dev.glassworks.engine.vitro.ui.AdjustableAccess
 import dev.glassworks.engine.vitro.ui.CardSurface
 import dev.glassworks.engine.vitro.ui.GeckoCutText
 import dev.glassworks.engine.vitro.ui.MdiIconView
+import dev.glassworks.engine.vitro.ui.OpenWindows
 import dev.glassworks.engine.vitro.ui.VitroAccess
 import dev.glassworks.engine.vitro.ui.VitroCardContext
-import dev.glassworks.engine.vitro.ui.rtlByHand
+import dev.glassworks.engine.vitro.ui.runGuarded
 import dev.glassworks.engine.vitro.ui.pageRtl
 import dev.glassworks.engine.vitro.ui.mirrorChildren
 import dev.glassworks.engine.vitro.ui.mirrorChildrenNow
 import dev.glassworks.engine.vitro.ui.MirrorLinearLayout
-import dev.glassworks.engine.vitro.ui.MirrorFrameLayout
 import dev.glassworks.engine.vitro.ui.VitroFonts
 import dev.glassworks.ui.Inter
 import org.json.JSONObject
@@ -50,8 +45,9 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
-import dev.glassworks.engine.vitro.ui.cssTypeface
 import dev.glassworks.engine.vitro.ui.PageParagraph
+import dev.glassworks.engine.vitro.ui.Typed
+import dev.glassworks.engine.vitro.ui.TypedField
 
 /**
  * The entities-card rows whose control isn't a switch, as HA's frontend (20261028.5) draws them inside
@@ -66,7 +62,8 @@ import dev.glassworks.engine.vitro.ui.PageParagraph
  */
 internal object EntityRowControls {
     /** The domains drawn here: HA's `DOMAIN_TO_ELEMENT_TYPE` rows that aren't a toggle. */
-    val DOMAINS: Set<String> = setOf("input_number", "number", "input_select", "select", "script", "scene", "button", "input_button", "lock")
+    val DOMAINS: Set<String> = setOf("input_number", "number", "input_select", "select", "script", "scene", "button", "input_button", "lock", "media_player") +
+        InputRows.TEXT + InputRows.DATES
 
     /**
      * A row's control. [hideName]: the control takes the name's place (HA's `hide-name`, the dropdowns), so the icon is
@@ -75,18 +72,32 @@ internal object EntityRowControls {
     class Control(
         val view: View,
         val hideName: Boolean = false,
-        val rowHeightDp: Float? = null,
+        val rowHeightDp: (() -> Float)? = null,
         /**
          * The row's host is a block (`hui-input-number-entity-row`, `hui-number-entity-row`: `:host { display: block }`),
          * which the card's `#states > div > * { overflow: clip visible }` clips at its end edge, where the control runs
          * past it (a slider's thumb, a box wider than what's left). The inline hosts of the other rows aren't clipped.
          */
         val clipsRowEnd: Boolean = false,
+        /** Whether the control takes the name's place now, for a row whose entity decides it. */
+        val hidesName: (EntityState?) -> Boolean = { hideName },
+        /** What goes under the name whatever the row's `secondary_info` asks for (`secondaryText`). */
+        val secondary: ((EntityState?) -> String)? = null,
+        /** A line of its own under the row. */
+        val below: MediaPlayerRow.VolumeLine? = null,
+        /** It draws past its box at both sides, inside the row's padding (a slider's thumb, a word too wide for it). */
+        val spills: Boolean = false,
+        /** The row is the control alone: it takes no tap of its own. */
+        val alone: Boolean = false,
+        /** The state's badge stands at its start. */
+        val badge: Boolean = true,
+        /** The row draws nothing now, and leaves only the card's gap. */
+        val empty: ((EntityState?) -> Boolean)? = null,
         val update: (EntityState?) -> Unit,
     )
 
-    /** Whether [build] makes a control for a row of [entityId]: its domain is one HA draws a control for. */
-    fun hasControl(entityId: String): Boolean = entityId.substringBefore('.') in DOMAINS
+    /** Whether [build] makes a control for [row]: its domain is one HA draws a control for, or it's a custom row Vitro draws. */
+    fun hasControl(row: EntityRowConfig): Boolean = row.rowType == "entity" && row.entity.substringBefore('.') in DOMAINS || row.isCustom
 
     /**
      * The control for [row]'s domain, or null when it isn't one of [DOMAINS]. [name] is the row's name as HA's
@@ -95,61 +106,38 @@ internal object EntityRowControls {
      * its padding, which `hui-generic-entity-row`'s flex layout shares between the name and a slider.
      */
     fun build(ctx: VitroCardContext, row: EntityRowConfig, name: () -> String, rowContentWidth: () -> Int): Control? =
-        when (row.entity.substringBefore('.')) {
+        if (row.isSlider) SliderEntityRow.build(ctx, row, name, rowContentWidth)
+        else if (row.isMulti) return MultiEntityRow.build(ctx, row, rowContentWidth)
+        else when (row.entity.substringBefore('.')) {
             "input_number", "number" -> numberControl(ctx, row, name, rowContentWidth)
             "input_select", "select" -> selectControl(ctx, row, name, rowContentWidth)
             "script" -> scriptControl(ctx, row, name, rowContentWidth)
-            "scene" -> singleButton(ctx, row, name, rowContentWidth, { HaText.ui("ui.card.scene.activate") }) { _ ->
+            "scene" -> singleButton(ctx, row, name, rowContentWidth, { row.actionName ?: HaText.ui("ui.card.scene.activate") }) { _ ->
                 ctx.callService("scene", "turn_on", JSONObject().put("entity_id", row.entity), null)
             }
             "button", "input_button" -> singleButton(ctx, row, name, rowContentWidth, { HaText.ui("ui.card.button.press") }) { _ ->
                 ctx.callService(row.entity.substringBefore('.'), "press", JSONObject().put("entity_id", row.entity), null)
             }
             "lock" -> lockControl(ctx, row, name, rowContentWidth)
+            "media_player" -> MediaPlayerRow.build(ctx, row, name, rowContentWidth)
+            in InputRows.TEXT -> InputRows.text(ctx, row, name, rowContentWidth)
+            in InputRows.DATES -> InputRows.dateTime(ctx, row, name, rowContentWidth)
             else -> null
-        }
+        }?.apply { view.keepsTouchesFromRow() }
 
     // ---- colors (HA's `--ha-color-*`, light and dark) ----
 
-    private fun themeColor(ctx: VitroCardContext, key: String): Int? =
-        ThemeResolver.parseColor(ctx.theme.vars[key]?.let { ThemeResolver.resolveValue(it, ctx.theme.vars, 0) })
+    private fun buttonInk(ctx: VitroCardContext, enabled: Boolean, cancel: Boolean = false): Int = when {
+        !enabled -> ctx.colorOverride("ha-color-on-disabled-quiet") ?: ctx.theme.color("ha-color-on-disabled-quiet")
+        cancel -> ctx.colorOverride("ha-color-on-danger-normal") ?: ctx.theme.color("ha-color-on-danger-normal")
+        else -> ctx.colorOverride("ha-color-on-primary-normal") ?: ctx.theme.color("ha-color-on-primary-normal")
+    }
 
-    /** A plain `ha-button`'s label: `--ha-color-on-primary-normal` (primary 60 dark, 40 light). */
-    private fun brandText(ctx: VitroCardContext) =
-        ctx.theme.color("ha-color-on-primary-normal")
-
-    /** `variant="danger"`: `--ha-color-on-danger-normal` (red 60 dark, 40 light). */
-    private fun dangerText(ctx: VitroCardContext) =
-        ctx.theme.color("ha-color-on-danger-normal")
-
-    /** A disabled plain button's label: `--ha-color-on-disabled-quiet` (neutral 40 dark, 80 light). */
-    private fun disabledText(ctx: VitroCardContext) =
-        ctx.theme.color("ha-color-on-disabled-quiet")
-
-    /** `--ha-color-form-background` (neutral 20 dark, 95 light): a field's fill. */
-    private fun formBackground(ctx: VitroCardContext) =
-        ctx.theme.color("ha-color-form-background")
-
-    /** `--ha-color-form-background-disabled` (neutral 20 dark, 80 light), drawn at half opacity. */
-    private fun formBackgroundDisabled(ctx: VitroCardContext) =
-        ctx.theme.color("ha-color-form-background-disabled")
-
-    /** `--ha-color-border-neutral-loud` (neutral 70 dark, 40 light): a field's bottom line. */
-    private fun fieldLine(ctx: VitroCardContext) =
-        ctx.theme.color("ha-color-border-neutral-loud")
-
-    /** An `ha-input`'s end slot (the unit): neutral 80 dark, 40 light. */
-    private fun unitText(ctx: VitroCardContext) = if (ctx.theme.dark) 0xFFCCCCCC.toInt() else 0xFF5E5E5E.toInt()
-
-    /** A field's floating label: 60 % white on dark, 60 % black on light. */
-    private fun labelText(ctx: VitroCardContext) = if (ctx.theme.dark) 0x99FFFFFF.toInt() else 0x99000000.toInt()
-
-    /** `--disabled-color`: an `ha-slider`'s track. */
-    private fun sliderTrack(ctx: VitroCardContext) =
-        themeColor(ctx, "ha-slider-track-color") ?: ctx.theme.color("disabled-color")
+    private fun labelText(ctx: VitroCardContext) =
+        ctx.colorOverride("mdc-select-label-ink-color") ?: ctx.theme.color("mdc-select-label-ink-color")
 
     /** A one-line text: a [GeckoCutText] when [cut], for an HA element that's `nowrap` and cut with an ellipsis. */
-    private fun text(
+    internal fun text(
         ctx: VitroCardContext,
         cssPx: Float,
         color: Int,
@@ -158,10 +146,9 @@ internal object EntityRowControls {
         view: TextView? = null,
     ): TextView =
         (view ?: if (cut) GeckoCutText(ctx.context) else TextView(ctx.context)).apply {
-            val sp = ctx.scaledSp(cssPx)
-            textSize = sp
+            setTextSize(TypedValue.COMPLEX_UNIT_DIP, ctx.scaledSp(cssPx))
             setTextColor(color)
-            cssTypeface = VitroFonts.typeface(ctx.context, weight, sp)
+            pageFont(ctx, weight)
             includeFontPadding = false
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
@@ -176,7 +163,10 @@ internal object EntityRowControls {
      */
     // ha-button's `.label` is `overflow: hidden; text-overflow: ellipsis` (ha-button.ts:289-292) in a `white-space:
     // nowrap` button.
-    private fun plainButton(ctx: VitroCardContext): TextView = text(ctx, 14f, brandText(ctx), Inter.MEDIUM, view = RowButtonLabel(ctx.context)).apply {
+    private fun plainButton(ctx: VitroCardContext, cancel: Boolean = false): TextView = text(
+        ctx, ctx.pageSize(PageSize.M), buttonInk(ctx, true, cancel), ctx.pageWeight(PageWeight.MEDIUM), view = RowButtonLabel(ctx.context),
+    ).apply {
+        ctx.onColors(this) { setTextColor(buttonInk(ctx, isEnabled, cancel)) }
         gravity = Gravity.CENTER
         // 12 px in (`size="s"`) inside a transparent 1 px border that GeckoView lays out in whole device px, as the
         // button row's pill does ([SpecialRows.buttonRow]): 19 device px a side at 1.5, not the 20 that 13 px round to
@@ -198,36 +188,53 @@ internal object EntityRowControls {
      * Web Awesome button's `:host([disabled]) { opacity: 0.5 }` (HA's own `.button.disabled { opacity: 1 }` resets only
      * the inner button). The device run measured it: a disabled "Press" is #5e5e5e at 50 % on the card.
      */
-    private fun setEnabled(ctx: VitroCardContext, button: TextView, enabled: Boolean, color: Int) {
+    private fun setEnabled(ctx: VitroCardContext, button: TextView, enabled: Boolean, keepClickable: Boolean = false) {
         button.isEnabled = enabled
-        button.isClickable = enabled
-        button.setTextColor(if (enabled) color else disabledText(ctx))
+        button.isClickable = enabled || keepClickable
+        button.setTextColor(buttonInk(ctx, enabled))
         button.alpha = if (enabled) 1f else DISABLED_BUTTON_OPACITY
     }
 
     /** Web Awesome's disabled button opacity. */
     private const val DISABLED_BUTTON_OPACITY = 0.5f
 
-    /** One button whose [label] and [press] are the domain's; disabled while the entity is unavailable. */
+    /**
+     * Runs [press] once the row's `confirmation` is answered OK, or at once with none or for an exempt user: HA's
+     * `confirmAction` (`common/confirm-action.ts`), which names the action by its button's [label]. What was pressed is
+     * what runs: a state that changes while it asks (unavailable, a lock turned by hand) neither closes the dialog nor
+     * changes the call, as in HA.
+     */
+    private fun confirmed(ctx: VitroCardContext, row: EntityRowConfig, label: String, press: () -> Unit) {
+        val confirmation = row.confirmation
+        if (confirmation == null || !ctx.asks(confirmation)) press()
+        else HaConfirmDialog.ask(ctx, HaConfirmDialog.words(confirmation, label), onConfirm = { ctx.guarded(press) })
+    }
+
+    /**
+     * One button whose [label] and [press] are the domain's, asking the row's `confirmation` first ([confirmed]);
+     * disabled while the entity is unavailable.
+     */
     private fun singleButton(
         ctx: VitroCardContext,
         row: EntityRowConfig,
         name: () -> String,
         rowContentWidth: () -> Int,
-        label: (EntityState?) -> String,
+        label: (EntityState?) -> String, guardTap: Boolean = false,
         press: (EntityState) -> Unit,
     ): Control {
-        val button = plainButton(ctx)
+        var current: EntityState? = null
+        val button = plainButton(ctx).also { if (guardTap) dev.glassworks.engine.vitro.ui.ActionGestures.guardTap(it) { current?.state } }
         val strip = ButtonStrip(ctx, rowContentWidth)
         strip.addView(button, buttonParams(ctx, last = true))
-        var current: EntityState? = null
         // A disabled button doesn't press (HA's `.disabled`), even when clicked from code or TalkBack.
-        button.setOnGuardedClick { current?.takeIf { it.state != "unavailable" }?.let(press) }
+        button.setOnGuardedClick {
+            current?.takeIf { it.state != "unavailable" }?.let { s -> confirmed(ctx, row, label(s)) { press(s) } }
+        }
         return Control(strip, update = { s ->
             current = s
-            button.text = row.actionName?.takeIf { row.entity.startsWith("scene.") } ?: label(s)
+            button.text = label(s)
             button.contentDescription = "${button.text} ${name()}".trim()
-            setEnabled(ctx, button, s != null && s.state != "unavailable", brandText(ctx))
+            setEnabled(ctx, button, s != null && s.state != "unavailable", keepClickable = guardTap)
         })
     }
 
@@ -238,14 +245,14 @@ internal object EntityRowControls {
      */
     private fun scriptControl(ctx: VitroCardContext, row: EntityRowConfig, name: () -> String, rowContentWidth: () -> Int): Control {
         val box = ButtonStrip(ctx, rowContentWidth)
-        val cancel = plainButton(ctx).apply { setTextColor(dangerText(ctx)) }
+        val cancel = plainButton(ctx, cancel = true)
         val run = plainButton(ctx)
         box.addView(cancel, buttonParams(ctx, last = false))
         box.addView(run, buttonParams(ctx, last = true))
         cancel.setOnGuardedClick {
             ctx.callService("script", "turn_off", JSONObject().put("entity_id", row.entity), null)
         }
-        run.setOnGuardedClick { ctx.store[row.entity]?.takeIf { it.state != "unavailable" && canRun(it) }?.let { runScript(ctx, row.entity) } }
+        run.setOnGuardedClick { ctx.store[row.entity]?.takeIf { it.state != "unavailable" && canRun(it) }?.let { runScript(ctx, row) } }
         return Control(box, update = { s ->
             val on = s?.state == "on"
             val maxRuns = (s?.attributes?.get("max") as? Number)?.toInt()
@@ -259,7 +266,7 @@ internal object EntityRowControls {
             run.visibility = if (showRun) View.VISIBLE else View.GONE
             run.text = row.actionName ?: HaText.ui("ui.card.script.run")
             run.contentDescription = "${run.text} ${name()}".trim()
-            setEnabled(ctx, run, s != null && s.state != "unavailable" && canRun(s), brandText(ctx))
+            setEnabled(ctx, run, s != null && s.state != "unavailable" && canRun(s))
             // The last visible button reaches past the row's content. Set through setLayoutParams, which resolves an end
             // margin into the right one (changed in place, an update would keep the margin of the first bind).
             cancel.layoutParams = (cancel.layoutParams as LinearLayout.LayoutParams).apply {
@@ -307,13 +314,13 @@ internal object EntityRowControls {
             super.onMeasure(widthMeasureSpec, heightMeasureSpec)
         }
 
-        /** The buttons' widths in a row [rowPx] wide: [flexShrink]. */
+        /** The buttons' widths in a row [rowPx] wide: [entityRowFlexShrink]. */
         private fun flexWidths(shown: List<TextView>, rowPx: Int): IntArray {
             val natural = shown.map { it.measuredWidth.toFloat() }
             if (rowPx <= 0 || shown.isEmpty()) return natural.map { it.toInt() }.toIntArray()
             val least = shown.map { b -> widestWord(b) + b.paddingLeft + b.paddingRight }
             val margins = shown.sumOf { (it.layoutParams as MarginLayoutParams).marginEnd }.toFloat()
-            return flexShrink(ctx.dp, rowPx.toFloat(), natural, least, margins).map { it.roundToInt() }.toIntArray()
+            return entityRowFlexShrink(ctx.dp, rowPx.toFloat(), natural, least, margins).map { it.roundToInt() }.toIntArray()
         }
 
         private fun widestWord(b: TextView): Float {
@@ -327,65 +334,31 @@ internal object EntityRowControls {
             if (b.maxLines == 1) return
             b.maxLines = 1
             if (b.ellipsize != TextUtils.TruncateAt.END) b.ellipsize = TextUtils.TruncateAt.END
-            if (b.lineSpacingExtra != 0f || b.lineSpacingMultiplier != 1f) b.setLineSpacing(0f, 1f)
-            if (b.paddingTop != 0 || b.paddingBottom != 0) b.setPadding(b.paddingLeft, 0, b.paddingRight, 0)
+            if (b.text is Spanned) b.text = b.text.toString()
             (b.layoutParams as MarginLayoutParams).apply { width = ViewGroup.LayoutParams.WRAP_CONTENT; height = ctx.px(32f) }
         }
 
         /**
-         * Wraps [b]'s label in [width] px: lines of 14 px, centered in a box of 4 px above and below at least 32 px tall.
+         * Wraps [b]'s label in [width] px: lines of one em, centered in a box of 4 px above and below at least 32 px tall.
          * Each property is set only where it isn't already, so a button that stays wrapped asks its parents for no layout.
          */
         private fun wrap(b: TextView, width: Int) {
-            val line = ctx.px(14f)
-            // The font's own line height, as TextView's lineHeight answers with no line spacing (its extra is ours).
-            val natural = b.paint.getFontMetricsInt(null)
             if (b.maxLines != Int.MAX_VALUE) b.maxLines = Int.MAX_VALUE
             if (b.ellipsize != null) b.ellipsize = null
-            val extra = (line - natural).toFloat()
-            if (b.lineSpacingExtra != extra || b.lineSpacingMultiplier != 1f) b.setLineSpacing(extra, 1f)
-            // CSS centers the glyphs in a line box shorter than the font's own height: half the difference higher.
-            val bottom = max(0, natural - line)
-            if (b.paddingTop != 0 || b.paddingBottom != bottom) b.setPadding(b.paddingLeft, 0, b.paddingRight, bottom)
+            // Actions supply plain strings. Add one span per label, including when it changes while wrapped.
+            // Gecko's CSS px is 60 app units (60/23 device px at 420 dpi). Snap successive edges, not each step.
+            if (b.text !is Spanned) {
+                val cssPx = 60f / GeckoSnap.perPx(ctx.dp)
+                lineBox(ctx, b, ctx.pageSize(PageSize.M), cssPx / ctx.dp, gecko = true)
+            }
             val lp = b.layoutParams as MarginLayoutParams
             lp.width = width
             // The line count is read from the button's layout, which a measure answered from the cache leaves as the last
             // one made (the one-line measure above): one not made at this width is made again, in the button alone.
             if (b.layout?.width != width - b.compoundPaddingLeft - b.compoundPaddingRight) b.forceLayout()
             b.measure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED))
-            lp.height = max(ctx.px(32f), b.lineCount * line + ctx.px(8f))
+            lp.height = max(ctx.px(32f), b.layout.height + ctx.px(8f))
         }
-    }
-
-    /**
-     * `hui-generic-entity-row`'s flex shrink for [natural] button widths (px, their end margins totalling [margins]):
-     * the row is [rowPx] wide with a [density]-scaled 40 px badge and a `.info` of 24 px padding around a 30 % basis,
-     * and each button gives up its share of the overflow by its own width, unless that goes under its [least] width,
-     * where it stops and the others share the rest.
-     */
-    internal fun flexShrink(density: Float, rowPx: Float, natural: List<Float>, least: List<Float>, margins: Float): List<Float> {
-        val basis = 0.3f * rowPx
-        val fixed = 40f * density + 24f * density + margins + basis
-        val target = natural.toMutableList()
-        val frozen = BooleanArray(natural.size)
-        repeat(natural.size + 1) {
-            val live = natural.indices.filter { !frozen[it] }
-            val liveBase = live.sumOf { natural[it].toDouble() }.toFloat() + basis
-            val used = fixed + natural.indices.sumOf { (if (frozen[it]) target[it] else natural[it]).toDouble() }.toFloat()
-            val over = used - rowPx
-            if (over <= 0f) return target
-            var violated = false
-            for (i in live) {
-                target[i] = natural[i] - over * natural[i] / liveBase
-                if (target[i] < least[i]) {
-                    target[i] = least[i]
-                    frozen[i] = true
-                    violated = true
-                }
-            }
-            if (!violated) return target
-        }
-        return target
     }
 
     /** HA's `canRun`: off, or running in `queued` / `parallel` mode below its `max`. */
@@ -397,48 +370,20 @@ internal object EntityRowControls {
         return s.state == "on" && (mode == "queued" || mode == "parallel") && current < maxRuns
     }
 
-    /** hui-script-entity-row uses turn_on by entity id. It doesn't need the script's own action. */
-    private fun runScript(ctx: VitroCardContext, entityId: String) {
-        val name = entityId.substringAfter('.')
-        scriptServices(ctx, name) { services ->
-            if (services == null || hasFields(action(services, name))) ctx.openMoreInfo(entityId)
-            else ctx.callService("script", "turn_on", JSONObject().put("entity_id", entityId), null)
-        }
-    }
-
-    internal fun hasFields(service: JSONObject?): Boolean = (service?.optJSONObject("fields")?.length() ?: 0) > 0
-
-    private fun action(services: JSONObject?, name: String) = services?.optJSONObject("script")?.optJSONObject(name)
-
-    /**
-     * `get_services` answers by entity store (one per page), kept a minute. Only a "has fields" answer is taken from
-     * it: a script reload can add fields, so "no fields", which runs the script directly, is always asked afresh.
-     */
-    private val servicesCache = java.util.WeakHashMap<dev.glassworks.engine.vitro.data.EntityStore, Pair<Long, JSONObject>>()
-    private const val SERVICES_TTL_MS = 60_000L
-
-    /** more-info-script uses the registry's unique_id for both the form and Run, even after an entity rename. */
-    internal fun scriptService(ctx: VitroCardContext, entityId: String, answer: (String, JSONObject?) -> Unit) {
-        ctx.callWs(JSONObject().put("type", "config/entity_registry/get").put("entity_id", entityId)) { ok, entry, error ->
-            ctx.main.post {
-                val name = (entry as? JSONObject)?.text("unique_id") ?: entityId.substringAfter('.')
-                // Only a missing entry lets us use the object id. A failed lookup could target another script.
-                if (!ok && error?.text("code") != "not_found") answer(name, null)
-                else scriptServices(ctx, name) { answer(name, action(it, name)) }
+    /** hui-script-entity-row uses turn_on by entity id, not the script's own action. What it opens is for the view it was pressed on. */
+    private fun runScript(ctx: VitroCardContext, row: EntityRowConfig) {
+        val name = row.entity.substringAfter('.')
+        val home = HaConfirmDialog.home
+        val over = OpenWindows.spot(ctx.context)
+        ctx.scope.taps?.waits()
+        ScriptServices.read(ctx, name) { services ->
+            ctx.scope.taps?.ended()
+            val asks = services == null || ScriptServices.hasFields(ScriptServices.action(services, name))
+            val opens = asks || row.confirmation?.let(ctx::asks) == true
+            if (home != HaConfirmDialog.home || opens && !(over == OpenWindows.spot(ctx.context) && OpenWindows.canOpen(ctx.context))) return@read
+            if (asks) ctx.openMoreInfo(row.entity) else confirmed(ctx, row, row.actionName ?: HaText.ui("ui.card.script.run")) {
+                ctx.callService("script", "turn_on", JSONObject().put("entity_id", row.entity), null)
             }
-        }
-    }
-
-    private fun scriptServices(ctx: VitroCardContext, name: String, answer: (JSONObject?) -> Unit) {
-        val cached = synchronized(servicesCache) { servicesCache[ctx.store] }
-        if (cached != null && System.currentTimeMillis() - cached.first < SERVICES_TTL_MS && hasFields(action(cached.second, name))) {
-            answer(cached.second)
-            return
-        }
-        ctx.callWs(JSONObject().put("type", "get_services")) { ok, result, _ ->
-            val services = (result as? JSONObject)?.takeIf { ok }
-            if (services != null) synchronized(servicesCache) { servicesCache[ctx.store] = System.currentTimeMillis() to services }
-            ctx.main.post { answer(services) }
         }
     }
 
@@ -448,9 +393,11 @@ internal object EntityRowControls {
      * dialog, titled and confirmed with the action), and the code goes with the call.
      */
     private fun lockControl(ctx: VitroCardContext, row: EntityRowConfig, name: () -> String, rowContentWidth: () -> Int): Control =
-        singleButton(ctx, row, name, rowContentWidth, { s -> lockLabel(if (s?.state == "locked") "unlock" else "lock") }) { s ->
+        singleButton(ctx, row, name, rowContentWidth, { s -> lockLabel(if (s?.state == "locked") "unlock" else "lock") }, guardTap = true) { s ->
             val service = if (s.state == "locked") "unlock" else "lock"
-            val send = { code: String? ->
+            val request = LockRequests.next(ctx.store, row.entity)
+            fun send(code: String?) {
+                if (!request.last) return
                 val data = JSONObject().put("entity_id", row.entity)
                 if (code != null) data.put("code", code)
                 ctx.callService("lock", service, data, null)
@@ -458,21 +405,22 @@ internal object EntityRowControls {
             if (s.attributes["code_format"] == null) {
                 send(null)
             } else {
+                val home = HaConfirmDialog.home
+                val over = OpenWindows.spot(ctx.context)
                 ctx.callWs(JSONObject().put("type", "config/entity_registry/get").put("entity_id", row.entity)) { ok, result, _ ->
                     val defaultCode = if (ok) (result as? JSONObject)?.optJSONObject("options")?.optJSONObject("lock")
                         ?.optString("default_code", "")?.takeIf { it.isNotEmpty() } else null
-                    ctx.main.post { if (defaultCode != null) send(null) else askCode(ctx, service) { send(it) } }
+                    ctx.main.post {
+                        // Another Home Assistant or sign-in since: the press was for the last one's lock.
+                        if (home != HaConfirmDialog.home || !request.last) return@post
+                        if (defaultCode != null) send(null) else HaCodeDialog.ask(ctx, "text", lockLabel(service), lockLabel(service), over = over) { send(it) }
+                    }
                 }
             }
         }
 
     /** `ui.card.lock.lock` / `ui.card.lock.unlock`: the button, and the code dialog's title and confirm button. */
-    private fun lockLabel(service: String): String =
-        if (service == "unlock") HaText.ui("ui.card.lock.unlock") else HaText.ui("ui.card.lock.lock")
-
-    /** HA's `callProtectedLockService`: the code dialog's text version, titled and confirmed with the action. */
-    private fun askCode(ctx: VitroCardContext, service: String, onCode: (String) -> Unit) =
-        HaCodeDialog.ask(ctx, "text", lockLabel(service), lockLabel(service)) { onCode(it) }
+    private fun lockLabel(service: String) = if (service == "unlock") HaText.ui("ui.card.lock.unlock") else HaText.ui("ui.card.lock.lock")
 
     // ---- input_select / select: ha-select ----
 
@@ -500,7 +448,7 @@ internal object EntityRowControls {
                 choose(ctx, row.entity, value, showAtOnce = s.domain == "select")
             }
         }
-        return Control(field, hideName = true, rowHeightDp = 56f, update = { s ->
+        return Control(field, hideName = true, rowHeightDp = { field.heightCss }, update = { s ->
             current = s
             // The field's visible label is the drawn name: `name: ""` or `name: []` leaves it empty. name() is the spoken one.
             field.label.text = if (row.nameFor(s) == "") "" else name()
@@ -532,18 +480,17 @@ internal object EntityRowControls {
     }
 
     @SuppressLint("ViewConstructor")
-    private class SelectField(private val ctx: VitroCardContext, private val rowContentWidth: () -> Int) : ViewGroup(ctx.context) {
-        // The overline wraps (ha-combo-box-item's `slot[name="overline"]` sets no `white-space`), on 16.1 px lines
-        // (`line-height: 1.15rem`): a narrow field's "House mode" is two lines.
-        val label = text(ctx, 10.5f, labelText(ctx)).apply {
+    private class SelectField(private val ctx: VitroCardContext, private val rowContentWidth: () -> Int) : ViewGroup(ctx.context), SnapsInRow {
+        // Overline wraps (ha-combo-box-item `slot[name="overline"]`: 0.75rem / 1.15rem, ignores --ha-font-size-m / -scale).
+        private val labelLineCss = ctx.fixedTextSize(LABEL_LINE) * ctx.theme.fontScale
+        val label = text(ctx, ctx.fixedTextSize(10.5f), labelText(ctx)).apply {
             maxLines = 2
             val natural = paint.getFontMetricsInt(null)
-            setLineSpacing(max(0f, LABEL_LINE * ctx.dp - natural), 1f)
+            setLineSpacing(max(0f, labelLineCss * ctx.dp - natural), 1f)
         }
-        // The headline: `white-space: nowrap` (ha-combo-box-item.ts:178-190), `overflow: hidden; text-overflow: ellipsis`
-        // on what's slotted in (:167-170).
-        val value = text(ctx, 14f, ctx.theme.primaryTextColor, cut = true)
-        private val arrow = MdiIconView(ctx.context).apply { setIcon("mdi:menu-down", ctx.theme.secondaryTextColor) }
+        // Headline: `white-space: nowrap` (ha-combo-box-item.ts:178-190), `overflow: hidden; text-overflow: ellipsis` (:167-170).
+        val value = text(ctx, ctx.pageSize(PageSize.M), ctx.selectInk(), cut = true)
+        private val arrow = MdiIconView(ctx.context).apply { setIcon("mdi:menu-down", ctx.secondaryInk) }
         private val fill = GradientDrawable()
         private val linePaint = Paint().apply { style = Paint.Style.FILL }
         private var disabled = false
@@ -554,6 +501,14 @@ internal object EntityRowControls {
             addView(label)
             addView(value)
             addView(arrow)
+            ctx.onColors(this) {
+                label.setTextColor(labelText(ctx))
+                value.setTextColor(ctx.selectInk())
+                arrow.tintColor = ctx.secondaryInk
+                fill.setColor(ctx.formFill(disabled))
+                linePaint.color = ctx.formLine()
+                invalidate()
+            }
             val r = 4f * ctx.dp
             fill.cornerRadii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f)
             background = fill
@@ -565,9 +520,8 @@ internal object EntityRowControls {
         fun setDisabled(d: Boolean) {
             disabled = d
             isEnabled = !d
-            isClickable = !d
-            fill.setColor(if (d) formBackgroundDisabled(ctx) else formBackground(ctx))
-            linePaint.color = fieldLine(ctx)
+            fill.setColor(ctx.formFill(d))
+            linePaint.color = ctx.formLine()
             alpha = if (d) 0.5f else 1f
             // ha-combo-box-item's own `--ha-combo-box-item-disabled-opacity: 0.5`, inside the field's half opacity.
             label.alpha = if (d) 0.5f else 1f
@@ -591,6 +545,14 @@ internal object EntityRowControls {
             return max(given, min(row, content))
         }
 
+        // FractionalColumn rounds both edges together. A 56 px field at 213 dpi can span 74 or 75 px
+        // depending on the preceding rows. Draw its underline at the bottom of the assigned row.
+        override fun snapIn(row: View, topAu: Int, boxAu: Int) {
+            if (top != 0 || bottom != row.height) layout(left, 0, right, row.height)
+        }
+
+        /** `ha-picker-field` min-height 56px (`padding-block: 0px`); grows when wrapped overline + headline exceed 56 px. */
+        val heightCss: Float get() = max(56f, (if (label.text.isNullOrEmpty()) 0f else labelLineCss * label.lineCount.coerceAtLeast(1)) + 1.6f * ctx.pageCssPx(PageSize.M))
         override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
             val w = fieldWidth(MeasureSpec.getSize(widthMeasureSpec))
             val inner = max(0, w - ctx.px(16f) - ctx.px(8f + 32f + 8f))
@@ -599,21 +561,24 @@ internal object EntityRowControls {
             value.measure(MeasureSpec.makeMeasureSpec(inner, MeasureSpec.AT_MOST), unspecified)
             val icon = MeasureSpec.makeMeasureSpec(ctx.px(20f), MeasureSpec.EXACTLY)
             arrow.measure(icon, icon)
-            setMeasuredDimension(w, ctx.px(56f))
+            setMeasuredDimension(w, (heightCss * ctx.dp).roundToInt())
         }
 
         override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
             val start = ctx.px(16f)
-            // HA's label line (13 px) starts 9.55 px down, the value's (16 px) 27.64 px: centered on 16.05 and 35.64.
-            // A label on two lines grows the centered block by one 16.1 px line: its lines center on 8 and 24.1, the
-            // value on 43.69 (entities-select at 150 px against 324).
-            val extra = (label.lineCount.coerceAtLeast(1) - 1) * LABEL_LINE / 2f
-            fun place(v: View, top: Int) = v.layout(start, top, start + v.measuredWidth, top + v.measuredHeight)
-            // The label by its first line's middle (the line spacing below a last line differs by Android version).
-            val fm = label.paint.fontMetrics
-            val firstMiddle = label.paddingTop + (label.layout?.getLineBaseline(0) ?: -fm.ascent.roundToInt()) + (fm.ascent + fm.descent) / 2f
-            place(label, ((16.05f - extra) * ctx.dp - firstMiddle).roundToInt())
-            place(value, ((35.64f + extra) * ctx.dp - value.measuredHeight / 2f).roundToInt())
+            // ha-combo-box-item's `.content`: the label's 16.1 px lines over the value's 22.4 px one, centered together in
+            // the field, each baseline snapped to a device px (#4005).
+            val dp = ctx.dp
+            val line = GeckoSnap.au(labelLineCss * dp, dp)
+            val labelH = if (label.text.isNullOrEmpty()) 0 else line * label.lineCount.coerceAtLeast(1)
+            val valueH = GeckoSnap.lineAu(value.paint, dp)
+            val from = (GeckoSnap.au(height.toFloat(), dp) - labelH - valueH) / 2
+            fun place(v: TextView, lineTop: Int, lineAu: Int) {
+                val top = GeckoSnap.snap(lineTop + GeckoSnap.baselineInLine(v.paint, lineAu, dp), dp) - v.baseline.coerceAtLeast(0)
+                v.layout(start, top, start + v.measuredWidth, top + v.measuredHeight)
+            }
+            place(label, from, line)
+            place(value, from + labelH, valueH)
             val iconSize = arrow.measuredWidth
             val boxEnd = width - ctx.px(8f)
             val left = boxEnd - ctx.px(32f) + (ctx.px(32f) - iconSize) / 2
@@ -667,14 +632,15 @@ internal object EntityRowControls {
         rowContentWidth: () -> Int,
         stateCardFlex: (() -> Float)? = null,
     ): Control {
-        val slider = SliderRow(ctx, row.entity, name, rowContentWidth, stateCardFlex)
+        val track = HaRowSlider(ctx) { v -> setValue(ctx, row.entity, v) }
+        val slider = SliderAndState(ctx, track, rowContentWidth, stateCardFlex)
         val box = NumberBox(ctx, row.entity, name, if (stateCardFlex == null) rowContentWidth else null)
         // A number's field can run out of its box's start, an input_number's out of its end ([NumberBox]); the row clips
         // at its end only.
         val holder = NumberHolder(ctx.context).apply { clipChildren = false }
         holder.addView(slider, android.widget.FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER_VERTICAL or Gravity.END))
         holder.addView(box, android.widget.FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.START))
-        val control = Control(holder, clipsRowEnd = true, update = { s ->
+        val control = Control(holder, clipsRowEnd = true, rowHeightDp = { if (box.visibility == View.VISIBLE) 64f else 0f }, update = { s ->
             val asSlider = showsSlider(s)
             slider.visibility = if (asSlider) View.VISIBLE else View.GONE
             box.visibility = if (asSlider) View.GONE else View.VISIBLE
@@ -684,36 +650,25 @@ internal object EntityRowControls {
                 val want = if (asSlider) ViewGroup.LayoutParams.WRAP_CONTENT else ctx.px(64f)
                 if (lp.height != want) { lp.height = want; holder.layoutParams = lp }
             }
-            if (asSlider) slider.bind(s) else box.bind(s)
+            if (!asSlider) return@Control box.bind(s)
+            val noValue = s == null || s.state == "unavailable" || s.state == "unknown"
+            track.bind(s, name())
+            slider.show(when {
+                s == null -> ""
+                // hui-number-entity-row shows a dash for no value; hui-input-number-entity-row and the state card HA's text.
+                s.domain == "number" && noValue && stateCardFlex == null -> "—"
+                else -> s.formattedState()
+            })
         })
         return control
     }
 
-    /**
-     * The number row's slot in `hui-generic-entity-row`'s `.row` (a flex row): the slider's `.flex` or the `.box`, as
-     * wide as that flex item is, and never cut to the room the row has left. A flex item doesn't shrink under its
-     * minimum: the slider's `.flex` keeps its min-content (`ha-slider`'s `min-width: 100px` and its 8 px margins), and
-     * `.box` its `min-width: 45px`. So in a row too narrow for them (an entities card 150 px wide, `.info` down to its
-     * padding) the item starts right after the name and runs past the row's end, where the card's
-     * `#states > div > * { overflow: clip visible }` cuts it (`hui-input-number-entity-row.ts`,
-     * `hui-entities-card.ts`, frontend 20261125.1). A FrameLayout would cut it to the width its parent offers, so the
-     * slider was squeezed into the row and the box started 5 px early.
-     */
-    private class NumberHolder(context: android.content.Context) : MirrorFrameLayout(context) {
-        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-            super.onMeasure(widthMeasureSpec, heightMeasureSpec)
-            val shown = (0 until childCount).map(::getChildAt).firstOrNull { it.visibility != View.GONE } ?: return
-            val width = if (shown is NumberBox) shown.flexWidth else shown.measuredWidth
-            if (width != measuredWidth) setMeasuredDimension(width, measuredHeight)
-        }
-    }
-
     /** A number attribute, or null for none and for one that isn't finite (`"NaN"`, `"Infinity"` parse as doubles). */
-    private fun numberAttr(s: EntityState?, key: String): Double? =
+    internal fun numberAttr(s: EntityState?, key: String): Double? =
         ((s?.attributes?.get(key) as? Number)?.toDouble() ?: (s?.attributes?.get(key) as? String)?.toDoubleOrNull())?.takeIf { it.isFinite() }
 
     /** The value HA's `setValue` sends: a whole number without a fraction. */
-    private fun jsonNumber(v: Double): Any = if (v == Math.floor(v) && abs(v) < 1e15) v.roundToLong() else v
+    internal fun jsonNumber(v: Double): Any = if (v == Math.floor(v) && abs(v) < 1e15) v.roundToLong() else v
 
     private fun setValue(ctx: VitroCardContext, entityId: String, value: Double) {
         val s = ctx.store[entityId]
@@ -729,238 +684,6 @@ internal object EntityRowControls {
         v == 0.0 -> "0"
         abs(v) >= 1e21 || abs(v) < 1e-6 -> v.toString()
         else -> BigDecimal(v.toString()).stripTrailingZeros().toPlainString()
-    }
-
-    /**
-     * The slider and the state (`.flex`: `flex-grow: 2`) after the name (`.info`: `flex: 1 1 30%`, 16 + 8 px padding),
-     * laid out as Chrome lays out that flex row: the slider's basis is its 100 px `min-width` plus its 8 px margins, the
-     * state's its width (at least 45 px), and the space left over goes one third to the name and two thirds here. The
-     * slider takes what the state leaves, up to 200 px, at the end. HA hides the state when the row is 300 px or
-     * narrower.
-     */
-    @SuppressLint("ViewConstructor")
-    private class SliderRow(
-        private val ctx: VitroCardContext,
-        private val entityId: String,
-        private val name: () -> String,
-        private val rowContentWidth: () -> Int,
-        private val stateCardFlex: (() -> Float)? = null,
-    ) : ViewGroup(ctx.context) {
-        // `text-align: end`: the left of its box in a right-to-left page ([pageRtl]), which Android's END doesn't know.
-        val state = text(ctx, 14f, ctx.theme.primaryTextColor).apply {
-            gravity = if (rtlByHand(this)) Gravity.LEFT else Gravity.END
-            // `.state` takes the page's paragraph: "C° 21.5" in a right-to-left page.
-            if (this is GeckoCutText) pageParagraph = true else transformationMethod = PageParagraph
-        }
-        val slider = HaRowSlider(ctx) { v -> setValue(ctx, entityId, v) }
-
-        init {
-            addView(slider)
-            addView(state)
-        }
-
-        fun bind(s: EntityState?) {
-            val noValue = s == null || s.state == "unavailable" || s.state == "unknown"
-            // hui-number-entity-row shows a dash for no value; hui-input-number-entity-row HA's state text.
-            state.text = when {
-                s == null -> ""
-                // The state card writes HA's state text for every value.
-                s.domain == "number" && noValue && stateCardFlex == null -> "—"
-                else -> s.formattedState()
-            }
-            slider.bind(s, name())
-            requestLayout()
-        }
-
-        private fun widthCss(): Float = rowContentWidth() / ctx.dp
-
-        private fun stateShown(): Boolean = widthCss() > 300f
-
-        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-            val unspecified = MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED)
-            state.measure(unspecified, unspecified)
-            val w = widthCss()
-            val stateW = if (stateShown()) max(45f, state.measuredWidth / ctx.dp) else 0f
-            val basis = 100f + 16f + stateW
-            val info = 0.3f * w + 24f
-            val free = w - 40f - info - basis
-            // The state card's `.flex` takes what `state-info` leaves; the slider's 100 px minimum still holds.
-            val flexW = stateCardFlex?.invoke()?.coerceAtLeast(basis) ?: if (free > 0f) basis + free * 2f / 3f else basis
-            // The state's box is at least 45 px, its text at the end of it (`text-align: end`).
-            if (stateW > 0f) state.measure(MeasureSpec.makeMeasureSpec((stateW * ctx.dp).roundToInt(), MeasureSpec.EXACTLY), unspecified)
-            slider.measure(
-                MeasureSpec.makeMeasureSpec(sliderWidthPx(flexW, stateW), MeasureSpec.EXACTLY),
-                MeasureSpec.makeMeasureSpec(ctx.px(32f), MeasureSpec.EXACTLY),
-            )
-            setMeasuredDimension((flexW * ctx.dp).roundToInt(), max(ctx.px(32f), state.measuredHeight))
-        }
-
-        /** The slider view: the track (flex width less the state and the margins, at most 200 px) and 8 px each side for the thumb. */
-        private fun sliderWidthPx(flexW: Float, stateW: Float): Int {
-            // The state card's slider has no side margins: its track takes the `.flex` up to the state.
-            val margins = if (stateCardFlex != null) 0f else 16f
-            return ((min(200f, max(0f, flexW - margins - stateW)) + 16f) * ctx.dp).roundToInt()
-        }
-
-        override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
-            val w = r - l
-            val h = b - t
-            val shown = stateShown()
-            state.visibility = if (shown) View.VISIBLE else View.GONE
-            val stateW = if (shown) state.measuredWidth else 0
-            if (shown) {
-                val top = (h - state.measuredHeight) / 2
-                state.layout(w - stateW, top, w, top + state.measuredHeight)
-            }
-            val sw = slider.measuredWidth
-            val sTop = (h - slider.measuredHeight) / 2
-            // The view reaches 8 px past the track for the thumb; in the state card the track ends at the state.
-            val shift = if (stateCardFlex != null) ctx.px(8f) else 0
-            slider.layout(w - stateW - sw + shift, sTop, w - stateW + shift, sTop + slider.measuredHeight)
-            // `.flex` runs from the right in a right-to-left page: the state on the left, the slider to its right.
-            mirrorChildren(this)
-        }
-    }
-
-    /**
-     * `ha-slider` (Web Awesome's slider, `size="s"`): a 4 px rounded track in `--disabled-color`, the indicator in
-     * `--primary-color` from the start to the value, and a 16 px thumb in `--primary-color` centered on the value (the
-     * view reaches 8 px past the track on both sides for it). Dragging moves it in steps; letting go sends the value
-     * (`set_value`, as HA's `change` event does). Disabled (unavailable), it's drawn at half opacity and doesn't move.
-     */
-    @SuppressLint("ViewConstructor")
-    class HaRowSlider(private val ctx: VitroCardContext, private val onCommit: (Double) -> Unit) : View(ctx.context) {
-        private val trackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
-        private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
-        private val rect = RectF()
-        private var lo = 0.0
-        private var hi = 100.0
-        private var step = 1.0
-        private var bound = 0.0
-        /** The value shown: HA's, or the one being dragged or keyed in. */
-        var value = 0.0
-            private set
-        private var dragging = false
-        private var disabled = false
-
-        init {
-            SliderAccess.install(this)
-        }
-
-        fun bind(s: EntityState?, label: String) {
-            lo = numberAttr(s, "min") ?: 0.0
-            hi = numberAttr(s, "max") ?: 100.0
-            step = numberAttr(s, "step")?.takeIf { it > 0.0 } ?: 1.0
-            disabled = s == null || s.state == "unavailable"
-            bound = s?.state?.toDoubleOrNull()?.takeIf { it.isFinite() } ?: lo
-            contentDescription = label
-            isEnabled = !disabled
-            alpha = if (disabled) 0.5f else 1f
-            if (!dragging && !access.editing) {
-                value = bound
-                invalidate()
-            }
-        }
-
-        private val steps: Int get() = max(0, ((hi - lo) / step).roundToInt())
-        private fun index(v: Double): Int = ((v - lo) / step).roundToInt().coerceIn(0, steps)
-        private fun at(i: Int): Double = snap(lo + i * step)
-
-        /** The value at step [i], rounded as the slider's decimal steps would be (`0.1 + 0.2` is `0.3`). */
-        private fun snap(v: Double): Double {
-            // The step's decimals and the minimum's: `min: 0.5` with `step: 1` moves through 0.5, 1.5, 2.5.
-            fun scale(d: Double) = BigDecimal(d.toString()).stripTrailingZeros().scale().coerceAtLeast(0)
-            val decimals = maxOf(scale(step), scale(lo))
-            return BigDecimal(v).setScale(decimals, java.math.RoundingMode.HALF_UP).toDouble().coerceIn(min(lo, hi), max(lo, hi))
-        }
-
-        private val fraction: Float get() = if (hi > lo) ((value - lo) / (hi - lo)).toFloat().coerceIn(0f, 1f) else 0f
-
-        override fun onDraw(canvas: Canvas) {
-            super.onDraw(canvas)
-            val inset = 8f * ctx.dp
-            val left = inset
-            val right = width - inset
-            val track = 4f * ctx.dp
-            val cy = height / 2f
-            val radius = track / 2f
-            trackPaint.color = sliderTrack(ctx)
-            fillPaint.color = ctx.theme.primaryColor
-            rect.set(left, cy - track / 2f, right, cy + track / 2f)
-            canvas.drawRoundRect(rect, radius, radius, trackPaint)
-            // Web Awesome's indicator runs from the inline start: from the right in a right-to-left page.
-            val rtl = pageRtl(this)
-            val x = if (rtl) right - (right - left) * fraction else left + (right - left) * fraction
-            if (rtl) rect.set(x, cy - track / 2f, right, cy + track / 2f) else rect.set(left, cy - track / 2f, x, cy + track / 2f)
-            canvas.drawRoundRect(rect, radius, radius, fillPaint)
-            canvas.drawCircle(x, cy, 8f * ctx.dp, fillPaint)
-        }
-
-        private fun dragTo(x: Float) {
-            val inset = 8f * ctx.dp
-            val along = if (pageRtl(this)) width - x else x
-            val f = ((along - inset) / max(1f, width - 2 * inset)).coerceIn(0f, 1f)
-            value = at(index(lo + f * (hi - lo)))
-            invalidate()
-        }
-
-        @SuppressLint("ClickableViewAccessibility")
-        override fun onTouchEvent(event: MotionEvent): Boolean {
-            if (disabled) return false
-            when (event.actionMasked) {
-                MotionEvent.ACTION_DOWN -> {
-                    parent?.requestDisallowInterceptTouchEvent(true)
-                    dragging = true
-                    dragTo(event.x)
-                }
-                MotionEvent.ACTION_MOVE -> dragTo(event.x)
-                MotionEvent.ACTION_UP -> {
-                    dragTo(event.x)
-                    dragging = false
-                    parent?.requestDisallowInterceptTouchEvent(false)
-                    if (value != bound) onCommit(value)
-                    VitroAccess.valueChanged(this)
-                }
-                MotionEvent.ACTION_CANCEL -> {
-                    dragging = false
-                    parent?.requestDisallowInterceptTouchEvent(false)
-                    value = bound
-                    invalidate()
-                }
-            }
-            return true
-        }
-
-        /** TalkBack and keys move it by the entity's steps; TalkBack reads the value as HA formats a number. */
-        private val access = AdjustableAccess(
-            min = { 0 }, max = { steps }, step = { 1 },
-            value = { index(value) },
-            preview = { i -> value = at(i); invalidate(); VitroAccess.valueChanged(this) },
-            commit = { i -> if (at(i) != bound) onCommit(at(i)) },
-            restore = { value = bound; invalidate() },
-            valueText = { i -> HaFormat.formatNumber(at(i)) },
-            // Drawn from the right in a right-to-left page, so its arrow keys swap too, as Web Awesome's do there.
-            mirrored = { pageRtl(this) },
-        )
-
-        override fun onInitializeAccessibilityNodeInfo(info: android.view.accessibility.AccessibilityNodeInfo) {
-            super.onInitializeAccessibilityNodeInfo(info)
-            if (!disabled) access.onInitialize(info)
-        }
-
-        override fun performAccessibilityAction(action: Int, arguments: android.os.Bundle?): Boolean =
-            (if (disabled) null else access.perform(action, arguments)) ?: super.performAccessibilityAction(action, arguments)
-
-        override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean =
-            (!disabled && access.keyDown(keyCode)) || super.onKeyDown(keyCode, event)
-
-        override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean =
-            (!disabled && access.keyUp(event)) || super.onKeyUp(keyCode, event)
-
-        override fun onFocusChanged(gainFocus: Boolean, direction: Int, previouslyFocusedRect: android.graphics.Rect?) {
-            super.onFocusChanged(gainFocus, direction, previouslyFocusedRect)
-            if (!gainFocus) access.cancel()
-        }
     }
 
     /**
@@ -1004,15 +727,15 @@ internal object EntityRowControls {
         private val name: () -> String,
         /** The entities row's content width, px, for the flex shrink ([numberBoxWidthPx]); null in More Info, which doesn't shrink it. */
         private val rowContentWidth: (() -> Int)? = null,
-    ) : ViewGroup(ctx.context) {
-        val input = EditText(ctx.context).apply {
+    ) : ViewGroup(ctx.context), TypedField, FlexItem {
+        override val typedName get() = entityId
+        val input = TypingField(ctx.context).apply {
             background = null
             setPadding(0, 0, 0, 0)
-            val sp = ctx.scaledSp(14f)
-            textSize = sp
-            cssTypeface = VitroFonts.typeface(ctx.context, Inter.REGULAR, sp)
+            setTextSize(TypedValue.COMPLEX_UNIT_DIP, ctx.pageCssPx(PageSize.M))
+            pageFont(ctx, Inter.REGULAR)
             includeFontPadding = false
-            setTextColor(ctx.theme.primaryTextColor)
+            setTextColor(ctx.inputInk())
             // More Info mirrors the unit slot. The entities row keeps its field and unit in LTR order.
             val edge = if (rowContentWidth == null && pageRtl(this)) Gravity.LEFT else Gravity.END
             gravity = edge or Gravity.CENTER_VERTICAL
@@ -1020,12 +743,12 @@ internal object EntityRowControls {
             inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL or InputType.TYPE_NUMBER_FLAG_SIGNED
             imeOptions = EditorInfo.IME_ACTION_DONE
         }
-        val unit = text(ctx, 14f, unitText(ctx)).apply {
+        val unit = text(ctx, ctx.pageSize(PageSize.M), ctx.formSecondary()).apply {
             // More Info's separate end slot inherits the page direction. The numeric editor keeps its digits LTR.
             if (rowContentWidth == null) transformationMethod = PageParagraph
         }
         private val fill = GradientDrawable()
-        private val linePaint = Paint().apply { style = Paint.Style.FILL; color = fieldLine(ctx) }
+        private val linePaint = Paint().apply { style = Paint.Style.FILL; color = ctx.formLine() }
         private var chars = 20
         private var shown = ""
 
@@ -1045,12 +768,15 @@ internal object EntityRowControls {
          * The `.box` flex item's width in the row, px: what the row shares with the name. The view is as wide as the
          * field, which can run past it ([onMeasure]).
          */
-        var flexWidth = 0
+        override var flexWidth = 0
             private set
 
         /** The user typed in the field since it last showed [shown]: only then does leaving it send a value. */
         private var edited = false
         private var settingText = false
+
+        /** The user leaving the field sends it; a field that leaves the page forgets what was typed ([FieldLeave]). */
+        private val leave = FieldLeave(this, left = ::commit, dropped = { show(shown) })
 
         init {
             setWillNotDraw(false)
@@ -1060,12 +786,19 @@ internal object EntityRowControls {
             addView(unit)
             val r = 4f * ctx.dp
             fill.cornerRadii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f)
-            fill.setColor(formBackground(ctx))
+            fill.setColor(ctx.formFill(false))
+            ctx.onColors(this) {
+                input.setTextColor(ctx.inputInk())
+                unit.setTextColor(ctx.formSecondary())
+                fill.setColor(ctx.formFill(!isEnabled))
+                linePaint.color = ctx.formLine()
+                invalidate()
+            }
             input.setOnEditorActionListener { _, action, _ ->
-                if (action == EditorInfo.IME_ACTION_DONE) { commit(); input.clearFocus() }
+                if (action == EditorInfo.IME_ACTION_DONE) runGuarded("change") { commit(); input.clearFocus() }
                 false
             }
-            input.setOnFocusChangeListener { _, focused -> if (!focused) commit() }
+            input.setOnFocusChangeListener { _, focused -> if (!focused) leave.lostFocus() }
             input.addTextChangedListener(object : android.text.TextWatcher {
                 override fun beforeTextChanged(t: CharSequence?, start: Int, count: Int, after: Int) = Unit
                 override fun onTextChanged(t: CharSequence?, start: Int, before: Int, count: Int) { if (!settingText) edited = true }
@@ -1077,6 +810,16 @@ internal object EntityRowControls {
             settingText = true
             try { input.setText(text) } finally { settingText = false }
             edited = false
+        }
+
+        override fun typed(): Typed? = Typed.of(listOf(input), unsent = edited)
+
+        override fun handOver() = leave.handOver()
+
+        override fun putBack(typed: Typed) {
+            if (!input.isEnabled) return
+            settingText = true
+            try { typed.putIn(listOf(input)) { v, text -> v.setText(text); edited = true } } finally { settingText = false }
         }
 
         /**
@@ -1103,13 +846,19 @@ internal object EntityRowControls {
             unit.text = s?.unit.orEmpty()
             val disabled = s == null || s.state == "unavailable"
             shown = jsNumberText(s?.state?.toDoubleOrNull() ?: Double.NaN)
-            if (!input.hasFocus()) show(shown)
+            if (!input.hasFocus() && !leave.waiting) show(shown)
+            isEnabled = !disabled
             input.isEnabled = !disabled
             input.contentDescription = name()
             alpha = if (disabled) 0.5f else 1f
-            fill.setColor(if (disabled) formBackgroundDisabled(ctx) else formBackground(ctx))
+            fill.setColor(ctx.formFill(disabled))
             requestLayout()
             invalidate()
+        }
+
+        override fun onDetachedFromWindow() {
+            super.onDetachedFromWindow()
+            leave.detached()
         }
 
         /** The input's width in px: [chars] columns of [geckoColumnPx], and Gecko's slop for a proportional font. */
@@ -1220,10 +969,3 @@ internal object EntityRowControls {
         "none", "last-changed", "last-updated", "last-triggered", "entity-id", "brightness", "position", "tilt-position", "area",
     )
 }
-
-/**
- * An `ha-button`'s label in an entity row ([EntityRowControls]'s plain buttons): its line is centered in the row, as
- * the name's is, and the row puts its baseline where GeckoView snaps it from the row's unrounded top (`EntityRowLayout`,
- * [GeckoSnap]): a script's "Run" in a two-line row (`entities-secondary-info`) was a px high.
- */
-internal class RowButtonLabel(context: android.content.Context) : GeckoCutText(context)

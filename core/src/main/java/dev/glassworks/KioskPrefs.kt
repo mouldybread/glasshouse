@@ -1,3 +1,7 @@
+/* This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+
 package dev.glassworks
 
 import android.content.Context
@@ -499,10 +503,13 @@ class KioskPrefs(
 
     /**
      * What the web engine starts with that the dashboard address can change: the secure-context hosts, and the
-     * dashboard's origin (the legacy engine holds every page to it, #198). The engine reads both once per process,
-     * so when this differs from before a change, the process must restart.
+     * dashboard's origin (the legacy engine holds every page to it, #198). When this isn't what the engine has, it has to
+     * take it on ([dev.glassworks.engine.Engine.readdress]), or the process must restart.
      */
     fun engineStart(): List<String> = engineStart(secureHosts(), url)
+
+    /** [secureHosts] for the web engine. Upstream adds every Pocket home's hosts; Glasshouse has one home. */
+    fun engineHosts(): List<String> = secureHosts()
 
     /** Hosts that Gecko should treat as a secure context, so getUserMedia/AudioWorklet work over http. */
     fun secureHosts(): List<String> {

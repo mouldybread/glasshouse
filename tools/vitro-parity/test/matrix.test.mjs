@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { deviceMatrix } from '../lib/corpus.mjs';
+import { deviceMatrix, onlyFake } from '../lib/corpus.mjs';
 
 const tiles = n => Array.from({ length: n }, (_, i) => ({ id: 'tile-' + i, card: { type: 'tile' } }));
 const full = { mode: 'full', cases: [] };
@@ -59,12 +59,12 @@ test('viewport-heavy cases are sized by screens', () => {
   assert.ok(matrix.sizes.length >= 6);
 });
 
-test('each real narrow view costs a second view screen in the CI plan (#2227)', () => {
+test('each real narrow view costs a view screen for each viewport in the CI plan (#2227, #3567)', () => {
   const corpus = fileURLToPath(new URL('../../../engines/engine-vitro/src/test/parity/', import.meta.url));
-  for (const id of ['view-sidebar', 'view-masonry', 'sections-sidebar-tabs']) {
+  for (const [id, screens] of [['view-sidebar', 3], ['view-masonry', 3], ['sections-sidebar-tabs', 2]]) {
     const { sizes, seconds } = deviceMatrix(corpus, { mode: 'selected', cases: [id] });
-    assert.deepEqual(sizes, [2], id);
-    assert.deepEqual(seconds, [2 * 48], id);
+    assert.deepEqual(sizes, [screens], id);
+    assert.deepEqual(seconds, [screens * 48], id);
   }
   const view = { id: 'view', view_config: { type: 'sidebar' } };
   assert.equal(count(plan([view])), 1);
@@ -82,10 +82,13 @@ test('toast cases plan and cost every viewport screen (#2213)', () => {
 
 test('action dialog cases plan and cost every viewport screen (#2212)', () => {
   const corpus = fileURLToPath(new URL('../../../engines/engine-vitro/src/test/parity/', import.meta.url));
-  for (const id of ['dialog-confirm-dark', 'dialog-code-number-dark', 'dialog-code-text-light']) {
+  for (const id of ['dialog-confirm-dark', 'dialog-code-number-dark', 'dialog-code-text-light', 'dialog-logbook-chain-dark']) {
     const { sizes, seconds } = deviceMatrix(corpus, { mode: 'selected', cases: [id] });
-    assert.deepEqual(sizes, [2], id);
-    assert.deepEqual(seconds, [2 * 32], id);
+    // The dialog itself, and once more in each window its case names.
+    const screens = 1 + JSON.parse(readFileSync(`${corpus}corpus/${id}.json`, 'utf8')).device_viewports.length;
+    assert.ok(screens >= 2, id);
+    assert.deepEqual(sizes, [screens], id);
+    assert.deepEqual(seconds, [screens * 32], id);
   }
 });
 
@@ -95,4 +98,11 @@ test('the emergency shard list covers at least the current full plan', () => {
   const corpus = fileURLToPath(new URL('../../../engines/engine-vitro/src/test/parity/', import.meta.url));
   assert.deepEqual(fallback, Array.from({ length: fallback.length }, (_, i) => i));
   assert.ok(fallback.length >= deviceMatrix(corpus, full).sizes.length);
+});
+
+test('a case with `storage` is refused on a real Home Assistant, which would not have it', () => {
+  const kept = { id: 'energy-solar-graph-kept-combined', storage: { 'energy-combine-sources-_energy_x': 'true' } };
+  assert.match(onlyFake(kept, false), /`storage` \(energy-combine-sources-_energy_x\) .* energy-solar-graph-kept-combined/);
+  assert.equal(onlyFake(kept, true), null);
+  assert.equal(onlyFake({ id: 'tile' }, false), null);
 });

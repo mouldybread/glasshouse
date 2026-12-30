@@ -15,6 +15,7 @@ import android.view.ViewGroup
 import android.view.ViewTreeObserver
 import android.view.accessibility.AccessibilityManager
 import android.view.accessibility.AccessibilityNodeInfo
+import android.widget.AdapterView
 import android.widget.CompoundButton
 import android.widget.EditText
 import android.widget.SeekBar
@@ -82,12 +83,13 @@ internal object VitroAccess {
         label: CharSequence? = null,
         name: (() -> CharSequence?)? = null,
         stateDescription: CharSequence? = null,
+        actionLabel: ((hold: Boolean) -> String?)? = null,
         checked: (() -> Boolean)? = null,
     ) {
         if (label != null) view.contentDescription = label
         view.isFocusable = true
         declared += view
-        view.accessibilityDelegate = RoleDelegate(role, checked, name, stateDescription)
+        view.accessibilityDelegate = RoleDelegate(role, checked, name, stateDescription, actionLabel)
     }
 
     /**
@@ -120,10 +122,12 @@ internal object VitroAccess {
     }
 
     /**
-     * Applies [applyDefaults] to [root] after each layout while [wanted], and once more when TalkBack turns on (the
-     * next layout picks up views built since).
+     * Excludes [root] (and its descendants) from Android 11+ Content Capture so dashboard views aren't walked on
+     * layout or handed to Android's suggestions (#4869), and applies [applyDefaults] to [root] after each layout while
+     * [wanted] (and once more when TalkBack turns on, so the next layout picks up views built since).
      */
     fun install(root: View) {
+        Platform.noContentCapture(root)
         val onLayout = ViewTreeObserver.OnGlobalLayoutListener { if (wanted(root.context)) applyDefaults(root) }
         val am = root.context.getSystemService(Context.ACCESSIBILITY_SERVICE) as? AccessibilityManager
         val onState = AccessibilityManager.AccessibilityStateChangeListener { on -> if (on) root.requestLayout() }
@@ -143,7 +147,12 @@ internal object VitroAccess {
     /** Every exposed control under [root] takes keyboard focus, and is a button unless it says what else it is. */
     fun applyDefaults(root: View) {
         if (root.visibility != View.VISIBLE) return
-        if (isControl(root)) {
+        if (root is AdapterView<*>) {
+            // Android's lists are clickable from the start, and say the same of the box round each row. Without a tap of the
+            // list's own only what's in the rows is something to press (#4060).
+            if (root.onItemClickListener == null) root.isClickable = false
+            if (declared.add(root)) root.accessibilityDelegate = LIST
+        } else if (isControl(root)) {
             if (!explicitlyFocusable(root)) root.isFocusable = true
             if (root !in declared && !hasOwnRole(root)) {
                 declared += root
@@ -163,9 +172,12 @@ internal object VitroAccess {
         return words.replaceFirstChar { it.uppercaseChar() }
     }
 
-    /** A view TalkBack and the keyboard treat as a control: it acts on a press and isn't hidden from them. */
+    /** A view TalkBack and the keyboard treat as a control. Covering a scrim hides its children too,
+     * but must never turn the scrim itself into a focusable button. */
     fun isControl(v: View): Boolean =
-        (v.isClickable || v.isLongClickable) && v.isEnabled && v.importantForAccessibility != View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        (v.isClickable || v.isLongClickable) && v.isEnabled &&
+            v.importantForAccessibility != View.IMPORTANT_FOR_ACCESSIBILITY_NO &&
+            v.importantForAccessibility != View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
 
     /** Focusable for keys on every Android version: Android 8's automatic focus doesn't count before it. */
     fun explicitlyFocusable(v: View): Boolean =
@@ -198,16 +210,38 @@ internal object VitroAccess {
 
     private val BUTTON = RoleDelegate(A11yRole.BUTTON, null, null)
 
+    /** A list is where its rows are, no stop of its own. TalkBack hears how many there are, which newer Androids leave open. */
+    private val LIST = object : View.AccessibilityDelegate() {
+        override fun onInitializeAccessibilityNodeInfo(host: View, info: AccessibilityNodeInfo) {
+            super.onInitializeAccessibilityNodeInfo(host, info)
+            info.isClickable = false
+            info.isFocusable = false
+            info.removeAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_CLICK)
+            info.removeAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_FOCUS)
+            val rows = (host as? AdapterView<*>)?.adapter?.count ?: return
+            info.collectionInfo = AccessibilityNodeInfo.CollectionInfo.obtain(rows, 1, false)
+        }
+    }
+
     private class RoleDelegate(
         val role: A11yRole,
         val checked: (() -> Boolean)?,
         val name: (() -> CharSequence?)?,
         val stateDescription: CharSequence? = null,
+        val actionLabel: ((hold: Boolean) -> String?)? = null,
     ) : View.AccessibilityDelegate() {
         override fun onInitializeAccessibilityNodeInfo(host: View, info: AccessibilityNodeInfo) {
             super.onInitializeAccessibilityNodeInfo(host, info)
             info.className = role.className
             if (host.contentDescription.isNullOrBlank()) name?.invoke()?.takeIf { it.isNotBlank() }?.let { info.contentDescription = it }
+            if (actionLabel != null && info.isEnabled) {
+                if (info.isClickable) actionLabel(false)?.let {
+                    info.addAction(AccessibilityNodeInfo.AccessibilityAction(AccessibilityNodeInfo.ACTION_CLICK, it))
+                }
+                if (info.isLongClickable) actionLabel(true)?.let {
+                    info.addAction(AccessibilityNodeInfo.AccessibilityAction(AccessibilityNodeInfo.ACTION_LONG_CLICK, it))
+                }
+            }
             val on = checked?.invoke() ?: return
             info.isCheckable = true
             info.isChecked = on
@@ -221,7 +255,7 @@ internal object VitroAccess {
 
 /**
  * A slider TalkBack and keys can move, as HA's `role="slider"` controls are: its value and range for TalkBack, whose
- * swipe up and down move it a tenth (and, from Android 7, `ACTION_SET_PROGRESS` sets it); with keys, the left and right
+ * swipe up and down move it a tenth, or one step with [scrollsByStep] (and, from Android 7, `ACTION_SET_PROGRESS` sets it); with keys, the left and right
  * arrows move it one [step], the page keys a tenth, Home and End to the ends, committed on release (HA's `keyup`), as a
  * drag is on lift. Up and down are left for moving between controls, and an arrow at an end is too, as Android's
  * SeekBar does, so a D-pad never gets stuck on a slider.
@@ -245,7 +279,12 @@ internal class AdjustableAccess(
     private val wrap: Boolean = false,
     /** Opt in only when Up and Down adjust a horizontal slider instead of moving focus. */
     private val verticalKeys: Boolean = false,
+    /** TalkBack's scroll actions move one [step], as the arrow keys do, not a tenth of the range. */
+    private val scrollsByStep: () -> Boolean = { false },
 ) {
+    /** A tenth of the range: a control that counts fewer steps than it has gives its own ([dev.glassworks.engine.vitro.cards.SliderScale]). */
+    var tenth: () -> Double = { (max().toLong() - min()) / 10.0 }
+
     private var pending = false
 
     /** The key whose release ends the edit (a Shift let go meanwhile doesn't). */
@@ -260,16 +299,17 @@ internal class AdjustableAccess(
      * the minimum: where a control's step is coarser than HA's (a color temperature's), a tenth still lands where HA's
      * does (4250 K back a tenth of 2000–6500 is 3800 K).
      */
-    private fun byTenth(v: Int, sign: Int): Int {
+    private fun byTenth(v: Int, sign: Int): Long {
         val s = step().coerceAtLeast(1)
-        val raw = v + sign * maxOf(s.toDouble(), (max() - min()) / 10.0)
-        return (min() + Math.round((raw - min()) / s) * s).toInt()
+        val raw = v + sign * maxOf(s.toDouble(), tenth())
+        return min() + Math.round((raw - min()) / s) * s
     }
 
-    private fun bounded(v: Int): Int {
-        if (!wrap) return v.coerceIn(min(), max())
-        val period = max() - min() + 1
-        return min() + ((v - min()) % period + period) % period
+    /** In `Long`: one step past the end of a range as long as an `Int` holds would be its start. */
+    private fun bounded(v: Long): Int {
+        val (lo, hi) = min().toLong() to max().toLong()
+        if (!wrap) return v.coerceIn(lo, hi).toInt()
+        return (lo + (v - lo).mod(hi - lo + 1)).toInt()
     }
 
     fun onInitialize(info: AccessibilityNodeInfo) {
@@ -291,13 +331,13 @@ internal class AdjustableAccess(
      */
     fun perform(action: Int, arguments: Bundle? = null): Boolean? {
         val next = when (action) {
-            AccessibilityNodeInfo.ACTION_SCROLL_FORWARD -> byTenth(value(), 1)
-            AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD -> byTenth(value(), -1)
+            AccessibilityNodeInfo.ACTION_SCROLL_FORWARD -> if (scrollsByStep()) value().toLong() + step() else byTenth(value(), 1)
+            AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD -> if (scrollsByStep()) value().toLong() - step() else byTenth(value(), -1)
             android.R.id.accessibilityActionSetProgress -> {
                 if (!Platform.hasSetProgressAction) return null
                 val p = arguments?.getFloat(AccessibilityNodeInfo.ACTION_ARGUMENT_PROGRESS_VALUE, Float.NaN) ?: Float.NaN
                 if (p.isNaN()) return false
-                Math.round(p)
+                Math.round(p).toLong()
             }
             else -> return null
         }.let(::bounded)
@@ -313,16 +353,16 @@ internal class AdjustableAccess(
     fun keyDown(keyCode: Int): Boolean {
         val v = value()
         // ha-control-slider's `_handleKeyDown`: ArrowRight lowers the value in RTL, ArrowLeft raises it ([mirrored]).
-        val right = if (mirrored()) -step() else step()
+        val right = (if (mirrored()) -step() else step()).toLong()
         val next = when (keyCode) {
-            KeyEvent.KEYCODE_DPAD_UP -> if (verticalKeys) v + step() else return false
-            KeyEvent.KEYCODE_DPAD_DOWN -> if (verticalKeys) v - step() else return false
+            KeyEvent.KEYCODE_DPAD_UP -> if (verticalKeys) v.toLong() + step() else return false
+            KeyEvent.KEYCODE_DPAD_DOWN -> if (verticalKeys) v.toLong() - step() else return false
             KeyEvent.KEYCODE_DPAD_RIGHT -> v + right
             KeyEvent.KEYCODE_DPAD_LEFT -> v - right
             KeyEvent.KEYCODE_PAGE_UP -> byTenth(v, 1)
             KeyEvent.KEYCODE_PAGE_DOWN -> byTenth(v, -1)
-            KeyEvent.KEYCODE_MOVE_HOME -> min()
-            KeyEvent.KEYCODE_MOVE_END -> max()
+            KeyEvent.KEYCODE_MOVE_HOME -> min().toLong()
+            KeyEvent.KEYCODE_MOVE_END -> max().toLong()
             else -> return false
         }.let(::bounded)
         // At an end: a new press moves focus on, but the held key of an edit under way stays with it (a repeat

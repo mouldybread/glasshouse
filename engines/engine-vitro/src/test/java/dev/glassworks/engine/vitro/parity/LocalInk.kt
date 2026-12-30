@@ -14,12 +14,21 @@ internal object LocalInk {
     // Two RGB levels per channel allow for dithering. Three consecutive samples distinguish
     // a patch of background from an antialiased edge or a single noisy pixel.
     private const val FLAT = 3 * 2 * 2
+    /** How much further from its paper one side's core may be for both to be the text's own color. #3603's tint: 1.13. */
+    private const val SAME_STRENGTH = 1.2
     private const val MIN_SQUARED = 3 * (NO_INK * 255) * (NO_INK * 255)
     private fun r(p: Int) = p shr 16 and 255
     private fun g(p: Int) = p shr 8 and 255
     private fun b(p: Int) = p and 255
     private fun sq(x: Int) = x * x
     private fun distance(a: Int, c: Int) = sq(r(a) - r(c)) + sq(g(a) - g(c)) + sq(b(a) - b(c))
+
+    /** Whether two pixels are one color to this reader. */
+    fun same(a: Int, c: Int) = distance(a, c) <= FLAT
+
+    /** Even one strip of a second shade can pass for the antialiased tip of a clipped letter. */
+    fun flatRow(px: IntArray, w: Int, y: Int, color: Int, bg: Int): Boolean =
+        spans(px, w, y, color).all { same(px[it.first], bg) }
 
     private fun spans(px: IntArray, w: Int, y: Int, color: Int): List<IntRange> {
         val line = mutableListOf<IntRange>()
@@ -86,21 +95,88 @@ internal object LocalInk {
         return stripes.any { it != null }
     }
 
-    // A flat triple can supply its own paper, and a full-height stripe has exposed ends.
-    // A two-column rectangle surrounded by paper has neither. An intermediate shade
-    // isolated from every stroke can be artwork even when it lies on the AA ramp.
-    fun interiorPanel(px: IntArray, w: Int, bg: Int, on: BooleanArray, contrast: DoubleArray, peak: Double): Boolean {
+    // A chip can be too shallow or too narrow for the 3 x 3 paper sample.
+    // By default keep an ambiguous hairline. The paired reader can also
+    // weigh the other strokes alone, so a matching fill cannot hide a change.
+    fun removePanels(
+        px: IntArray, w: Int, bg: Int, on: BooleanArray, contrast: DoubleArray, peak: Double,
+        strokes: ParityGates.Strokes?, outside: (Int, Int) -> Int?,
+    ) {
+        strokes?.record(on, w)
+        val core = peak * (1 - ParityGates.INK_CUT)
         fun paper(i: Int) = distance(px[i], bg) <= FLAT
-        for (i in w until px.size - 3 * w) {
-            if (!on[i] || i % w !in 1 until w - 2 || contrast[i] >= peak * (1 - ParityGates.INK_CUT)) continue
-            if (!paper(i - w) || !paper(i - w + 1)) continue
-            val shade = px[i]
-            var j = i
-            while (j < px.size - w && on[j] && on[j + 1] && paper(j - 1) && paper(j + 2) &&
-                distance(shade, px[j]) <= FLAT && distance(shade, px[j + 1]) <= FLAT) j += w
-            if (j - i >= 3 * w && paper(j) && paper(j + 1)) return true
+
+        // Follow the fringe to paper or a core. Pixels beyond the crop only
+        // establish continuity and never contribute to the measured mass.
+        fun clearBeyond(i: Int, dx: Int, dy: Int, shade: Int): Boolean {
+            var x = i % w
+            var y = i / w
+            while (true) {
+                x += dx
+                y += dy
+                val pixel = outside(x, y) ?: return true
+                if (distance(pixel, shade) > FLAT) return distance(pixel, bg) <= FLAT
+            }
         }
-        return false
+
+        var followsStem = false
+        fun clearSide(start: Int, end: Int, step: Int, bar: Boolean): Boolean {
+            val x = start % w
+            val rows = start until end step w
+            if (x + step !in 0 until w) return rows.all { clearBeyond(it, step, 0, px[start]) }
+            fun fringe(i: Int) = x + 2 * step in 0 until w && i in px.indices && on[i + step] && on[i + 2 * step] &&
+                contrast[i + step] < core && contrast[i + 2 * step] >= core
+            fun ramp(i: Int) = fringe(i) && contrast[start] <= contrast[i + step]
+            // A diagonal stroke can join at a corner. Only a straight AA edge
+            // continuing along a core can meet a paper patch there.
+            if (rows.all { paper(it + step) }) {
+                fun clear(i: Int, dy: Int) = i !in px.indices || paper(i + step) || ramp(i) && ramp(i + dy)
+                return clear(start - w, -w) && clear(end, w)
+            }
+            // An interior bar may be brighter than a straight fringe continuing past it.
+            if (bar && (fringe(start - w) || fringe(end)) && rows.all { fringe(it) }) return true
+            if (ramp(start - w) || ramp(end)) return rows.all { paper(it + step) || ramp(it) }
+            // The patch runs the full length of the stem. It might be a wider stroke.
+            followsStem = true
+            return rows.all { ramp(it) }
+        }
+
+        for (first in px.indices) {
+            if (!on[first] || contrast[first] >= peak / 2 || first >= w && !paper(first - w)) continue
+            val shade = px[first]
+            val x = first % w
+            fun same(i: Int) = on[i] && distance(px[i], shade) <= FLAT && (i < w || paper(i - w))
+            if (x > 0 && same(first - 1)) continue
+            var width = 1
+            while (x + width < w && same(first + width)) width++
+            var end = first
+            var splitStem = false
+            while (end < px.size) {
+                val row = end until end + width
+                if (row.any { !on[it] || distance(px[it], shade) > FLAT }) break
+                if (width == 2 && row.sumOf { contrast[it] } >= core) splitStem = true
+                end += w
+            }
+            if (end == first || end < px.size && (end until end + width).any { !paper(it) }) continue
+            if (first < w && (first until first + width).any { !clearBeyond(it, 0, -1, shade) }) continue
+            if (end >= px.size && (end - w until end - w + width).any { !clearBeyond(it, 0, 1, shade) }) continue
+            // A dot or accent can be a flat rectangle separated from its stem by paper.
+            fun aligned(i: Int) = (i % w until px.size step w).any { it !in first until end && on[it] }
+            if ((first until first + width).any { aligned(it) }) continue
+            // A two-column stroke can reach core strength even with no solid pixel.
+            // Only try both readings for short bars between stems, away from the bounds.
+            fun coreIn(columns: IntRange) = px.indices.any { on[it] && contrast[it] >= core && it % w in columns }
+            fun interior() = coreIn(0 until x) && coreIn(x + width until w)
+            val bar = width > 1 && end - first <= 2 * w && interior()
+            if (splitStem && !bar) continue
+            followsStem = false
+            if (!clearSide(first, end, -1, bar) || !clearSide(first + width - 1, end + width - 1, 1, bar)) continue
+            val vertical = width == 1 && end - first > w
+            if (bar || (vertical || followsStem) && interior()) {
+                if (strokes?.keep(x, first / w, width, (end - first) / w) != false) continue
+            }
+            for (k in first until end step w) on.fill(false, k, k + width)
+        }
     }
 
     // Projection onto the paper-to-core segment gives coverage even for colored or translucent text.
@@ -140,21 +216,84 @@ internal object LocalInk {
         }
     }
 
-    /** Use the observed core, even if it is only one pixel wide. Check its direction against the dump. */
+    // A flat crossbar can look like a patch of paper. Trace the same cores and
+    // antialiased edges to exposed paper on both sides of the bar before weighing it.
+    private fun restoreCrossbars(
+        px: IntArray, w: Int, paper: Int, core: Int, result: DoubleArray, excluded: BooleanArray?,
+    ) {
+        var previous = -1
+        for (right in px.indices) {
+            if (result[right] < 1 - ParityGates.INK_CUT || distance(px[right], core) > FLAT) continue
+            val left = previous
+            previous = right
+            // A paper sample needs three pixels between the two antialiased edges.
+            if (left < 0 || left / w != right / w || right - left < 6) continue
+            if (excluded != null && (left..right).any { excluded[it] }) continue
+            val a = left + 1
+            val b = right - 1
+            val first = coverage(paper, core, px[a])
+            val last = coverage(paper, core, px[b])
+            val fringe = if (first <= last) px[a] else px[b]
+            val edge = minOf(first, last)
+            if (edge < ParityGates.INK_CUT || (a + 1 until b).all { distance(px[it], paper) <= FLAT }) continue
+            val stems = intArrayOf(left, a, b, right)
+            fun exposed(step: Int): Boolean {
+                var offset = step
+                while (left + offset in px.indices) {
+                    if (stems.any { distance(px[it], px[it + offset]) > FLAT }) break
+                    if ((a + 1 until b).all { distance(px[it + offset], paper) <= FLAT }) return true
+                    offset += step
+                }
+                return false
+            }
+            if (!exposed(-w) || !exposed(w)) continue
+            // A detached patch or a dip below the fringe is paper. In either case
+            // the unchanged edges still belong to their stems. Never lower valid local coverage.
+            result[a] = maxOf(result[a], first)
+            result[b] = maxOf(result[b], last)
+            if ((a + 1 until b).all { coverage(paper, core, px[it]) >= edge || distance(px[it], fringe) <= FLAT }) {
+                for (i in a + 1 until b) result[i] = maxOf(result[i], coverage(paper, core, px[i]))
+            }
+        }
+    }
+
+    /**
+     * The core to weigh both sides against when each chose another one, or null when they chose the same or share neither.
+     * A graph line that shows through a stem tints a few of its pixels, and two levels decide whether they support each
+     * other: the tint was then the core on one side only, and the same digits weighed 12% apart. Two tints of one text stand
+     * out about as much from their paper. A core that stands out far less is a thinner or fainter stroke, which the other
+     * side can have too, as the soft edge of a full one. Weighed against that edge its full strokes would count for nothing.
+     */
+    fun sharedCore(web: ParityGates.Cores, vitro: ParityGates.Cores, color: Int): Int? =
+        if (same(web.chosen, vitro.chosen) || !equallyStrong(web, vitro)) null
+        else listOf(web.chosen, vitro.chosen).filter { web.has(it) && vitro.has(it) }.minByOrNull { distance(it, color) }
+
+    private fun equallyStrong(a: ParityGates.Cores, b: ParityGates.Cores): Boolean {
+        val first = distance(a.paper, a.chosen).toDouble()
+        val second = distance(b.paper, b.chosen).toDouble()
+        return maxOf(first, second) <= SAME_STRENGTH * SAME_STRENGTH * minOf(first, second)
+    }
+
+    /**
+     * Use the observed core, even if it is only one pixel wide. Check its direction against the dump. [px] is a crop that starts
+     * at the screen's row [originY]: the profile's top is the screen's, as the [silhouette]'s is already.
+     */
     fun profile(
         px: IntArray, w: Int, color: Int, excluded: BooleanArray?, withColumns: Boolean,
-        silhouette: ParityGates.Profile? = null,
+        silhouette: ParityGates.Profile? = null, sharedCore: Int? = null, originY: Int,
     ): ParityGates.Profile? {
         // Prefer a supported stroke to a lone antialiased pixel near the declared color.
-        val core = px.indices.asSequence().filter { i ->
+        val strokes = px.indices.filter { i ->
             (excluded == null || !excluded[i]) && (i >= w && distance(px[i], px[i - w]) <= FLAT ||
                 i % w > 0 && distance(px[i], px[i - 1]) <= FLAT)
-        }.minByOrNull { distance(px[it], color) }?.let { px[it] } ?: return null
+        }.mapTo(LinkedHashSet()) { px[it] }
+        val core = sharedCore ?: strokes.minByOrNull { distance(it, color) } ?: return null
         // A tinted stroke can have a flat center. Paper must be at least halfway
         // back toward the background (one quarter of the squared distance). A lone interior patch cannot support both ends of a row.
         // Cap this test by the usual paper contrast: on a two-tone row the farther
         // color must not cause us to erase the paper closer to the text.
         val paper = ParityGates.background(px)
+        val cores = ParityGates.Cores(core, strokes, paper)
         val reference = distance(paper, core)
         val rows = List(px.size / w) { y ->
             val candidates = spans(px, w, y, core)
@@ -225,6 +364,7 @@ internal object LocalInk {
                     (maxOf(0, x - 1)..minOf(w - 1, x + 1)).any { result[row * w + it] >= 0.5 }
                 }) result[i] = 0.0
         }
+        if (ParityGates.InkDirection(paper, color).accepts(core)) restoreCrossbars(px, w, paper, core, result, excluded)
         var mass = 0.0
         val edges = DoubleArray(w)
         val columns = if (withColumns) DoubleArray(w) else null
@@ -244,8 +384,8 @@ internal object LocalInk {
         val last = edges.indexOfLast { it > 0 }
         val width = if (first == last) 1.0 else last - first - 1 + edges[first] + edges[last]
         // Without a flat patch the luma mask can count the ramp itself as ink.
-        if (supported.isNotEmpty() && silhouette != null) return silhouette.copy(localWeight = mass / width)
+        if (supported.isNotEmpty() && silhouette != null) return silhouette.copy(localWeight = mass / width, cores = cores)
         val shares = if (columns == null) emptyList() else (first..last).map { columns[it] / mass }
-        return ParityGates.Profile(mass, last - first + 1, bottom - top + 1, top, shares, localWeight = mass / width)
+        return ParityGates.Profile(mass, last - first + 1, bottom - top + 1, originY + top, shares, localWeight = mass / width, cores = cores)
     }
 }

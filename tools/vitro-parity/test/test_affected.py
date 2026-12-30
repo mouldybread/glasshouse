@@ -13,7 +13,11 @@ from unittest.mock import patch
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
+sys.path.insert(0, os.path.join(HERE, "..", ".."))
 import affected as A  # noqa: E402
+import scratch_git  # noqa: E402
+
+scratch_git.leave_the_real_one()
 
 ROOT = os.path.abspath(os.path.join(HERE, "..", "..", ".."))
 
@@ -131,15 +135,16 @@ class MoreInfoSheet(ctx: Ctx) {
 """
 
 
-def module(**over):
+def module_files(**over):
     files = {A.VIEW_FILE: VIEW, CARDS + "TileCard.kt": TILE, CARDS + "Gauge.kt": GAUGE, CARDS + "MoreInfoSheet.kt": MORE_INFO,
              CARDS + "Specs.kt": SPECS, A.SPECS_FILE: REGISTRY}
     files.update(over)
-    return A.Module(files)
+    return files
 
 
-def decl(m, path, name):
-    return (path, name)
+def module(**over):
+    return A.Module(module_files(**over))
+
 
 
 _REAL = None
@@ -161,6 +166,54 @@ def real_module():
 
 
 class KotlinTest(unittest.TestCase):
+    def test_module_reads_committed_kotlin_in_one_batch(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(A, "ROOT", tmp):
+            A.git("init", "-q")
+            self.commit_files(tmp, {CARDS + "ignore.txt": "skip"})
+            with self.assertRaisesRegex(ValueError, "No Kotlin sources"):
+                A.module_at("HEAD")
+            files = {CARDS + "A B.kt": "// café\r\nclass One", CARDS + "Other.kt": "class Two\n"}
+            self.commit_files(tmp, files)
+            os.remove(os.path.join(tmp, CARDS, "Other.kt"))
+            with patch.object(A, "read_blobs", wraps=A.read_blobs) as read:
+                self.assertEqual(A.module_at("HEAD").files, {
+                    CARDS + "A B.kt": "// café\nclass One",
+                    CARDS + "Other.kt": "class Two\n",
+                })
+                read.assert_called_once()
+            with patch.object(A, "read_blobs", return_value=[None, None]):
+                with self.assertRaisesRegex(ValueError, "Missing Kotlin source"):
+                    A.module_at("HEAD")
+
+    def commit_files(self, root, files):
+        for path, text in files.items():
+            dest = os.path.join(root, path)
+            os.makedirs(os.path.dirname(dest), exist_ok=True)
+            with open(dest, "wb") as f:
+                f.write(text.encode())
+        A.git("add", ".")
+        A.git("-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+              "-c", "commit.gpgsign=false", "commit", "-qm", "fixture")
+
+    def test_main_selects_the_case_for_a_committed_kotlin_edit(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(A, "ROOT", tmp):
+            A.git("init", "-q")
+            files = module_files()
+            for card in ("tile", "gauge"):
+                files[A.PARITY + "/corpus/" + card + "-a.json"] = json.dumps({"card": {"type": card}})
+            self.commit_files(tmp, files)
+            self.commit_files(tmp, {CARDS + "TileCard.kt": TILE.replace("Int = 4", "Int = 6")})
+            out = os.path.join(tmp, "affected")
+            with patch.object(sys, "stdout", new_callable=io.StringIO):
+                A.main(["--base", "HEAD^", "--head", "HEAD", "--pr-no-full", "--affected-file", out])
+            with open(out, encoding="utf-8") as f:
+                self.assertEqual(f.read().splitlines(), ["tile-a"])
+            incomplete = module_files()
+            del incomplete[CARDS + "TileCard.kt"]
+            with patch.object(A, "module_at", return_value=A.Module(incomplete)):
+                with self.assertRaisesRegex(ValueError, "Missing changed Kotlin source"):
+                    A.main(["--base", "HEAD^", "--head", "HEAD", "--pr-no-full"])
+
     def test_top_level_declarations_own_their_comments_and_know_private(self):
         ds = A.decls(TILE)
         self.assertEqual([(n, p) for n, _, _, p in ds], [("UNUSED", True), ("tilePadding", True), ("TileCardView", False)])
@@ -179,14 +232,7 @@ class KotlinTest(unittest.TestCase):
         self.assertEqual(len(specs), 7)
 
     def test_the_real_registry_parses(self):
-        files = {}
-        for d, _, names in os.walk(os.path.join(A.ROOT, A.VITRO_SRC)):
-            for n in names:
-                if n.endswith(".kt"):
-                    p = os.path.join(d, n)
-                    with open(p, encoding="utf-8") as fh:
-                        files[os.path.relpath(p, A.ROOT)] = fh.read()
-        specs, built = A.dispatch(A.Module(files))
+        specs, built = A.dispatch(real_module())
         self.assertIn("plant-status", built["PlantStatusCardView"])
         self.assertIn("custom:mushroom-template-card", built["TileCardView"])
         self.assertIn("tile", built["TileCardView"])
@@ -196,7 +242,7 @@ class KotlinTest(unittest.TestCase):
             listed = set(re.findall(r"^        (\w+),$", fh.read(), re.M))
         self.assertEqual({name for _, name in specs}, listed)
         self.assertEqual(len(set(specs.values())), len(specs))
-        self.assertEqual(len(specs), 81)
+        self.assertEqual(len(specs), 109)
 
     def climb(self, *changed, m=None):
         m = m or module()
@@ -213,6 +259,7 @@ class KotlinTest(unittest.TestCase):
         self.assertIn(A.DIALOG, types)
         self.assertEqual(self.climb((CARDS + "HaConfirmDialog.kt", "HaConfirmDialog"), m=m), ({A.DIALOG}, None))
         self.assertEqual(self.climb((CARDS + "HaCodeDialog.kt", "HaCodeDialog"), m=m), ({A.DIALOG}, None))
+        self.assertEqual(self.climb((CARDS + "LogbookDetailView.kt", "LogbookDetailView"), m=m), ({A.DIALOG}, None))
         self.assertFalse(A.tap_only(A.VITRO_SRC + "dev/glassworks/engine/vitro/clarity/VitroClarity.kt"))
         dialog_cases = {"dialog-confirm-dark": {"dialog": "confirm"}, "tile-a": {"card": {"type": "tile"}}}
         self.assertEqual(A.cases_for_types(dialog_cases, {A.DIALOG}), {"dialog-confirm-dark": ["its dialog"]})
@@ -246,10 +293,21 @@ class KotlinTest(unittest.TestCase):
     # whoever names them, so a new user (a card drawing with HaCodeDialog's KeypadGrid) must be a decision: it fails here.
     TAP_ONLY_USERS = {
         ("HaCodeDialog.kt", "HaCodeDialog"): {"EntityRowControls.kt:EntityRowControls",
-                                               "MushroomAlarmControlPanelCard.kt:MushroomAlarmControlPanelCardView",
-                                               "TileCardModeFeatures.kt:buildAlarmModesFeature",
-                                               "TileCardModeFeatures.kt:buildLockCommandsFeature", "VitroEngine.kt:VitroEngine"},
-        ("HaConfirmDialog.kt", "HaConfirmDialog"): {"VitroCardContext.kt:VitroCardContext", "VitroEngine.kt:VitroEngine"},
+                                               "AlarmModes.kt:AlarmModeRequests",
+                                               "IslandCodes.kt:IslandCodes",
+                                               "TileCardModeFeatures.kt:protectedLock", "VitroEngine.kt:VitroEngine"},
+        ("HaConfirmDialog.kt", "HaConfirmDialog"): {"EntityRowControls.kt:EntityRowControls",
+                                                     "IslandActions.kt:confirm",
+                                                     "AlarmModes.kt:AlarmModeRequests",
+                                                     "TileButtonFeatures.kt:buildButtonFeature",
+                                                     "TodoItemEditDialog.kt:TodoItemEditDialog",
+                                                     "TodoListCard.kt:TodoListCardView",
+                                                     "VitroCardContext.kt:VitroCardContext", "VitroEngine.kt:VitroEngine"},
+        # The media card's button with the speakers opens it, as More Info's does (#4416).
+        ("GroupSpeakersDialog.kt", "GroupSpeakersDialog"): {"MediaControlCard.kt:MediaControlCardView"},
+        # A row's tap opens its entry's detail, its card closes it when it goes, and the engine when the page does (#3989).
+        ("LogbookDetailDialog.kt", "LogbookDetailDialog"): {"VitroEngine.kt:VitroEngine"},
+        ("LogbookDetailDialog.kt", "LogbookDetails"): {"LogbookCard.kt:LogbookCardView", "LogbookRows.kt:LogbookRows"},
     }
 
     def test_who_names_a_tap_only_declaration_is_pinned(self):
@@ -345,19 +403,12 @@ class KotlinTest(unittest.TestCase):
         self.assertEqual(len(m.at(CARDS + "TileCard.kt", [(1, 1)])), 3)
 
     def test_a_comment_in_the_real_plant_card_picks_the_plant_cases(self):
-        files = {}
-        for d, _, names in os.walk(os.path.join(A.ROOT, A.VITRO_SRC)):
-            for n in names:
-                if n.endswith(".kt"):
-                    p = os.path.join(d, n)
-                    with open(p, encoding="utf-8") as fh:
-                        files[os.path.relpath(p, A.ROOT)] = fh.read()
-        m = A.Module(files)
+        m = real_module()
         path = next(p for p, ds in m.decls.items() for d in ds if d[0] == "PlantStatusCardView")
         _, first, last, _ = next(d for d in m.decls[path] if d[0] == "PlantStatusCardView")
         types, why = A.card_types((m, m), m.at(path, [(last - 1, last - 1)]))
         self.assertEqual((types, why), ({"plant-status"}, None))
-        cases = A.load_cases(A.ROOT)
+        cases = A.Corpus(A.ROOT)
         hit = A.cases_for_types(cases, types)
         self.assertTrue(hit)
         self.assertTrue(all("plant-status" in A.types_of(cases[c]) for c in hit))
@@ -479,9 +530,79 @@ class ChooseTest(unittest.TestCase):
                   "engines/engine-vitro/build.gradle.kts", "engines/engine-gecko/src/main/java/X.kt",
                   "core/src/main/java/dev/glassworks/MainActivity.kt", "engines/engine-vitro/src/test/parity/home.json"):
             self.assertIsNotNone(self.choose(p).full, p)
+        # Non-pr.yml workflows do not trigger or widen the device parity run.
+        for p in (".github/workflows/core-emulators.yml", ".github/workflows/web-deploy.yml",
+                  ".github/workflows/release.yml", ".github/workflows/discord-releases.yml"):
+            self.assertIsNone(self.choose(p).full, p)
+            self.assertEqual(A.plan(self.choose(p), self.cases)["mode"], "skip", p)
         sel = self.choose("docs/ci.md", full_label=True)
         self.assertIn("device-full", sel.full)
         self.assertEqual(A.plan(sel, self.cases)["mode"], "full")
+        # With pr_no_full, shared changes draw smoke (+ directly affected) unless device-full is set.
+        shared = self.choose("core/src/main/java/dev/glassworks/MainActivity.kt")
+        downgraded = A.plan(shared, self.cases, pr_no_full=True)
+        self.assertEqual(downgraded["mode"], "selected")
+        self.assertEqual(downgraded["cases"], list(A.SMOKE))
+        self.assertEqual(downgraded["affected_cases"], [])
+        self.assertIn("device-full", "\n".join(downgraded["summary"]))
+        # Explicit full label still draws everything even when pr_no_full is active.
+        with patch.object(A, "changed_files", return_value=[("M", "core/src/main/java/dev/glassworks/MainActivity.kt")]):
+            with patch.object(sys, "stdout", new_callable=io.StringIO) as out:
+                A.main(["--base", "HEAD", "--pr-no-full", "--full-label", "--json"])
+                self.assertEqual(json.loads(out.getvalue())["mode"], "full")
+            with patch.object(sys, "stdout", new_callable=io.StringIO) as out:
+                A.main(["--base", "HEAD", "--pr-no-full", "--json"])
+                self.assertEqual(json.loads(out.getvalue()), {"mode": "selected", "cases": list(A.SMOKE)})
+
+    def test_a_shared_change_keeps_the_cards_the_rest_of_the_change_reaches(self):
+        # #3949: a chart's change drew no chart once the same pull request also changed the card list or pr.yml.
+        m = module()
+
+        def lines(path, name):
+            return next([(x, y)] for n, x, y, _ in m.decls[path] if n == name)
+        dial = {CARDS + "Gauge.kt": lines(CARDS + "Gauge.kt", "DialView")}  # the gauge, and the More Info sheet
+        listed = {A.SPECS_FILE: lines(A.SPECS_FILE, "CardSpecs")}
+        margin = {CARDS + "Gauge.kt": dial[CARDS + "Gauge.kt"] + lines(CARDS + "Gauge.kt", "SharedLayout")}
+        gauges = ["mi-tile", "stack-a"]
+        for shared, ranges in (((), dial), ((), {**dial, **listed}), ((), margin), ((".github/workflows/pr.yml",), dial)):
+            sel = self.choose(*shared, *ranges, kotlin=lambda r=ranges: ((m, m), {p: (x, x) for p, x in r.items()}), pr_no_full=True)
+            plan = A.plan(sel, self.cases, pr_no_full=True)
+            self.assertEqual((plan["mode"], plan["affected_cases"]), ("selected", gauges), (shared, list(ranges)))
+            self.assertEqual(sel.full is None, not shared and ranges is dial)
+            # With the label everything is drawn, and the change's own cases are the same ones (#1612).
+            sel = self.choose(*shared, *ranges, kotlin=lambda r=ranges: ((m, m), {p: (x, x) for p, x in r.items()}),
+                              full_label=True, pr_no_full=True)
+            plan = A.plan(sel, self.cases, full_label=True)
+            self.assertEqual((plan["mode"], plan["cases"], plan["affected"], plan["affected_cases"]), ("full", [], 2, gauges))
+            # A push that draws everything has none.
+            self.assertEqual(A.plan(sel, self.cases)["affected_cases"], [])
+        # A declaration more cases than the limit draw with is shared too: the smoke set checks it.
+        with patch.object(A, "SHARED_CASES", 1):
+            sel = self.choose(*dial, kotlin=lambda: ((m, m), {p: (x, x) for p, x in dial.items()}), pr_no_full=True)
+        self.assertIn("`DialView`, which 2 cases draw with", sel.full)
+        self.assertEqual(A.plan(sel, self.cases, pr_no_full=True)["cases"], list(A.SMOKE))
+        summary = "\n".join(A.plan(sel, self.cases, pr_no_full=True)["summary"])
+        self.assertIn("**1 changed declaration(s) left out as shared.**", summary)
+        self.assertIn("- `Gauge.kt`, `DialView`: 2 cases, not drawn", summary)
+        # Anywhere else, one shared change still draws everything.
+        ranges = {**dial, **listed}
+        sel = self.choose(*ranges, kotlin=lambda: ((m, m), {p: (x, x) for p, x in ranges.items()}))
+        self.assertEqual(A.plan(sel, self.cases)["mode"], "full")
+
+    def test_the_summary_names_every_declaration_left_out(self):
+        # #3949: what isn't drawn on the pull request is said, so its author can ask for the full draw.
+        def lines(left_out):
+            sel = A.Selection()
+            sel.everything("shared")
+            sel.left_out = left_out
+            return [x for x in A.plan(sel, self.cases, pr_no_full=True)["summary"] if "not drawn" in x or " more, " in x]
+        self.assertEqual(lines([]), [])
+        few = [((CARDS + "Few.kt", "few"), 151, "w"), ((CARDS + "Chart.kt", "ChartView"), 949, "w"), ((A.VIEW_FILE, "VitroView"), None, "w")]
+        self.assertEqual(lines(few), ["- `VitroView.kt`, `VitroView`: every case, not drawn",
+                                      "- `Chart.kt`, `ChartView`: 949 cases, not drawn", "- `Few.kt`, `few`: 151 cases, not drawn"])
+        many = lines([((CARDS + "Many.kt", f"d{n}"), n, "w") for n in range(200, 225)])
+        self.assertEqual((len(many), many[0], many[19], many[20]), (21, "- `Many.kt`, `d224`: 224 cases, not drawn",
+                         "- `Many.kt`, `d205`: 205 cases, not drawn", "- … and 5 more, 25 in all"))
 
     def test_what_the_device_comparison_scores_with_draws_everything(self):
         # DeviceParityReportTest, the comparison the device job runs, and every object of the harness's test tree it
@@ -495,6 +616,11 @@ class ChooseTest(unittest.TestCase):
             report = f.read()
         used = {o for o in objects if re.search(rf"\b{o}\.", report)}
         self.assertTrue({"NeighbourSpill", "ParityGates", "ParityDiff"} <= used, used)
+        # ParityGates also delegates scoring to helpers such as LocalInk.
+        with open(os.path.join(tree, "ParityGates.kt"), encoding="utf-8") as f:
+            gates = f.read()
+        used.update(o for o in objects if re.search(rf"\b{o}\.", gates))
+        self.assertIn("LocalInk", used)
         for o in sorted(used):
             p = f"engines/engine-vitro/src/test/java/dev/glassworks/engine/vitro/parity/{o}.kt"
             self.assertIsNotNone(self.choose(p).full, p)
@@ -511,6 +637,10 @@ class ChooseTest(unittest.TestCase):
         for oracle in ("tools/vitro-parity/home-overview-oracle.mjs", "tools/vitro-parity/energy-oracle.mjs"):
             p = A.plan(self.choose(oracle), self.cases)
             self.assertEqual((p["mode"], p["cases"]), ("selected", list(A.SMOKE)), oracle)
+
+    def test_the_element_theme_generator_is_host_only(self):
+        p = A.plan(self.choose("tools/vitro-parity/ha-element-vars.mjs"), self.cases)
+        self.assertEqual((p["mode"], p["cases"]), ("selected", list(A.SMOKE)))
 
     def test_a_host_only_harness_change_runs_the_smoke_set(self):
         p = A.plan(self.choose("tools/vitro-parity/report_issues.py"), self.cases)
@@ -759,11 +889,155 @@ class SelectionWorkflowTest(unittest.IsolatedAsyncioTestCase):
             log, result = await run("schedule", '{"sizes":[2,1],"seconds":[40,20]}')
             self.assertNotIn("::warning", log)
             self.assertIn("shards=[0,1]", result)
-            self.assertIn("count=2", result)
+            self.assertIn("count=2\nbig=false", result)
+            _, result = await run("schedule", json.dumps({"sizes": [2] * 10, "seconds": [40] * 10}))
+            self.assertIn("count=10\nbig=true", result)
+
+    async def test_a_failed_selection_fails_a_pull_request_without_the_full_label(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            stubs, out, calls = (os.path.join(tmp, n) for n in ("stubs.bash", "out", "calls"))
+            with open(stubs, "w", encoding="utf-8") as f:
+                f.write(
+                    'gh() { [[ "$2" == */labels ]] && printf "%s" "$NOW" || return 1; }\n'
+                    'python3() {\n'
+                    '  printf "%s\\n" "$*" >> "$CALLS"\n'
+                    '  [[ " $* " == *" --full "* ]] || return 1\n'
+                    '  printf "mode=full\\n" >> "$RUNNER_TEMP/select.out"\n'
+                    '  printf \'{"mode":"full","cases":[]}\'\n'
+                    '}\n'
+                    'timeout() { cat >/dev/null; echo \'{"sizes":[4,4],"seconds":[40,40]}\'; }\n'
+                )
+            env = dict(os.environ, BASH_ENV=stubs, REPO="o/r", PR="1", LABELS="", BEFORE="", BRANCH="exp/vitro",
+                       DISPATCH_BASE="main", CALLS=calls, GITHUB_OUTPUT=out,
+                       GITHUB_STEP_SUMMARY=os.path.join(tmp, "md"), RUNNER_TEMP=tmp)
+
+            async def run(event, now=""):
+                for p in (out, calls):
+                    open(p, "w").close()
+                proc = await asyncio.create_subprocess_exec(
+                    "bash", "tools/vitro-parity/select-ci.sh", cwd=ROOT, env=dict(env, EVENT=event, NOW=now),
+                    stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+                stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=30)
+                return proc.returncode, stdout.decode() + stderr.decode(), open(out, encoding="utf-8").read(), open(calls, encoding="utf-8").read()
+
+            code, log, result, ran = await run("pull_request", now="")
+            self.assertEqual(code, 1, log)
+            self.assertIn("::error title=Device parity::", log)
+            self.assertEqual(result, "")
+            self.assertNotIn("--full ", ran)
+
+            for event, now in [("pull_request", "device-full\n"), ("schedule", ""), ("push", ""), ("workflow_dispatch", "")]:
+                with self.subTest(event=event, now=now):
+                    code, log, result, ran = await run(event, now=now)
+                    self.assertEqual(code, 0, log)
+                    self.assertIn("mode=full", result)
+                    self.assertIn("--full", ran)
+
+    async def test_the_labels_as_they_are_now_beat_the_events(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            stubs, args = os.path.join(tmp, "stubs.bash"), os.path.join(tmp, "args")
+            with open(stubs, "w", encoding="utf-8") as f:
+                f.write('gh() { [[ "$2" == */labels ]] || { echo 0; return; }; printf "%s" "$NOW"; return "$ANSWER"; }\n'
+                        'python3() { printf "%s\\n" "$*" >> "$ARGS"; }\n'
+                        'timeout() { cat >/dev/null; echo \'{"sizes":[],"seconds":[]}\'; }\n')
+            env = dict(os.environ, BASH_ENV=stubs, EVENT="pull_request", REPO="o/r", PR="1", WEB_SET="7", ARGS=args,
+                       GITHUB_OUTPUT=os.path.join(tmp, "out"), GITHUB_STEP_SUMMARY=os.path.join(tmp, "md"), RUNNER_TEMP=tmp)
+            # (labels now, gh's exit code, the event's labels): the flag the selection gets.
+            for now, answer, event, flag in [("", "0", "device-full", "--pr-no-full"),
+                                             ("device-full\n", "0", "", "--full-label"),
+                                             ("", "1", "device-full", "--full-label"),
+                                             ("", "1", "", "--pr-no-full")]:
+                with self.subTest(now=now, answer=answer, event=event):
+                    open(args, "w").close()
+                    proc = await asyncio.create_subprocess_exec(
+                        "bash", "tools/vitro-parity/select-ci.sh", cwd=ROOT,
+                        env=dict(env, NOW=now, ANSWER=answer, LABELS=event),
+                        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+                    await asyncio.wait_for(proc.communicate(), timeout=30)
+                    with open(args, encoding="utf-8") as fh:
+                        self.assertIn(flag, fh.readline().split())
+
+    async def test_device_fresh_turns_reuse_off_and_lifts_the_warm_cap(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            stubs, args, out = (os.path.join(tmp, n) for n in ("stubs.bash", "args", "out"))
+            with open(stubs, "w", encoding="utf-8") as f:
+                # A stored set exists (WEB_SET), so only the label keeps the shards uncapped.
+                f.write('gh() { [[ "$2" == */labels ]] && printf "%s" "$NOW" || echo 1; }\n'
+                        'python3() { :; }\n'
+                        'timeout() { cat >/dev/null; printf "%s\\n" "$*" >> "$ARGS"; echo \'{"sizes":[],"seconds":[]}\'; }\n')
+            env = dict(os.environ, BASH_ENV=stubs, EVENT="pull_request", REPO="o/r", PR="1", WEB_SET="7", ARGS=args, LABELS="",
+                       GITHUB_OUTPUT=out, GITHUB_STEP_SUMMARY=os.path.join(tmp, "md"), RUNNER_TEMP=tmp)
+            for now, fresh in [("area: ci\ndevice-fresh\n", True), ("area: ci\n", False)]:
+                with self.subTest(now=now):
+                    for path in (args, out):
+                        open(path, "w").close()
+                    proc = await asyncio.create_subprocess_exec(
+                        "bash", "tools/vitro-parity/select-ci.sh", cwd=ROOT, env=dict(env, NOW=now),
+                        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+                    await asyncio.wait_for(proc.communicate(), timeout=30)
+                    with open(out, encoding="utf-8") as fh:
+                        self.assertEqual("web_fresh=true" in fh.read().splitlines(), fresh)
+                    with open(args, encoding="utf-8") as fh:
+                        self.assertEqual("--max-shards" in fh.readline(), not fresh)
+
+    async def test_a_run_that_proves_an_older_set_draws_the_days_sample_too(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            stubs, args, out, plan = (os.path.join(tmp, n) for n in ("stubs.bash", "args", "out", "plan"))
+            with open(stubs, "w", encoding="utf-8") as f:
+                # affected.py picks one case, or none; the sample and the planner's input are the real script's.
+                f.write('gh() { [[ "$2" == */labels ]] && printf "%s" "$NOW" || echo 1; }\n'
+                        'python3() { printf "mode=%s\\ncases=%s\\naffected=1\\n" "$MODE" "$PICKED" >> "$RUNNER_TEMP/select.out"; printf \'{"mode":"%s","cases":[%s]}\' "$MODE" "${PICKED:+\\"$PICKED\\"}"; }\n'
+                        'timeout() { cat > "$PLANNED"; printf "%s\\n" "$*" >> "$ARGS"; echo \'{"sizes":[3],"seconds":[30]}\'; }\n')
+            env = dict(os.environ, BASH_ENV=stubs, EVENT="pull_request", REPO="o/r", PR="1", WEB_SET="7", ARGS=args, LABELS="",
+                       PLANNED=plan, GITHUB_OUTPUT=out, GITHUB_STEP_SUMMARY=os.path.join(tmp, "md"), RUNNER_TEMP=tmp)
+            for prove, now, mode, picked in [("true", "", "selected", "tile-light"), ("true", "", "skip", ""),
+                                             ("true", "device-fresh\n", "selected", "tile-light"), ("false", "", "selected", "tile-light")]:
+                with self.subTest(prove=prove, now=now, mode=mode):
+                    for path in (args, out):
+                        open(path, "w").close()
+                    proc = await asyncio.create_subprocess_exec(
+                        "bash", "tools/vitro-parity/select-ci.sh", cwd=ROOT, env=dict(env, NOW=now, PROVE=prove, MODE=mode, PICKED=picked),
+                        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+                    log = b"".join(await asyncio.wait_for(proc.communicate(), timeout=30)).decode()
+                    self.assertNotIn("::warning", log)
+                    with open(out, encoding="utf-8") as fh:
+                        got = dict(line.split("=", 1) for line in fh.read().splitlines())
+                    with open(plan, encoding="utf-8") as fh:
+                        planned = json.load(fh)
+                    self.assertEqual(got["cases"], ",".join(planned["cases"]), "the draw gets what was planned")
+                    self.assertEqual(got["mode"], planned["mode"])
+                    if prove == "true" and not now:
+                        sample = got["kept_sample"].split(",")
+                        self.assertGreater(len(sample), 39)
+                        self.assertEqual(planned["mode"], "selected")
+                        self.assertLessEqual({*sample, *filter(None, [picked])}, set(planned["cases"]))
+                    else:
+                        self.assertEqual((planned["cases"], "kept_sample" in got), ([picked], False))
+                    # A run that draws every screen of its own accord needs a cold run's shards.
+                    with open(args, encoding="utf-8") as fh:
+                        self.assertEqual("--max-shards" in fh.read(), prove == "false")
 
 
 class CorpusTest(unittest.TestCase):
-    cases = A.load_cases(A.ROOT)
+    cases = A.Corpus(A.ROOT)
+
+    def test_case_bodies_are_read_only_when_needed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = os.path.join(tmp, A.PARITY, "corpus")
+            os.makedirs(directory)
+            for name, text in [("broken.json", "{"), ("clock.json", "{}"), ("other.txt", "")]:
+                with open(os.path.join(directory, name), "w", encoding="utf-8") as f:
+                    f.write(text)
+            cases = A.Corpus(tmp)
+            self.assertEqual(list(cases), ["broken", "clock"])
+            self.assertIn("broken", cases)
+            self.assertEqual(cases["clock"], {})
+            os.remove(os.path.join(directory, "clock.json"))
+            self.assertEqual(cases["clock"], {})
+            with self.assertRaises(KeyError):
+                cases["missing"]
+            with self.assertRaises(json.JSONDecodeError):
+                list(cases.items())
 
     def test_kotlin_option_checks_reach_island_cards_but_renderer_edits_do_not(self):
         path = CARDS + "CustomButtonCard.kt"
@@ -794,9 +1068,10 @@ internal object CustomButtonCardSpec : CardSpec(
 
     def test_island_cards_use_the_island_renderer_but_still_follow_routing_changes(self):
         mushroom = "custom:mushroom-template-card"
-        islands = {"x-census-mushroom-template-cardmod-horizontal-stripe",
-                   "x-census-mushroom-template-cardmod-nav-vertical"}
-        cases = {key: self.cases[key] for key in islands | {"mushroom-template-color"}}
+        # No Mushroom template card of the corpus is an island any more: the same card, sent to one.
+        islands = {"mushroom-template-island"}
+        color = self.cases["mushroom-template-color"]
+        cases = {"mushroom-template-color": color, "mushroom-template-island": dict(color, route="island", islands=True)}
         self.assertEqual(A.cases_for_types(cases, {mushroom}), {"mushroom-template-color": [mushroom]})
         self.assertEqual(A.cases_for_types(cases, {A.ISLAND}), {key: ["an island"] for key in islands})
         resource = A.choose([("M", A.ISLAND_RES + "/frontend-watch.js")], cases)
@@ -828,7 +1103,6 @@ internal object CustomButtonCardSpec : CardSpec(
         self.assertEqual(json.loads(out), sorted(c for c, v in self.cases.items() if A.drawn(v)))
 
     def test_the_github_output_names_the_affected_cases_apart_from_the_smoke_set(self):
-        import tempfile
         with tempfile.TemporaryDirectory() as d:
             out = os.path.join(d, "out")
             # No change between a commit and itself: skipped, and no case is this change's own.
@@ -843,7 +1117,6 @@ internal object CustomButtonCardSpec : CardSpec(
         self.assertIn("affected_cases=", lines)
 
     def test_affected_file_writes_only_affected_cases_without_smoke(self):
-        import tempfile
         with tempfile.TemporaryDirectory() as d:
             cases_file = os.path.join(d, "cases.txt")
             affected_file = os.path.join(d, "affected.txt")
@@ -864,6 +1137,24 @@ internal object CustomButtonCardSpec : CardSpec(
                 affected_only = f.read().splitlines()
         self.assertEqual(affected_only, ["clock"])
         self.assertEqual(drawn_cases, ["clock", *A.SMOKE])
+
+    def test_the_full_label_still_names_the_changes_own_cases(self):
+        # #1612: with `device-full` the list was empty, so nothing of the pull request's own could fail its run.
+        change = [("M", "engines/engine-vitro/src/test/parity/corpus/clock.json"), ("M", ".github/workflows/pr.yml")]
+        with tempfile.TemporaryDirectory() as d, patch.object(A, "changed_files", return_value=change):
+            for flag, mode, own in (("--full-label", "full", "clock"), ("--pr-no-full", "selected", "clock"), (None, "full", "")):
+                out = os.path.join(d, f"out{flag}")
+                with patch.object(sys, "stdout", new_callable=io.StringIO):
+                    A.main(["--base", "HEAD", "--github-output", out, *filter(None, [flag])])
+                with open(out, encoding="utf-8") as f:
+                    got = dict(line.split("=", 1) for line in f.read().splitlines())
+                self.assertEqual((got["mode"], got["affected_cases"]), (mode, own), flag)
+        with open(os.path.join(ROOT, ".github/workflows/pr.yml"), encoding="utf-8") as f:
+            step = f.read().split("- name: The change's own cases\n")[1].split("- name:")[0]
+        self.assertIn("if: github.event_name != 'push' && (", step)  # a push's own cases only warn
+        self.assertIn("|| needs.vitro-parity-select.outputs.affected_cases != '')", step)
+        self.assertIn("-PvitroDeviceAffected=$RUNNER_TEMP/device-affected.txt", step)
+
 
 if __name__ == "__main__":
     unittest.main()

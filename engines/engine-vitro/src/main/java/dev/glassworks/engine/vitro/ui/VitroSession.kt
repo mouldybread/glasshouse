@@ -10,15 +10,24 @@ import dev.glassworks.engine.Page
 import dev.glassworks.engine.vitro.GuardedHandler
 import dev.glassworks.engine.vitro.VitroClock
 import dev.glassworks.engine.vitro.camera.CameraPlayers
+import dev.glassworks.engine.vitro.cards.LockRequests
 import dev.glassworks.engine.vitro.data.EntityStore
 import dev.glassworks.engine.vitro.data.ForecastDay
 import dev.glassworks.engine.vitro.data.HaLocale
 import dev.glassworks.engine.vitro.data.HistoryPoint
 import dev.glassworks.engine.vitro.data.ServiceCallOutcome
+import dev.glassworks.engine.vitro.data.HaDisplay
+import dev.glassworks.engine.vitro.data.HaFormat
 import dev.glassworks.engine.vitro.energy.EnergyCollection
+import dev.glassworks.engine.vitro.energy.EnergyInfo
+import dev.glassworks.engine.vitro.energy.EnergyPrefs
+import dev.glassworks.engine.vitro.energy.EnergyResources
 import dev.glassworks.engine.vitro.energy.EnergyZones
 import dev.glassworks.engine.vitro.island.VitroIslandServer
 import dev.glassworks.engine.vitro.model.CardConfig
+import dev.glassworks.engine.vitro.model.CoreRules
+import dev.glassworks.engine.vitro.model.EnergyPanel
+import dev.glassworks.engine.vitro.model.LovelaceParser
 import org.json.JSONObject
 import java.time.ZoneId
 
@@ -36,18 +45,33 @@ class VitroSession(
     val store: EntityStore,
     val accessToken: () -> String?,
     val haConfig: () -> JSONObject = { JSONObject() },
-    val callService: (domain: String, service: String, data: JSONObject?, target: JSONObject?) -> Unit,
-    /**
-     * [callService] that reports whether Home Assistant accepted the call (false too when it never reached HA).
-     * Without one (tests) it calls [callService] and reports nothing.
-     */
-    val callServiceThen: (domain: String, service: String, data: JSONObject?, target: JSONObject?, done: (Boolean) -> Unit) -> Unit =
+    callService: (domain: String, service: String, data: JSONObject?, target: JSONObject?) -> Unit,
+    callServiceThen: (domain: String, service: String, data: JSONObject?, target: JSONObject?, done: (Boolean) -> Unit) -> Unit =
         { domain, service, data, target, _ -> callService(domain, service, data, target) },
     val callWs: (msg: JSONObject, done: (success: Boolean, result: Any?, error: JSONObject?) -> Unit) -> Unit = { _, done -> done(false, null, null) },
+    /** Which connection [callWs] sends on now, null for none: never equal to an earlier one ([dev.glassworks.engine.vitro.data.ClientRequests.connection]). */
+    val connection: () -> Any? = { null },
     val navigate: (path: String) -> Unit,
     val openMoreInfo: (entityId: String) -> Unit,
+    /** [openMoreInfo] from a dialog over the page, not from the sheet: the sheet there now is no step back from it. */
+    val replaceMoreInfo: (entityId: String) -> Unit = openMoreInfo,
     val fetchHistory: (entityIds: List<String>, hours: Int, done: (Map<String, List<HistoryPoint>>) -> Unit) -> Unit,
+    /** [fetchHistory] for a window of `hours` that ends at `endMs` rather than now. Without one (tests) it ends now. */
+    val fetchHistoryUntil: (entityIds: List<String>, hours: Int, endMs: Long, done: (Map<String, List<HistoryPoint>>) -> Unit) -> Unit =
+        { ids, hours, _, done -> fetchHistory(ids, hours, done) },
+    /**
+     * The history of one entity whose states `value` reads as numbers (null leaves one out), for the `hours` before `endMs`
+     * or, with null, before now. The default (tests, no engine) never answers.
+     */
+    val fetchStateHistory: (entityId: String, hours: Int, endMs: Long?, value: (String) -> Double?, done: (List<HistoryPoint>) -> Unit) -> Unit =
+        { _, _, _, _, _ -> },
     val subscribeTemplate: (template: String, onRendered: (String) -> Unit) -> () -> Unit,
+    /** [subscribeTemplate], calling `onError` once if Home Assistant refuses the template (or with null when there is no connection). */
+    val subscribeTemplateWithError: (
+        template: String,
+        onRendered: (String) -> Unit,
+        onError: (JSONObject?) -> Unit,
+    ) -> () -> Unit = { template, onRendered, _ -> subscribeTemplate(template, onRendered) },
     /** Loopback micro-host server + GeckoView [Page] factory for Tier 3 Custom Card Islands (zero WebView). */
     val islandServer: VitroIslandServer? = null,
     val openIslandPage: ((url: String) -> Page?)? = null,
@@ -59,6 +83,8 @@ class VitroSession(
     val subscribeForecast: (entityId: String, forecastType: String, onForecast: (List<ForecastDay>) -> Unit) -> () -> Unit = { _, _, _ -> {} },
     /** HA's `auth/current_user` result (`id`, `name`, `is_admin`, `is_owner`), empty until it arrives. */
     val haUser: () -> JSONObject = { JSONObject() },
+    /** The `id` of the user this connection has named, for what only some users may skip; null until it has. */
+    val knownUserId: () -> String? = { null },
     /**
      * The players a live camera can use ([CameraPlayers]: HLS and MJPEG, and WebRTC once its player registers).
      * Null (tests, no engine): no player, so live cameras poll snapshots.
@@ -103,11 +129,17 @@ class VitroSession(
     val now: () -> Long = VitroClock::now,
     /** The dashboard's own URL (HA's page `location`), which relative links resolve against; null when unknown. */
     val pageUrl: () -> String? = { null },
+    /** `onChange` runs (on any thread) each time [pageUrl] changes, its `#hash` too, until the returned handle is called. */
+    val watchPage: (onChange: () -> Unit) -> () -> Unit = { { } },
+    /** card-mod's `panel` variable for the view being built ([dev.glassworks.engine.vitro.data.CardModPanel]). Main thread. */
+    val cardModPanel: (view: ViewBuildTag) -> JSONObject = { JSONObject() },
     /**
      * A web island looked up [entityId] at runtime: the entity subscription takes it in, so its changes reach the
      * island. Any thread. The default (tests, no engine) does nothing.
      */
     val watchEntity: (entityId: String) -> Unit = {},
+    /** A cached card can read a state after another view has taken the screen. */
+    val watchViewEntity: (ViewBuildTag, String) -> Unit = { _, id -> watchEntity(id) },
     /**
      * Asks Home Assistant now for the display data (state words, icons) of [entityIds] that Vitro doesn't have yet,
      * rather than once a subscription's snapshot brings them (More Info of an entity outside the dashboard's, #1744).
@@ -197,6 +229,8 @@ class VitroSession(
      * when the panel has no copy for this Home Assistant: a web island starts its card's storage from it (#881).
      */
     val pageStorage: () -> JSONObject? = { null },
+    /** The web context this page opened with ([dev.glassworks.web.WebContexts]): what it still says after a sign-out isn't the next one's. */
+    val pageContext: String? = null,
     /**
      * HA's `showToast`: a toast over the page ([HaToast]), which outlives the card or sheet that showed it (an update
      * that failed after its dialog closed). Main thread. The default (tests, no engine) shows nothing.
@@ -208,38 +242,105 @@ class VitroSession(
      */
     val navigateReplace: (path: String) -> Unit = navigate,
     /**
-     * Opens HA's own More Info dialog for an entity in HA's frontend, over the view on screen, on its `more-info-view`
-     * ([view], null for its default), for what only HA's frontend has ([reason]): a logbook entry's detail dialog.
-     * False when there's no page to open it in (tests, no engine): the caller does what it would without HA's frontend.
+     * The optional connection from [connection] pins a call to that socket through enqueue.
+     * A lock must distinguish a lost response from an explicit refusal. Test sessions may supply just [callServiceThen].
+     * More Info's own request for a lock goes out here and waits for the answer: it takes nothing back, itself included.
      */
-    val moreInfoInFrontend: (entityId: String, view: String?, reason: String) -> Boolean = { _, _, _ -> false },
-    /** A lock must distinguish a lost response from an explicit refusal. Test sessions may supply just [callServiceThen]. */
-    val callServiceWithOutcome: (String, String, JSONObject?, JSONObject?, (ServiceCallOutcome) -> Unit) -> Unit =
-        { domain, service, data, target, done ->
+    val callServiceWithOutcome: (String, String, JSONObject?, JSONObject?, Any?, (ServiceCallOutcome) -> Unit) -> Unit =
+        { domain, service, data, target, _, done ->
             callServiceThen(domain, service, data, target) { ok ->
                 done(if (ok) ServiceCallOutcome.ACCEPTED else ServiceCallOutcome.REFUSED)
             }
         },
+    /** [callServiceWithOutcome] with HA's error object when it refuses the call, for a dialog that shows it in place. */
+    val callServiceWithError: (String, String, JSONObject?, JSONObject?, (ServiceCallOutcome, JSONObject?) -> Unit) -> Unit =
+        { domain, service, data, target, done -> callServiceWithOutcome(domain, service, data, target, null) { done(it, null) } },
+    /**
+     * Follows entities the dashboard may not, until the returned handle is called ([HaDashboardClient.followWhile]): what a
+     * dialog shows while it's open. The default (tests, no engine) is [watchEntity] for each, which never ends.
+     */
+    val followWhile: (entityIds: Set<String>) -> () -> Unit = { ids -> ids.forEach(watchEntity); { } },
     val openAssist: (startListening: Boolean, pipelineId: String) -> Unit = { _, _ -> },
+    /** Process-wide sign-in number (`HaAuth.signInGeneration`) this session was created for; null in standalone card tests. */
+    val signIn: Long? = null,
 ) {
+    /** The page's window ([VitroView.viewport], which sets it here), which media queries, `vw` and `vh` ask for; null for a card outside a page (tests). */
+    internal var viewport: HostViewport? = null
+
+    /** Calls a service. A lock's takes back an earlier request for it that still waits ([LockRequests.called]). */
+    val callService: (domain: String, service: String, data: JSONObject?, target: JSONObject?) -> Unit = { domain, service, data, target ->
+        LockRequests.called(store, domain, data, target)
+        callService(domain, service, data, target)
+    }
+
+    /**
+     * [callService] that reports whether Home Assistant accepted the call (false too when it never reached HA).
+     * Without one (tests) it calls [callService] and reports nothing. The answer comes on the socket's thread: a card
+     * asks through [VitroCardContext.callServiceThen], which passes it on to the main one.
+     */
+    val callServiceThen: (domain: String, service: String, data: JSONObject?, target: JSONObject?, done: (Boolean) -> Unit) -> Unit =
+        { domain, service, data, target, done ->
+            LockRequests.called(store, domain, data, target)
+            callServiceThen(domain, service, data, target, done)
+        }
+
     internal var cameraTalk: dev.glassworks.engine.vitro.camera.CameraTalkPage? = null
+    /** Unique per-session identifier used to scope unsigned `media-source://` bitmap cache keys without retaining the session. */
+    internal val id: Long = nextSessionId.incrementAndGet()
+    /** The page the cards are on ([PageControls]), or null without one. */
+    internal var page: PageControls? = null
+    /** The pictures nothing answered for, asked for again when the connection is back. */
+    internal val picturesAgain by lazy(LazyThreadSafetyMode.NONE) { PicturesAgain(this) }
+    /** Tests set their own limit. */
+    internal var big: BigPictures? = null
+    /** The pictures shown at the size they're drawn at, and their limit. */
+    internal fun bigPictures(context: android.content.Context): BigPictures = big ?: BigPictures.limitFor(context).let { limit ->
+        ImageBody.largestRead = BigPictures.largestRead(limit)
+        BigPictures(limit).also { big = it }
+    }
     internal val canTalk: Boolean get() = cameraTalk != null && cameraPlayers?.supportsTalk == true
     /** The main thread, for the cards' own updates: one that throws is logged and dropped ([GuardedHandler]). */
     val main: Handler = GuardedHandler(Looper.getMainLooper())
+    internal val scriptForms = dev.glassworks.engine.vitro.ScriptForms(main) { haUser().optString("id", "").ifEmpty { null } }
+
+    /** When the cards draw the states that come in ([StateDraws]). */
+    internal val stateDraws = StateDraws(main)
+    internal var loadingSlots: LoadingSlots? = null
+
+    /** When its graphs draw the data that comes in ([GraphTurns]). */
+    internal val graphTurns = GraphTurns(main)
 
     /** The image loader's GETs: redirects followed hop by hop, the panel's token on HA's own origin only ([HaFetch]). */
     internal val http: HaFetch by lazy { HaFetch({ haBase }, accessToken) }
 
+    /** Shared per-entity cache and live subscription for `config/entity_registry/get` (numeric favorite tile features). */
+    internal val entityRegistryEntries: EntityRegistryEntries by lazy { EntityRegistryEntries(this) }
+
+    /** Main thread. Only the most recent Bubble slider for an entity may finish a delayed command.
+     * Opaque tokens keep the session from retaining a card or its views. */
+    internal val pendingBubbleSliders = HashMap<String, Any>()
+
     /** HA's energy collections on this page's connection, by key (HA's `connection._energy_<key>`). Main thread. */
     private val energyCollections = HashMap<String, EnergyCollection>()
 
+    /** By the view that asked: one beside the page (over the photos) has its own, and takes only that along. Main thread. */
+    internal val energyChecks = LinkedHashMap<Any, () -> Unit>()
+
+    /** The Energy settings as last read, kept when the collection that read them goes: Home Assistant still has them. */
+    private var energyPrefs: EnergyPrefs? = null
+    internal val energyResources get() = energyPrefs?.let { EnergyResources.check(haConfig(), it) }
+
     /**
      * The energy collection [key], made on first use: every card that reads it shares its fetches, as HA's do. Its
-     * dates follow the user's `time_zone` setting, Home Assistant's zone (`get_config`) and the panel's. Main thread.
+     * dates follow the user's `time_zone` setting, Home Assistant's zone (`get_config`) and the panel's. [savedPreset]
+     * gives the period a new one starts from, today without one, and [savedCombine] whether it combines its sources. One there
+     * already follows a choice made in HA's page since ([EnergyCollection.follow]); a card without them (the home summary, which
+     * sets its own period) leaves it as it is. Main thread.
      */
-    fun energyCollection(key: String): EnergyCollection = energyCollections.getOrPut(key) {
+    fun energyCollection(key: String, savedPreset: (() -> String?)? = null, savedCombine: () -> Boolean? = { null }): EnergyCollection = energyCollections[key]?.also { made -> if (savedPreset != null) made.follow(savedPreset(), savedCombine()) } ?:
         EnergyCollection(
             key, callWs, watchConnection,
+            haConfig = haConfig,
             zones = {
                 val local = HaLocale.deviceTimeZone().toZoneId()
                 val server = (haConfig().optString("time_zone").ifEmpty { null } ?: HaLocale.serverTimeZone)
@@ -255,6 +356,74 @@ class VitroSession(
             stateUnit = { id -> store[id]?.attributes?.get("unit_of_measurement") as? String },
             // `config.unit_system.length === "km"`: a config without one is HA's imperial default.
             metricLength = { haConfig().optJSONObject("unit_system")?.optString("length") == "km" },
-        )
+            withStates = ::withStates,
+            co2Entities = ::co2Entities,
+            // HA counts from Sunday, java.time from Monday.
+            firstWeekday = { java.time.DayOfWeek.of((HaFormat.firstWeekdayIndex() + 6) % 7 + 1) },
+            savedPreset = savedPreset?.invoke(),
+            knowsSaved = savedPreset != null,
+            savedCombine = savedCombine(),
+            midnightRollover = key == EnergyPanel.NOW && pageUrl()?.let { LovelaceParser.parseRoute(it).first } == EnergyPanel.PANEL,
+        ).also { collection ->
+            energyCollections[key] = collection
+            collection.onPreferences = { read ->
+                energyPrefs = read
+                if (energyResources != null) energyChecks.values.toList().forEach { it() }
+            }
+        }
+
+    private fun co2Entities() = HaDisplay.registry.filterValues { it.platform == "co2signal" }.keys.toList()
+
+    /** Only the generated Energy panel owns all its runtime lookups. Its cards can stay mounted across a meter change. */
+    internal fun updateEnergyPrefs(prefs: EnergyPrefs, retainRuntime: (Set<String>) -> Unit) {
+        energyPrefs = prefs
+        val collections = energyCollections.values
+        val info = collections.firstNotNullOfOrNull { it.state?.info } ?: EnergyInfo.EMPTY
+        retainRuntime(EnergyPanel.runtimeEntities(prefs, co2Entities(), info))
+        collections.forEach { it.applyPrefs(prefs) }
+    }
+
+    /**
+     * Runs [then] on the main thread once the store has each of [ids]' states, or Home Assistant has said it has none or failed to send it:
+     * they join the entity subscription ([watchEntity]). A state that hasn't come in [STATES_WAIT_MS] is done without, and
+     * [late] runs once they're all there after all. The returned handle ends the wait: neither runs after it. Main thread.
+     */
+    internal fun withStates(ids: Set<String>, then: () -> Unit, late: () -> Unit): () -> Unit {
+        // External statistics such as source:meter never have a state or a missing-entity snapshot.
+        val entities = ids.filter(CoreRules::isCoreEntityId)
+        fun waiting() = !entities.all(store::isSettled)
+        // Even those with a state: a dialog may have brought it, and takes it along when it closes.
+        entities.forEach(watchEntity)
+        if (!waiting()) {
+            then()
+            return { }
+        }
+        val handles = ArrayList<() -> Unit>()
+        var ran = false
+        var over = false
+        fun end() {
+            over = true
+            handles.forEach { it() }
+        }
+        fun check(timedOut: Boolean) {
+            if (over) return
+            if (!waiting()) {
+                end()
+                if (ran) late() else then()
+            } else if (timedOut) {
+                ran = true
+                then()
+            }
+        }
+        handles += store.subscribeSnapshot { main.post { check(false) } }
+        for (id in entities) handles += store.subscribe(id) { main.post { check(false) } }
+        main.postDelayed({ check(true) }, STATES_WAIT_MS)
+        main.post { check(false) }
+        return ::end
+    }
+
+    private companion object {
+        const val STATES_WAIT_MS = 3_000L
+        val nextSessionId = java.util.concurrent.atomic.AtomicLong()
     }
 }

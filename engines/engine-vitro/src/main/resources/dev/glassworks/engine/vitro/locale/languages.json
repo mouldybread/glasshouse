@@ -1,13 +1,7 @@
 {
- "frontend": "20261125.5",
- "browser": "141.0.7390.37",
- "node": {
-  "icu": "78.3",
-  "cldr": "48.0"
- },
- "relativeFromNode": [
-  "he"
- ],
+ "frontend": "20261125.7",
+ "firefox": "159.0",
+ "geckoview": "159.0.20261102144711",
  "languages": [
   "af",
   "ar",
@@ -147,5 +141,24 @@
   "vi",
   "zh-Hans",
   "zh-Hant"
+ ],
+ "wholeCurrencies": [
+  "BIF",
+  "CLP",
+  "DJF",
+  "GNF",
+  "ISK",
+  "JPY",
+  "KMF",
+  "KRW",
+  "PYG",
+  "RWF",
+  "UGX",
+  "UYI",
+  "VND",
+  "VUV",
+  "XAF",
+  "XOF",
+  "XPF"
  ]
 }

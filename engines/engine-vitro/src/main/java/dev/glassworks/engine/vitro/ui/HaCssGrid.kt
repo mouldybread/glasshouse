@@ -7,6 +7,7 @@ package dev.glassworks.engine.vitro.ui
 import dev.glassworks.engine.vitro.cards.CardSpecs
 import dev.glassworks.engine.vitro.model.CardConfig
 import dev.glassworks.engine.vitro.model.HaConfigErrors
+import dev.glassworks.engine.vitro.model.defaultOn
 import dev.glassworks.engine.vitro.model.text
 import org.json.JSONArray
 import org.json.JSONObject
@@ -27,8 +28,10 @@ object HaCssGrid {
      * Each item's (row, column), for items given as (columns, rows) spans: the placement cursor starts at the first
      * cell; an item goes to the first column from the cursor where its area overlaps no placed item, else the cursor
      * moves to the next row's first column. The cursor then moves past the item, so no later item goes before it.
+     * [dense] (`grid-auto-flow: row dense`): the cursor starts at the first cell again for each item, which fills the
+     * holes the ones before it left.
      */
-    fun place(columns: Int, spans: List<Pair<Int, Int>>): List<Pair<Int, Int>> {
+    fun place(columns: Int, spans: List<Pair<Int, Int>>, dense: Boolean = false): List<Pair<Int, Int>> {
         val taken = ArrayList<BooleanArray>()
         fun free(r: Int, c: Int, cs: Int, rs: Int): Boolean {
             for (rr in r until r + rs) {
@@ -42,6 +45,10 @@ object HaCssGrid {
         return spans.map { (rawCs, rawRs) ->
             val cs = rawCs.coerceIn(1, columns)
             val rs = rawRs.coerceAtLeast(1)
+            if (dense) {
+                cr = 0
+                cc = 0
+            }
             while (true) {
                 while (cc + cs <= columns && !free(cr, cc, cs, rs)) cc++
                 if (cc + cs <= columns) break
@@ -177,9 +184,12 @@ data class HaGridSize(val columns: Int?, val rows: Int?, val rowSize: Double? = 
                 val default = defaults(card, state)
                 val typeMin = minimums(card, state)
                 merged["columns"] = default.columns ?: "full"
-                merged["rows"] = default.rows ?: "auto"
+                merged["rows"] = default.rowSize ?: "auto"
                 typeMin.columns?.let { merged["min_columns"] = it }
                 typeMin.rows?.let { merged["min_rows"] = it }
+                val typeMax = maximums(card, state)
+                typeMax.columns?.let { merged["max_columns"] = it }
+                typeMax.rows?.let { merged["max_rows"] = it }
             }
             val g = raw.optJSONObject("grid_options")
             val legacy = raw.optJSONObject("layout_options")
@@ -195,7 +205,8 @@ data class HaGridSize(val columns: Int?, val rows: Int?, val rowSize: Double? = 
                 if (legacy.has("grid_min_rows")) merged["min_rows"] = legacy.opt("grid_min_rows")
             }
             fun bound(k: String): Int? = (merged[k] as? Number)?.toInt()
-            val cols: Any? = merged["columns"]
+            // `options.columns ?? 12`: an empty `columns:` is 12 of them, as an empty `rows:` is "auto".
+            val cols: Any? = merged["columns"].takeUnless { it == org.json.JSONObject.NULL } ?: 12
             val rows: Any? = merged["rows"]
             // conditionalClamp: each bound only when it's set.
             val minCols = bound("min_columns")
@@ -234,9 +245,9 @@ data class HaGridSize(val columns: Int?, val rows: Int?, val rowSize: Double? = 
          * vertical tile, and only with at least one feature), and how many rows the ones below take: one per feature at the
          * bottom, else `ceil(below / min(below, 2))` for the features after the inline one.
          */
-        internal fun tileFeatureLayout(raw: org.json.JSONObject): Pair<Boolean, Int> {
+        internal fun tileFeatureLayout(raw: org.json.JSONObject, vertical: Boolean = raw.optBoolean("vertical")): Pair<Boolean, Int> {
             val features = raw.optJSONArray("features")?.length() ?: 0
-            val inline = features > 0 && !raw.optBoolean("vertical", false) && raw.text("features_position") == "inline"
+            val inline = features > 0 && !vertical && raw.text("features_position") == "inline"
             if (!inline) return false to features
             val below = features - 1
             val columns = minOf(below, 2).coerceAtLeast(1)
@@ -340,9 +351,14 @@ data class HaGridSize(val columns: Int?, val rows: Int?, val rowSize: Double? = 
             if (HaConfigErrors.of(card) != null) HaGridSize(6, 1)
             else CardSpecs[card.type]?.gridMinimums?.invoke(GridProbe(card, state)) ?: HaGridSize(null, null)
 
+        /** The most columns and rows a section gives a card, from its `getGridOptions()`. */
+        fun maximums(card: CardConfig, state: dev.glassworks.engine.vitro.data.EntityState? = null): HaGridSize =
+            if (HaConfigErrors.of(card) != null) HaGridSize(null, null)
+            else CardSpecs[card.type]?.gridMaximums?.invoke(GridProbe(card, state)) ?: HaGridSize(null, null)
+
         /** hui-button-card's getGridOptions: 6 x 2 with an icon and a name or state (its defaults: icon, name), else 3 x 1. */
         private fun buttonHasIconAndText(raw: org.json.JSONObject): Boolean =
-            raw.optBoolean("show_icon", true) && (raw.optBoolean("show_name", true) || raw.optBoolean("show_state", false))
+            raw.defaultOn("show_icon") && (raw.defaultOn("show_name") || raw.optBoolean("show_state", false))
 
         /**
          * Whether a Mushroom card draws its row of controls (Mushroom's `hasControls`): an option that is on and that
@@ -351,13 +367,13 @@ data class HaGridSize(val columns: Int?, val rows: Int?, val rowSize: Double? = 
         internal fun mushroomHasControls(type: String, raw: org.json.JSONObject, state: dev.glassworks.engine.vitro.data.EntityState? = null): Boolean = when (type) {
             "custom:mushroom-light-card" -> {
                 val modes = (state?.attributes?.get("supported_color_modes") as? List<*>)?.map { it.toString() }
-                (raw.optBoolean("show_brightness_control") && (modes == null || modes.any { it != "onoff" })) ||
+                (raw.optBoolean("show_brightness_control") && (modes == null || modes.any { it in setOf("hs", "xy", "rgb", "rgbw", "rgbww", "color_temp", "brightness", "white") })) ||
                     (raw.optBoolean("show_color_temp_control") && (modes == null || "color_temp" in modes)) ||
                     (raw.optBoolean("show_color_control") && (modes == null || modes.any { it in setOf("hs", "rgb", "rgbw", "rgbww", "xy") }))
             }
             "custom:mushroom-fan-card" -> {
                 // FanEntityFeature: SET_SPEED 1, OSCILLATE 2, DIRECTION 4.
-                val f = (state?.attributes?.get("supported_features") as? Number)?.toInt()
+                val f = if (state == null) null else (state.attributes["supported_features"] as? Number)?.toInt() ?: 0
                 fun has(bit: Int) = f == null || f and bit != 0
                 (raw.optBoolean("show_percentage_control") && has(1)) || (raw.optBoolean("show_oscillate_control") && has(2)) ||
                     (raw.optBoolean("show_direction_control") && has(4))

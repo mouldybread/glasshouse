@@ -5,6 +5,7 @@
 package dev.glassworks.engine.vitro
 
 import android.app.Application
+import dev.glassworks.engine.vitro.cards.CoverLogic
 import dev.glassworks.engine.vitro.cards.CoverState
 import dev.glassworks.engine.vitro.cards.HaGraph
 import dev.glassworks.engine.vitro.cards.HaStateDisplay
@@ -94,6 +95,30 @@ class Ha202612Test {
         assertFalse(CoverState.canOpen(atTop, modern = false))
     }
 
+    /** `isFullyOpen` from frontend 20261229.0.dev0: without a position, "open" is all the way only if it can't stop. */
+    @Test
+    fun anOpenCoverThatCantStopIsFullyOpenFrom202701() {
+        fun cover(state: String, vararg attrs: Pair<String, Any?>) = EntityState("cover.garage", state, mapOf(*attrs))
+        for ((s, can) in listOf(
+            cover("open", "supported_features" to 3) to false,
+            cover("open") to false,
+            cover("open", "supported_features" to 11) to true,
+            cover("open", "supported_features" to 3, "assumed_state" to true) to true,
+            cover("closed", "supported_features" to 3) to true,
+            cover("closing", "supported_features" to 3) to true,
+            cover("unknown", "supported_features" to 3) to true,
+            // `current_position !== undefined`: a position that is null or not at the top isn't fully open.
+            cover("open", "supported_features" to 3, "current_position" to null) to true,
+            cover("open", "supported_features" to 3, "current_position" to 40) to true,
+            cover("open", "supported_features" to 11, "current_position" to 100) to false,
+        )) {
+            assertEquals("$s", can, CoverState.canOpen(s, modern = true, noStop = true))
+            assertEquals("$s", can, CoverLogic.canOpen(s, noStop = true))
+        }
+        val garage = cover("open", "supported_features" to 3)
+        assertTrue(CoverState.canOpen(garage, modern = true) && CoverLogic.canOpen(garage))
+    }
+
     @Test
     fun aCoversActiveColorFollowsTheRelease() {
         val purple = 0xFF926BC7.toInt()
@@ -145,7 +170,7 @@ class Ha202612Test {
         val now = 1_794_500_880_000L
         val ms = java.time.OffsetDateTime.parse(iso).toInstant().toEpochMilli()
         val relative = HaStateDisplay.of(timer, listOf("finishes_at"), now, cfg("2026.12.0"), timeFormat = "relative")
-        assertEquals(HaStateDisplay.timestampText(ms, "relative", now), relative.text)
+        assertEquals(dev.glassworks.engine.vitro.data.HaTimestamp.text(ms, "relative", now), relative.text)
         assertEquals(HaFormat.formatTime(ms), HaStateDisplay.of(timer, listOf("finishes_at"), now, cfg("2026.12.0"), timeFormat = "time").text)
     }
 

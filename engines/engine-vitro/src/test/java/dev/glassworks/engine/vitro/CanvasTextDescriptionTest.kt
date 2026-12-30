@@ -8,6 +8,7 @@ import android.app.Activity
 import android.app.Application
 import android.view.View
 import android.view.ViewGroup
+import android.widget.EditText
 import dev.glassworks.engine.vitro.cards.GaugeCardView
 import dev.glassworks.engine.vitro.cards.LightCardView
 import dev.glassworks.engine.vitro.cards.ThermostatDialView
@@ -33,6 +34,8 @@ class CanvasTextDescriptionTest {
 
     private val calls = ArrayList<String>()
 
+    private fun all(v: View): List<View> = listOf(v) + ((v as? ViewGroup)?.let { g -> (0 until g.childCount).flatMap { all(g.getChildAt(it)) } } ?: emptyList())
+
     private fun context(store: EntityStore = EntityStore()) = VitroCardContext(
         context = activity, haBase = FakeHaServer.BASE, store = store,
         theme = ThemeResolver.resolve(ThemeCatalog(), true), resources = emptyList(),
@@ -52,6 +55,7 @@ class CanvasTextDescriptionTest {
         // A step up changes it with the target.
         dial.nudge(1)
         assertEquals("Heating, 22.0 °C, 19\u00A0°C", dial.contentDescription.toString())
+        org.robolectric.shadows.ShadowLooper.idleMainLooper(1, java.util.concurrent.TimeUnit.SECONDS)
         // HA's current temperature is the attribute as formatEntityAttributeValue formats it: plain formatNumber, up to
         // two decimals with the trailing zeros dropped, not the target's fixed step digits (#1741).
         dial.bind(16.0, 31.0, 0.5, current = 18.25, target = 21.5, mode = "heat", action = "heating")
@@ -68,6 +72,7 @@ class CanvasTextDescriptionTest {
         assertEquals("Humidifying, 50%, 41%", dial.contentDescription.toString())
         dial.nudge(1)
         assertEquals("Humidifying, 51%, 41%", dial.contentDescription.toString())
+        org.robolectric.shadows.ShadowLooper.idleMainLooper(1, java.util.concurrent.TimeUnit.SECONDS)
         // Off: HA's label is the state while there's a target.
         dial.bind(30.0, 80.0, 1.0, current = 52.0, target = 45.0, mode = "off", action = "off", stateLabel = "Off")
         assertEquals("Off, 45%, 52%", dial.contentDescription.toString())
@@ -81,7 +86,6 @@ class CanvasTextDescriptionTest {
         val store = EntityStore()
         store.putLocal(EntityState("sensor.load", "42", mapOf("unit_of_measurement" to "%", "friendly_name" to "Load")))
         val card = GaugeCardView(context(store), LovelaceParser.parseCard(JSONObject("""{"type": "gauge", "entity": "sensor.load"}""")))
-        fun all(v: View): List<View> = listOf(v) + ((v as? ViewGroup)?.let { g -> (0 until g.childCount).flatMap { all(g.getChildAt(it)) } } ?: emptyList())
         val described = all(card).filter { it !is ViewGroup && !it.contentDescription.isNullOrBlank() }.map { it.contentDescription.toString() }
         assertEquals(1, described.size)
         assertEquals(true, described.single().startsWith("42"))
@@ -92,14 +96,13 @@ class CanvasTextDescriptionTest {
         val store = EntityStore()
         store.putLocal(EntityState("light.desk", "on", mapOf("brightness" to 128, "supported_color_modes" to listOf("brightness"), "friendly_name" to "Desk")))
         val card = LightCardView(context(store), LovelaceParser.parseCard(JSONObject("""{"type": "light", "entity": "light.desk"}""")))
-        fun all(v: View): List<View> = listOf(v) + ((v as? ViewGroup)?.let { g -> (0 until g.childCount).flatMap { all(g.getChildAt(it)) } } ?: emptyList())
         val described = { all(card).filter { it !is ViewGroup && !it.contentDescription.isNullOrBlank() }.map { it.contentDescription.toString() } }
-        assertEquals(true, "Brightness 50%" in described())
+        assertEquals(true, "Desk, Brightness 50%" in described())
         // HA's brightness line is hidden (opacity 0) but while a drag shows it: no "50%" under the dial.
         assertEquals(false, all(card).filterIsInstance<android.widget.TextView>().any { it.text.toString().contains("%") && it.visibility == View.VISIBLE })
         store.putLocal(EntityState("light.desk", "off", mapOf("supported_color_modes" to listOf("brightness"), "friendly_name" to "Desk")))
         org.robolectric.shadows.ShadowLooper.idleMainLooper()
-        assertEquals(true, "Off" in described())
+        assertEquals(true, "Desk, Off" in described())
         // HA's light card spans the section.
         assertEquals(12, dev.glassworks.engine.vitro.ui.HaGridSize.of(LovelaceParser.parseCard(JSONObject("""{"type": "light", "entity": "light.desk"}"""))).columns)
     }
@@ -109,9 +112,8 @@ class CanvasTextDescriptionTest {
         // TalkBack and a keyboard click the dial: it toggles the light, as a tap on its icon does.
         val store = EntityStore()
         store.putLocal(EntityState("light.desk", "on", mapOf("brightness" to 128, "supported_color_modes" to listOf("brightness"))))
-        val card = LightCardView(context(store), LovelaceParser.parseCard(JSONObject("""{"type": "light", "entity": "light.desk"}""")))
-        fun all(v: View): List<View> = listOf(v) + ((v as? ViewGroup)?.let { g -> (0 until g.childCount).flatMap { all(g.getChildAt(it)) } } ?: emptyList())
-        val dial = all(card).single { it.contentDescription?.toString() == "Brightness 50%" }
+        val card = LightCardView(context(store), LovelaceParser.parseCard(JSONObject("""{"type": "light", "entity": "light.desk", "name": "Desk lamp"}""")))
+        val dial = all(card).single { it.contentDescription == "Desk lamp, Brightness 50%" }
         assertEquals(true, dial.isClickable)
         dial.performClick()
         assertEquals(1, calls.size)
@@ -152,38 +154,62 @@ class CanvasTextDescriptionTest {
     }
 
     @Test
-    fun anUnsubmittedAlarmCodeIsForgottenWhenTheCardIsHidden() {
+    fun anUnsubmittedAlarmCodeIsForgottenWhenTheCardIsHidden() = checkForgottenCode("number")
+
+    @Test
+    fun anUnsubmittedTextAlarmCodeIsForgottenWhenTheCardIsHidden() = checkForgottenCode("text")
+
+    private fun checkForgottenCode(format: String) {
         val store = EntityStore()
-        store.putLocal(EntityState("alarm_control_panel.home", "disarmed", mapOf("code_format" to "number", "supported_features" to 3)))
+        store.putLocal(EntityState("alarm_control_panel.home", "disarmed", mapOf("code_format" to format, "supported_features" to 3)))
         val card = dev.glassworks.engine.vitro.cards.AlarmPanelCardView(
             context(store), LovelaceParser.parseCard(JSONObject("""{"type": "alarm-panel", "entity": "alarm_control_panel.home"}""")),
         )
         val holder = android.widget.FrameLayout(activity).apply { addView(card) }
         activity.setContentView(holder)
-        val onKey = card.javaClass.getDeclaredMethod("onKey", String::class.java).apply { isAccessible = true }
-        val code = card.javaClass.getDeclaredField("code").apply { isAccessible = true }.get(card) as StringBuilder
-        onKey.invoke(card, "1"); onKey.invoke(card, "2")
-        assertEquals("12", code.toString())
+        val input = all(card).filterIsInstance<EditText>().single()
+        fun enter(value: String) {
+            assertEquals(format == "text", input.isShown)
+            if (format == "text") {
+                input.text.append(value)
+            } else {
+                for (digit in value) {
+                    all(card).single { it.isShown && it.contentDescription == digit.toString() }.performClick()
+                }
+            }
+            assertEquals(value, input.text.toString())
+        }
+        fun checkEmpty() {
+            assertEquals("", input.text.toString())
+            input.onTextContextMenuItem(android.R.id.undo)
+            assertEquals("Undo cannot restore the previous code", "", input.text.toString())
+        }
+        enter("12")
         // A cached view hidden behind another hides the card through its ancestor.
         holder.visibility = View.GONE
-        assertEquals("", code.toString())
+        checkEmpty()
         holder.visibility = View.VISIBLE
-        onKey.invoke(card, "3")
+        enter("3")
         (holder.parent as ViewGroup).removeView(holder)
-        assertEquals("", code.toString())
+        checkEmpty()
     }
 
     @Test
     fun aCancelledDialDragRestoresTheDescribedTarget() {
         val dial = ThermostatDialView(context(), "°C")
         dial.bind(16.0, 31.0, 0.5, current = 19.0, target = 21.5, mode = "heat", action = "heating")
+        val side = android.view.View.MeasureSpec.makeMeasureSpec(320, android.view.View.MeasureSpec.EXACTLY)
+        dial.measure(side, side)
+        dial.layout(0, 0, 320, 320)
         // Mid-drag at 24 (the preview), then the gesture is cancelled: nothing is sent, and TalkBack hears 21.5 again.
-        dial.javaClass.getDeclaredField("dragging").apply { isAccessible = true }.setBoolean(dial, true)
-        dial.javaClass.getDeclaredMethod("setTarget", java.lang.Double::class.java).apply { isAccessible = true }.invoke(dial, 24.0)
-        dial.javaClass.getDeclaredMethod("describe").apply { isAccessible = true }.invoke(dial)
+        val sent = ArrayList<Double>()
+        dial.onCommit = { sent += it }
+        val a = Math.toRadians(135 + 270 * (24.0 - 16) / 15)
+        dial.onTouchEvent(android.view.MotionEvent.obtain(0L, 0L, android.view.MotionEvent.ACTION_DOWN, (160 + 145 * Math.cos(a)).toFloat(), (160 + 145 * Math.sin(a)).toFloat(), 0))
         assertEquals("Heating, 24.0 °C, 19\u00A0°C", dial.contentDescription.toString())
         dial.onTouchEvent(android.view.MotionEvent.obtain(0L, 0L, android.view.MotionEvent.ACTION_CANCEL, 0f, 0f, 0))
         assertEquals("Heating, 21.5 °C, 19\u00A0°C", dial.contentDescription.toString())
+        assertEquals(emptyList<Double>(), sent)
     }
 
     @Test
@@ -203,7 +229,6 @@ class CanvasTextDescriptionTest {
         )
         val sheet = dev.glassworks.engine.vitro.cards.MoreInfoSheet(context(store)) {}
         sheet.show("climate.lounge")
-        fun all(v: View): List<View> = listOf(v) + ((v as? ViewGroup)?.let { g -> (0 until g.childCount).flatMap { all(g.getChildAt(it)) } } ?: emptyList())
         val texts = all(sheet).filterIsInstance<android.widget.TextView>().map { it.text.toString() }
         assertEquals("expected 19.5\\u00A0°C in $texts", true, "19.5\u00A0°C" in texts)
     }

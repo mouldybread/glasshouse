@@ -42,6 +42,7 @@ import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.ShadowLooper
 import java.io.File
 
@@ -54,6 +55,8 @@ import java.io.File
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], application = Application::class)
+// Real fonts: the card places its lines by the letters' own heights.
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
 class MushroomSelectTemplateNativeTest {
     private val activity: Activity by lazy { Robolectric.buildActivity(Activity::class.java).setup().get() }
 
@@ -356,6 +359,14 @@ class MushroomSelectTemplateNativeTest {
         assertFalse(cfg.has("fill_container") || cfg.has("icon_color") || cfg.has("layout"))
         assertEquals("more-info", cfg.getJSONObject("tap_action").getString("action"))
         assertEquals("toggle", cfg.getJSONObject("icon_tap_action").getString("action"))
+        // A template it runs may name config.
+        for (t in listOf("{% include 'a.jinja' %}", "{%- include 'a.jinja' %}", "{%extends 'a.jinja'%}", "{% import 'a.jinja' as a with\n  context %}", "{% from 'a.jinja' import b with context -%}")) {
+            assertTrue(t, withTemplateCardVariables(t, null, null, null, cfg).startsWith("{% set config = "))
+        }
+        // A macro gets no context unless it's asked for, whatever its file is called.
+        for (t in listOf("{% import 'a.jinja' as a %}", "{% import 'include.jinja' as a %}", "{% from 'extends.jinja' import b %}", "{% import 'with context.jinja' as a %}", "Please include 'milk'")) {
+            assertEquals(t, withTemplateCardVariables(t, null, null, null, cfg))
+        }
         val sent = withTemplateCardVariables("{{ config.entity }}", "light.desk", null, null, cfg)
         assertTrue(sent, sent.startsWith("{% set config = \"{") && sent.endsWith(" | from_json %}{% set entity = 'light.desk' %}{{ config.entity }}"))
 
@@ -412,13 +423,14 @@ class MushroomSelectTemplateNativeTest {
         val card = templateCard(
             """{"type": "custom:mushroom-template-card", "entity": "light.desk", "primary": "Desk", "features": [{"type": "toggle"}]}""", st,
         )
-        val toggle = card.all().filter { it.contentDescription == "On" || it.contentDescription == "Off" }
-        assertEquals(2, toggle.size)
+        val toggle = card.all().single { it.tag == "tile-feature:toggle" } as ViewGroup
+        val sw = toggle.getChildAt(0)
+        assertEquals("Toggle", sw.contentDescription)
         val dp = activity.resources.displayMetrics.density
         // The content's 56 px, then the 42 px feature 12 px in.
         assertTrue("card ${card.height / dp}", card.height / dp >= 56 + 42 + 12 - 1)
         val name = card.all().filterIsInstance<TextView>().first { it.text.toString() == "Desk" }
-        assertTrue(topIn(card, name) < topIn(card, toggle.first()))
+        assertTrue(topIn(card, name) < topIn(card, sw))
         assertEquals(HaGridSize(6, 2), HaGridSize.defaults(card("""{"type": "custom:mushroom-template-card", "primary": "Desk", "features": [{"type": "toggle"}]}""")))
         assertEquals(
             HaGridSize(12, 1),
@@ -428,10 +440,10 @@ class MushroomSelectTemplateNativeTest {
         val inline = templateCard(
             """{"type": "custom:mushroom-template-card", "entity": "light.desk", "primary": "Desk", "features_position": "inline", "features": [{"type": "toggle"}]}""", st,
         )
-        val on = inline.all().first { it.contentDescription == "On" }
+        val inlineSw = (inline.all().single { it.tag == "tile-feature:toggle" } as ViewGroup).getChildAt(0)
         val desk = inline.all().filterIsInstance<TextView>().first { it.text.toString() == "Desk" }
-        assertTrue(topIn(inline, on) < topIn(inline, desk) + desk.height)
-        assertTrue(inline.mushroom!!.row.all().contains(on))
+        assertTrue(topIn(inline, inlineSw) < topIn(inline, desk) + desk.height)
+        assertTrue(inline.mushroom!!.row.all().contains(inlineSw))
         assertEquals(LinearLayout.HORIZONTAL, (inline.mushroom!!.row as LinearLayout).orientation)
     }
 }

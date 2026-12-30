@@ -19,6 +19,7 @@ import android.widget.PopupWindow
 import android.widget.ScrollView
 import android.widget.TextView
 import dev.glassworks.engine.vitro.cards.EntitiesCardView
+import dev.glassworks.engine.vitro.cards.HaConfirmDialog
 import dev.glassworks.engine.vitro.cards.HaDropdownPopup
 import dev.glassworks.engine.vitro.cards.HaSelectMenuBox
 import dev.glassworks.engine.vitro.cards.MiniMediaPlayerCardView
@@ -84,6 +85,7 @@ class CardDropdownTest {
     }
 
     @Before fun setup() {
+        HaConfirmDialog.forget()
         dev.glassworks.engine.vitro.ui.MdiIcons.init(activity)
         HaLocale.set(previous.copy(language = "he"), notify = false)
         store.putLocal(EntityState("input_select.mode", names.last(), mapOf("options" to names)))
@@ -128,7 +130,10 @@ class CardDropdownTest {
         rows.forEach {
             val label = it.getChildAt(0) as TextView
             assertEquals(Layout.DIR_RIGHT_TO_LEFT, label.layout.getParagraphDirection(0))
-            assertEquals(it.width - it.paddingRight, label.right)
+            // HA draws an option's iconPath before its label: only the climate's modes have one here (#3338).
+            val icon = it.getChildAt(1) as? MdiIconView
+            assertEquals(name == "climate", icon != null)
+            assertEquals(it.width - it.paddingRight, (icon ?: label).right)
         }
         val surface = (popup.contentView as HaDropdown).surface
         when (name) {
@@ -297,7 +302,11 @@ class CardDropdownTest {
         val surface = checkOffscreenTrigger(trigger, popup)
         assertEquals(surface.getChildAt(0).height, surface.height)
         assertTrue(popup.dropdownRows().single().performClick())
-        assertEquals(listOf("remove_completed_items"), services)
+        idleMainLooper()
+        assertTrue(services.isEmpty())
+        assertTrue(HaConfirmDialog.lastView!!.confirmButton.performClick())
+        idleMainLooper()
+        assertEquals(listOf("remove_item"), services)
     }
 
     @Test fun aLongMenuStillScrollsWhenItsTriggerMovesOffScreen() {
@@ -443,6 +452,10 @@ class CardDropdownTest {
         assertTrue(focused.isFocused)
         focused.performClick()
         assertFalse(key.isShowing)
-        assertEquals(listOf("remove_completed_items"), services)
+        idleMainLooper()
+        assertTrue(services.isEmpty())
+        assertTrue(HaConfirmDialog.lastView!!.confirmButton.performClick())
+        idleMainLooper()
+        assertEquals(listOf("remove_item"), services)
     }
 }

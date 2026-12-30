@@ -5,7 +5,9 @@
 package dev.glassworks.engine.vitro.cards
 
 import dev.glassworks.engine.vitro.data.EntityState
+import dev.glassworks.engine.vitro.data.HaChange
 import dev.glassworks.engine.vitro.data.HaDisplay
+import dev.glassworks.engine.vitro.data.HaRelease
 import dev.glassworks.engine.vitro.data.HaText
 import dev.glassworks.engine.vitro.data.SENSOR_NUMERIC_DEVICE_CLASSES
 import org.json.JSONArray
@@ -22,36 +24,6 @@ internal object HaLogbook {
 
     /** `DOMAINS_MORE_INFO_NO_HISTORY`. */
     private val NO_HISTORY_DOMAINS = setOf("camera", "configurator")
-
-    /** `DOMAINS_WITH_MORE_INFO`: a dialog of their own, whose Activity section is on its History view, not its default. */
-    private val DOMAINS_WITH_MORE_INFO = setOf(
-        "alarm_control_panel", "automation", "calendar", "camera", "climate", "configurator", "conversation", "counter",
-        "cover", "date", "datetime", "fan", "group", "humidifier", "image", "input_boolean", "input_datetime",
-        "lawn_mower", "light", "lock", "media_player", "person", "remote", "script", "scene", "siren", "sun", "switch",
-        "time", "timer", "timer_list", "update", "vacuum", "valve", "water_heater", "weather",
-    )
-
-    /**
-     * The `more-info-view` of [entityId]'s dialog that lists its Activity section: `history` for a domain with a dialog
-     * of its own (`DOMAINS_WITH_MORE_INFO`), else null, the default view (`ha-more-info-info`).
-     */
-    fun activityView(entityId: String): String? =
-        if (entityId.substringBefore('.') in DOMAINS_WITH_MORE_INFO) "history" else null
-
-    /**
-     * A tap on a logbook card's entry ([entityId], the entry's entity). HA opens its logbook detail dialog
-     * (`ha-logbook-renderer`'s `showLogbookDetailDialog`: the entry, its cause, the run's trace), which only HA's
-     * frontend has and no URL opens. Its More Info dialog for the entity does open from one, on the view whose Activity
-     * section lists the same entry, the detail one tap away: Vitro hands the tap off there, as the sheet's Activity rows
-     * do. An entity whose dialog has no Activity section ([shows]: a numeric sensor, a camera), or a tap without HA's
-     * frontend ([VitroCardContext.moreInfoInFrontend] false), opens Vitro's More Info instead; an entry without an
-     * entity (an event) opens nothing.
-     */
-    fun openEntryDetail(ctx: dev.glassworks.engine.vitro.ui.VitroCardContext, entityId: String?) {
-        val id = entityId ?: return
-        if (shows(id, ctx.store[id], ctx.haConfig()) && ctx.moreInfoInFrontend(id, activityView(id), "a logbook entry's detail")) return
-        ctx.openMoreInfo(id)
-    }
 
     /** `TRIGGER_DOMAINS`. */
     private val TRIGGER_DOMAINS = setOf("automation", "script")
@@ -95,10 +67,16 @@ internal object HaLogbook {
     private val DYNAMIC_PICTURE_DOMAINS = setOf("camera", "image", "media_player")
 
     /** The fixed system users core names (`SYSTEM_USER_ICONS`). */
-    private val SYSTEM_USER_ICONS = mapOf("Home Assistant Cloud" to "mdi:cloud", "Home Assistant Cast" to "mdi:cast")
+    private fun systemUserIcon(name: String, haConfig: JSONObject?): String? = when (name) {
+        // Since 2026.12 the cloud's user is "Home Assistant Link", its old name still there on a home that hasn't used it since.
+        "Home Assistant Cloud" -> if (HaRelease.has(HaChange.LINK_USER_ICON, haConfig)) "mdi:link-variant" else "mdi:cloud"
+        "Home Assistant Link" -> if (HaRelease.has(HaChange.LINK_USER_ICON, haConfig)) "mdi:link-variant" else null
+        "Home Assistant Cast" -> "mdi:cast"
+        else -> null
+    }
 
     /** `triggerPhrases`, in HA's order ("time pattern" before "time"), with what they parse to. */
-    private val TRIGGER_PHRASES = listOf(
+    val TRIGGER_PHRASES = listOf(
         "numeric state of" to "numeric_state", "state of" to "state", "event" to "event", "time pattern" to "time_pattern",
         "time" to "time", "Home Assistant stopping" to "homeassistant", "Home Assistant starting" to "homeassistant",
     )
@@ -131,10 +109,10 @@ internal object HaLogbook {
         "zone" to "mdi:map-marker-radius",
     )
 
-    /** `isComponentLoaded(hass.config, "logbook")`. A config that doesn't list components (a test's) counts as one with it. */
-    fun loaded(haConfig: JSONObject): Boolean {
+    /** `isComponentLoaded(hass.config, …)`. A config that doesn't list components (a test's) counts as one with it. */
+    fun loaded(haConfig: JSONObject, component: String = "logbook"): Boolean {
         val components = haConfig.optJSONArray("components") ?: return true
-        return (0 until components.length()).any { components.optString(it) == "logbook" }
+        return (0 until components.length()).any { components.optString(it) == component }
     }
 
     /** `isNumericEntity(domain, stateObj, undefined)`: a numeric domain, a unit or state class, a numeric device class. */
@@ -236,6 +214,17 @@ internal object HaLogbook {
         return historic.formattedState()
     }
 
+    /** The entities a row names besides its own: what caused it, what set off its run, and those its message has by id. */
+    fun namedIn(e: LogbookEntry): List<String> {
+        val message = e.message?.takeIf { e.state.isNullOrEmpty() && '.' in it }
+        if (e.contextEntityId == null && e.source == null && message == null) return emptyList()
+        val inSource = e.source?.substringAfterLast(' ')?.takeIf { ENTITY_ID.matches(it) }
+        val inMessage = message?.split(" ")?.filter { it in HaDisplay.registry }.orEmpty()
+        return (listOfNotNull(e.contextEntityId, inSource) + inMessage).distinct()
+    }
+
+    private val ENTITY_ID = Regex("^[a-z_]+\\.[a-z0-9_]+$")
+
     private fun isRunMessage(domain: String, message: String?): Boolean =
         message == null || if (domain == "script") message == "started" else message == "triggered" || message.startsWith("triggered by ")
 
@@ -250,7 +239,8 @@ internal object HaLogbook {
         val parts = message.split(" ")
         for (i in parts.indices) {
             val s = store(parts[i]) ?: continue
-            val name = entityPrimary(parts[i], s)
+            // `hass.formatEntityName` without a name: the entity's with its device's.
+            val name = s.displayName
             // lit's template puts the name between the two parts with whitespace, which renders as one space each.
             return listOf(parts.subList(0, i).joinToString(" "), name, parts.subList(i + 1, parts.size).joinToString(" "))
                 .filter { it.isNotEmpty() }.joinToString(" ")
@@ -335,7 +325,7 @@ internal object HaLogbook {
                 for (s in states) {
                     if (s.domain != "person") continue
                     val uid = s.attributes["user_id"]?.toString()?.takeIf { it.isNotEmpty() && it != "null" } ?: continue
-                    names[uid] = entityPrimary(s.entityId, s)
+                    names[uid] = s.displayName
                     persons[uid] = s.entityId
                 }
                 val system = HashSet<String>()
@@ -353,7 +343,7 @@ internal object HaLogbook {
     }
 
     /** `computeUserCause`. */
-    private fun userCause(e: LogbookEntry, users: Users): Cause? {
+    fun userCause(e: LogbookEntry, users: Users): Cause? {
         val uid = e.contextUserId ?: return null
         val name = users.names[uid] ?: return null
         if (name.isEmpty()) return null
@@ -361,7 +351,7 @@ internal object HaLogbook {
     }
 
     /** `computeContextCause`. */
-    private fun contextCause(e: LogbookEntry, store: (String) -> EntityState?): Cause? {
+    fun contextCause(e: LogbookEntry, store: (String) -> EntityState?): Cause? {
         fun primary(id: String): String? = store(id)?.let { entityPrimary(id, it) }
         if (e.contextEventType == "automation_triggered" || e.contextEventType == "script_started") {
             val name = e.contextEntityId?.let(::primary) ?: e.contextName
@@ -382,7 +372,7 @@ internal object HaLogbook {
             if (match != null) {
                 val platform = match.second
                 val rest = source.substring(match.first.length).trim()
-                val entityId = rest.takeIf { Regex("^[a-z_]+\\.[a-z0-9_]+$").matches(it) }
+                val entityId = rest.takeIf { ENTITY_ID.matches(it) }
                 when (platform) {
                     "state", "numeric_state" -> {
                         val name = if (entityId != null) primary(entityId) ?: entityId
@@ -435,21 +425,21 @@ internal object HaLogbook {
 
     /**
      * The cause badge's icon (`renderLogbookCauseIcon`), or null for a user's avatar (initials or the person's
-     * picture), which [MoreInfoLogbookView] draws. [UNSUPPORTED] for an integration whose domain has no icon here:
-     * HA would draw the brand's image, which Vitro doesn't load.
+     * picture), which [logbookCauseBadge] draws. [PICTURE] for an integration whose domain has no icon: its brand's
+     * picture ([HaBrandPictures]).
      */
-    fun causeIcon(c: Cause): String? = when (c.type) {
-        "user" -> if (c.systemUser) SYSTEM_USER_ICONS[c.name] else null
+    fun causeIcon(c: Cause, haConfig: JSONObject? = null): String? = when (c.type) {
+        "user" -> if (c.systemUser) systemUserIcon(c.name, haConfig) else null
         "automation" -> "mdi:robot"
         "script" -> "mdi:script-text"
         "state" -> "mdi:state-machine"
         "scheduled" -> "mdi:clock-outline"
         "homeassistant" -> "mdi:home-assistant"
-        else -> c.brandDomain?.let { d -> domainIcon(d) ?: FALLBACK_DOMAIN_ICONS[d] ?: UNSUPPORTED } ?: "mdi:puzzle"
+        else -> c.brandDomain?.let { d -> domainIcon(d) ?: FALLBACK_DOMAIN_ICONS[d] ?: PICTURE } ?: "mdi:puzzle"
     }
 
-    /** What [causeIcon] gives for a badge Vitro can't draw as HA does. */
-    const val UNSUPPORTED = "unsupported"
+    /** What [causeIcon] gives for an integration's own picture. */
+    const val PICTURE = "picture"
 
     /** `domainIcon(…)` for an integration: its `entity_component` default, when HA has sent its icons. */
     private fun domainIcon(domain: String): String? = HaDisplay.domainIcon(EntityState("$domain.logbook_cause", "", emptyMap()))

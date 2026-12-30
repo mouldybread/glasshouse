@@ -14,7 +14,6 @@ import dev.glassworks.engine.vitro.data.EntityState
 import dev.glassworks.engine.vitro.data.EntityStore
 import dev.glassworks.engine.vitro.data.HaFormat
 import dev.glassworks.engine.vitro.data.HaText
-import dev.glassworks.engine.vitro.ui.GeckoCutText
 import dev.glassworks.engine.vitro.ui.MirrorFrameLayout
 import dev.glassworks.engine.vitro.ui.VitroCardContext
 import org.json.JSONObject
@@ -70,21 +69,13 @@ internal class MoreInfoAutomationView(private val ctx: VitroCardContext, private
             addView(lastValue, FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.END or Gravity.CENTER_VERTICAL))
         }
         addView(flex, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
-        listOf(lastLabel, lastValue).forEach(::styleLine)
+        listOf(lastLabel, lastValue).forEach(::normalLineBox)
         // .actions: 8 px above and below, centred.
         addView(run, LayoutParams(WRAP_CONTENT, ctx.px(32f)).apply {
             gravity = Gravity.CENTER_HORIZONTAL
             topMargin = ctx.px(8f)
             bottomMargin = ctx.px(8f)
         })
-    }
-
-    /** Both ends inherit the page direction and center their text in GeckoView’s normal line box. */
-    private fun styleLine(tv: android.widget.TextView) {
-        if (tv is GeckoCutText) tv.pageParagraph = true
-        val fm = tv.paint.fontMetrics
-        tv.minHeight = CssLineBoxSpan.normalLine(-fm.ascent, fm.descent, tv.textSize)[0].toInt()
-        tv.gravity = tv.gravity or Gravity.CENTER_VERTICAL
     }
 
     fun update(s: EntityState?) {
@@ -98,6 +89,7 @@ internal class MoreInfoAutomationView(private val ctx: VitroCardContext, private
         val at = (s?.attributes?.get("last_triggered") as? String)?.let { EntityStore.parseIsoEpochSeconds(it) }
         lastValue.text = if (at == null) HaText.ui("ui.components.relative_time.never")
         else HaFormat.capitalize(HaFormat.relativeTime((at * 1000).toLong(), ctx.now()))
+        normalLineBox(lastValue)
     }
 
     internal val runButton: HaButton get() = run

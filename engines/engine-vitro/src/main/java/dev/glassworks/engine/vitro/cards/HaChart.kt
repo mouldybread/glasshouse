@@ -2,11 +2,20 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
+/*
+ * Parts are ported to Kotlin from Apache ECharts 6.1.0 (https://github.com/apache/echarts), Copyright 2017-2026 The Apache
+ * Software Foundation, under the Apache License 2.0 (LICENSES/Apache-2.0.txt): `src/util/number.ts` (not its `quantile`),
+ * `src/coord/axisNiceTicks.ts`, `src/coord/scaleRawExtentInfo.ts`, `src/chart/line/helper.ts`,
+ * `src/chart/line/poly.ts` and `src/chart/helper/createClipPathFromCoordSys.ts`. And from zrender 6.1.0
+ * (https://github.com/ecomfe/zrender), Copyright (c) 2017, Baidu Inc., under the BSD 3-Clause License
+ * (LICENSES/BSD-3-Clause.txt): `src/graphic/helper/subPixelOptimize.ts` and `src/canvas/helper.ts`. Changed: only what
+ * Home Assistant's charts use, on Android's own canvas.
+ */
+
 package dev.glassworks.engine.vitro.cards
 
 import dev.glassworks.engine.vitro.ui.ExactOrigin
 import dev.glassworks.engine.vitro.ui.pageRtl
-import dev.glassworks.engine.vitro.ui.primaryMetrics
 import dev.glassworks.engine.vitro.data.HaFormat
 import dev.glassworks.engine.vitro.data.HaLocale
 import android.content.Context
@@ -17,9 +26,7 @@ import android.graphics.Path
 import android.graphics.RectF
 import android.view.View
 import dev.glassworks.engine.vitro.theme.ResolvedTheme
-import dev.glassworks.engine.vitro.theme.ThemeResolver
-import dev.glassworks.engine.vitro.ui.VitroFonts
-import dev.glassworks.engine.vitro.ui.cssTypeface
+import dev.glassworks.engine.vitro.ui.VitroCardContext
 import java.math.BigDecimal
 import java.math.RoundingMode
 import java.util.Calendar
@@ -38,7 +45,7 @@ import kotlin.math.sqrt
 /**
  * What Home Assistant's charts get from ECharts 6.1.0 (the version frontend 20261125.1 bundles, as 20261028.x did), ported for the
  * history and statistics graphs: the nice value scale (`util/number.ts` `nice`, `coord/axisNiceTicks.ts`), the
- * calendar-aligned time ticks (`scale/Time.ts`), label overlap hiding (`label/labelLayoutHelper.ts`), step lines
+ * calendar-aligned time ticks ([TimeAxis]), label overlap hiding (`label/labelLayoutHelper.ts`), step lines
  * (`chart/line/helper.ts`) and the smoothed polyline (`chart/line/poly.ts`). Plus HA's own axis rules
  * (`components/chart/y-axis-fraction-digits.ts`, `axis-label.ts`).
  */
@@ -80,6 +87,28 @@ object ECharts {
     fun roundTo(x: Double, p: Int): Double =
         if (!x.isFinite()) x else BigDecimal(x).setScale(p.coerceIn(0, 20), RoundingMode.HALF_UP).toDouble()
 
+    /** `addSafe`: a stack's sum with no more decimals than its parts have, 1.2 and not 1.2000000000000002. */
+    fun addSafe(a: Double, b: Double): Double {
+        if (a == 0.0) return b
+        val p = maxOf(decimals(a), decimals(b))
+        // Numbers of so many decimals (a sensor's mean) have none to clean up: their sum's error is as small as theirs.
+        if (p > DECIMALS) return a + b
+        val scale = POWERS[p]
+        val shifted = (a + b) * scale
+        // Both parts are whole at this scale, so their sum is the whole number beside it.
+        return if (abs(shifted) < 1e15) Math.rint(shifted) / scale else a + b
+    }
+
+    /** [precision] without a text for each number: past [DECIMALS] it doesn't matter by how much. */
+    private fun decimals(v: Double): Int {
+        val m = abs(v)
+        for (i in 0..DECIMALS) if (Math.rint(m * POWERS[i]) / POWERS[i] == m) return i
+        return DECIMALS + 1
+    }
+
+    private const val DECIMALS = 12
+    private val POWERS = DoubleArray(DECIMALS + 1) { Math.pow(10.0, it.toDouble()) }
+
     /** A value axis: its extent and the values of its ticks, and whether a bound past the data turned it over. */
     class ValueScale(val min: Double, val max: Double, val ticks: List<Double>, val inverse: Boolean = false)
 
@@ -120,98 +149,6 @@ object ECharts {
         }
         if (ticks.last() < hi) ticks += hi
         return ValueScale(lo, hi, ticks, inverse)
-    }
-
-    /** One time-axis tick: its value, level (higher wins overlaps) and whether it's an extent end (no label). */
-    class TimeTick(val value: Long, val level: Int, val notNice: Boolean)
-
-    private fun hourInterval(a: Double): Int { val h = a / HOUR; return if (h > 12) 12 else if (h > 6) 6 else if (h > 3.5) 4 else if (h > 2) 2 else 1 }
-    private fun dateInterval(a: Double): Int { val d = a / DAY; return if (d > 16) 16 else if (d > 7.5) 7 else if (d > 3.5) 4 else if (d > 1.5) 2 else 1 }
-    private fun monthInterval(a: Double): Int { val m = a / (DAY * 31); return if (m > 6) 6 else if (m > 3) 3 else if (m > 2) 2 else 1 }
-    private fun minSecInterval(a: Double, unit: Long): Int { val v = a / unit; return if (v > 30) 30 else if (v > 20) 20 else if (v > 15) 15 else if (v > 10) 10 else if (v > 5) 5 else if (v > 2) 2 else 1 }
-
-    /**
-     * The ticks of a time axis over [min]..[max] in the default time zone (`calcNiceForTimeScale` and
-     * `createIntervalTicks`): year, month, day and hour boundaries down to the unit the approximate interval
-     * (span / [splitNumber], at least [minInterval]) falls in, stepped by ECharts' interval for that unit inside each
-     * boundary of the level above, plus the extent's ends (not nice, never labelled).
-     */
-    fun timeTicks(min: Long, max: Long, splitNumber: Int = 6, minInterval: Long? = null): List<TimeTick> {
-        if (max <= min) return emptyList()
-        var approx = (max - min).toDouble() / splitNumber
-        if (minInterval != null && approx < minInterval) approx = minInterval.toDouble()
-        // The finest level ECharts goes down to (scaleIntervals' unit just below the approximate interval).
-        val bottom = when {
-            approx < MINUTE -> 5
-            approx < HOUR -> 4
-            approx < DAY -> 3
-            approx < DAY * 28 -> 2
-            approx < DAY * 365 -> 1
-            else -> 0
-        }
-        val target = (max - min) / approx
-        // The zone the labels are written in (HaFormat): ticks fall on its hours and days.
-        val cal = Calendar.getInstance(HaLocale.timeZone())
-        // Level boundaries, coarse to fine: year (0), month (1), day (2), hour (3), minute (4), second (5).
-        var upper: List<Long> = emptyList()
-        val levels = ArrayList<List<Long>>()
-        var count = 0
-        for (level in 0..bottom) {
-            val starts = if (upper.isEmpty()) listOf(firstOfUnit(min, level, cal), max) else upper + max
-            val out = ArrayList<Long>()
-            for (i in 0 until starts.size - 1) {
-                val from = starts[i]
-                val to = starts[i + 1]
-                if (from == to || to < min || from > max) continue
-                cal.timeInMillis = from
-                var t = from
-                var guard = 0
-                while (t < to && t <= max && guard++ < 3000) {
-                    out += t
-                    when (level) {
-                        0 -> cal.add(Calendar.YEAR, max(1, Math.round(approx / DAY / 365).toInt()))
-                        1 -> cal.add(Calendar.MONTH, monthInterval(approx))
-                        2 -> cal.add(Calendar.DAY_OF_MONTH, dateInterval(approx))
-                        3 -> cal.add(Calendar.HOUR_OF_DAY, hourInterval(approx))
-                        4 -> cal.add(Calendar.MINUTE, minSecInterval(approx, MINUTE))
-                        else -> cal.add(Calendar.SECOND, minSecInterval(approx, SECOND))
-                    }
-                    t = cal.timeInMillis
-                }
-                out += t
-            }
-            val merged = (upper + out).distinct().sorted()
-            val inExtent = merged.count { it in min..max }
-            val previous = count
-            count = inExtent
-            if (count > target * 1.5 && previous > target / 1.5) break
-            levels += merged
-            upper = merged
-            if (count > target) break
-        }
-        val all = levels.lastOrNull().orEmpty()
-        val maxLevel = levels.size - 1
-        val ticks = ArrayList<TimeTick>()
-        for (v in all) {
-            if (v < min || v > max) continue
-            // The coarsest level a value already belonged to gives it its priority.
-            val lv = levels.indexOfFirst { v in it }
-            ticks += TimeTick(v, maxLevel - lv, false)
-        }
-        if (ticks.isEmpty() || ticks.first().value > min) ticks.add(0, TimeTick(min, 0, true))
-        if (ticks.last().value < max) ticks += TimeTick(max, 0, true)
-        return ticks
-    }
-
-    private fun firstOfUnit(t: Long, level: Int, cal: Calendar): Long {
-        cal.timeInMillis = t
-        if (level <= 0) cal.set(Calendar.MONTH, 0)
-        if (level <= 1) cal.set(Calendar.DAY_OF_MONTH, 1)
-        if (level <= 2) cal.set(Calendar.HOUR_OF_DAY, 0)
-        if (level <= 3) cal.set(Calendar.MINUTE, 0)
-        if (level <= 4) cal.set(Calendar.SECOND, 0)
-        cal.set(Calendar.MILLISECOND, 0)
-        return cal.timeInMillis
     }
 
     /**
@@ -272,47 +209,42 @@ object ECharts {
     /** `turnPointsIntoStep(…, 'end')`: each point holds until the next one's x, where the line steps. */
     fun stepEnd(xs: DoubleArray, ys: DoubleArray): Pair<DoubleArray, DoubleArray> {
         if (xs.size < 2) return xs to ys
-        val ox = ArrayList<Double>(xs.size * 2)
-        val oy = ArrayList<Double>(xs.size * 2)
-        for (i in 0 until xs.size - 1) {
-            ox += xs[i]; oy += ys[i]
-            ox += xs[i + 1]; oy += ys[i]
-        }
-        ox += xs.last(); oy += ys.last()
-        return ox.toDoubleArray() to oy.toDoubleArray()
+        // The points at the even places, each one's step to the next after it.
+        return DoubleArray(xs.size * 2 - 1) { xs[(it + 1) / 2] } to DoubleArray(xs.size * 2 - 1) { ys[it / 2] }
     }
 
     /**
-     * `drawSegment` of `poly.ts` for each run of non-null points, into [path]: straight ([smooth] 0) or smoothed
+     * `drawSegment` of `poly.ts` for each run of non-null points, with [pen]: straight ([smooth] 0) or smoothed
      * with control points clamped to each segment's box. Points with a NaN coordinate break the line.
      */
-    fun polyline(xs: DoubleArray, ys: DoubleArray, smooth: Double, path: Path, scale: Float, reverse: Boolean = false, continuePath: Boolean = false) {
+    internal fun polyline(xs: DoubleArray, ys: DoubleArray, smooth: Double, pen: ChartPen, reverse: Boolean = false, continuePath: Boolean = false) {
         val n = xs.size
-        val idx = if (reverse) (n - 1 downTo 0).toList() else (0 until n).toList()
+        fun gap(k: Int) = (if (reverse) n - 1 - k else k).let { xs[it].isNaN() || ys[it].isNaN() }
         var k = 0
         var first = true
-        while (k < idx.size) {
-            while (k < idx.size && (xs[idx[k]].isNaN() || ys[idx[k]].isNaN())) k++
-            if (k >= idx.size) break
+        while (k < n) {
+            while (k < n && gap(k)) k++
+            if (k >= n) break
             var end = k
-            while (end < idx.size && !xs[idx[end]].isNaN() && !ys[idx[end]].isNaN()) end++
-            segment(xs, ys, idx.subList(k, end), smooth, path, scale, !(first && continuePath))
+            while (end < n && !gap(end)) end++
+            segment(xs, ys, if (reverse) n - 1 - k else k, if (reverse) -1 else 1, end - k, smooth, pen, !(first && continuePath))
             first = false
             k = end
         }
     }
 
-    private fun segment(xs: DoubleArray, ys: DoubleArray, idx: List<Int>, smooth: Double, path: Path, s: Float, move: Boolean) {
+    /** The [count] points from [first] on, a [step] (1 or -1) apart. */
+    private fun segment(xs: DoubleArray, ys: DoubleArray, first: Int, step: Int, count: Int, smooth: Double, pen: ChartPen, move: Boolean) {
         var prevX = 0.0
         var prevY = 0.0
         var cpx0 = 0.0
         var cpy0 = 0.0
         var i = 0
-        while (i < idx.size) {
-            var x = xs[idx[i]]
-            var y = ys[idx[i]]
+        while (i < count) {
+            var x = xs[first + step * i]
+            var y = ys[first + step * i]
             if (i == 0) {
-                if (move) path.moveTo((x * s).toFloat(), (y * s).toFloat()) else path.lineTo((x * s).toFloat(), (y * s).toFloat())
+                if (move) pen.moveTo(x.toFloat(), y.toFloat()) else pen.lineTo(x.toFloat(), y.toFloat())
                 cpx0 = x; cpy0 = y
             } else {
                 val dx = x - prevX
@@ -320,19 +252,19 @@ object ECharts {
                 if (dx * dx + dy * dy < 0.5) { i++; continue }
                 if (smooth > 0) {
                     var nextI = i + 1
-                    var nextX = if (nextI < idx.size) xs[idx[nextI]] else Double.NaN
-                    var nextY = if (nextI < idx.size) ys[idx[nextI]] else Double.NaN
-                    while (nextX == x && nextY == y && nextI < idx.size) {
+                    var nextX = if (nextI < count) xs[first + step * nextI] else Double.NaN
+                    var nextY = if (nextI < count) ys[first + step * nextI] else Double.NaN
+                    while (nextX == x && nextY == y && nextI < count) {
                         i++; nextI++
-                        nextX = if (nextI < idx.size) xs[idx[nextI]] else Double.NaN
-                        nextY = if (nextI < idx.size) ys[idx[nextI]] else Double.NaN
-                        x = xs[idx[i]]; y = ys[idx[i]]
+                        nextX = if (nextI < count) xs[first + step * nextI] else Double.NaN
+                        nextY = if (nextI < count) ys[first + step * nextI] else Double.NaN
+                        x = xs[first + step * i]; y = ys[first + step * i]
                     }
                     val cpx1: Double
                     val cpy1: Double
                     var nextCpx0 = x
                     var nextCpy0 = y
-                    if (nextI >= idx.size || nextX.isNaN() || nextY.isNaN()) {
+                    if (nextI >= count || nextX.isNaN() || nextY.isNaN()) {
                         cpx1 = x; cpy1 = y
                     } else {
                         var vx = nextX - prevX
@@ -356,10 +288,10 @@ object ECharts {
                         nextCpy0 = y + vy * lenNext / lenPrev
                         cpx1 = c1x; cpy1 = c1y
                     }
-                    path.cubicTo((cpx0 * s).toFloat(), (cpy0 * s).toFloat(), (cpx1 * s).toFloat(), (cpy1 * s).toFloat(), (x * s).toFloat(), (y * s).toFloat())
+                    pen.cubicTo(cpx0.toFloat(), cpy0.toFloat(), cpx1.toFloat(), cpy1.toFloat(), x.toFloat(), y.toFloat())
                     cpx0 = nextCpx0; cpy0 = nextCpy0
                 } else {
-                    path.lineTo((x * s).toFloat(), (y * s).toFloat())
+                    pen.lineTo(x.toFloat(), y.toFloat())
                 }
             }
             prevX = x; prevY = y
@@ -384,12 +316,12 @@ object HaChartFormat {
     fun month(t: Long): String = HaFormat.formatDateMonth(t)
     fun monthYear(t: Long): String = HaFormat.formatDateMonthYear(t)
 
-    /** `formatTimeLabel`: the label of a time tick, and whether it's bold (`{bold|…}`), for an axis [minutes] wide. */
-    fun timeLabel(t: Long, minutes: Double): Pair<String, Boolean> {
+    /** `formatTimeLabel` / `getAxisLabel("month")`: the label of a time tick, and whether it's bold (`{bold|…}`). */
+    fun timeLabel(t: Long, minutes: Double, period: String? = null): Pair<String, Boolean> {
         val days = minutes / 60 / 24
         val cal = Calendar.getInstance(HaLocale.timeZone()).apply { timeInMillis = t }
         return when {
-            days > 88 -> if (cal.get(Calendar.MONTH) == 0) monthYear(t) to true else month(t) to false
+            period == "month" || days > 88 -> if (cal.get(Calendar.MONTH) == 0) monthYear(t) to true else month(t) to false
             days > 35 -> dateVeryShort(t) to (cal.get(Calendar.DAY_OF_MONTH) == 1)
             days > 7 -> dateVeryShort(t) to (cal.get(Calendar.DAY_OF_MONTH) == 1)
             days > 2 -> weekdayShort(t) to false
@@ -462,9 +394,15 @@ object HaGraphColors {
     )
 
     fun byIndex(theme: ResolvedTheme, index: Int): Int {
-        ThemeResolver.parseColor(theme.vars["graph-color-${index + 1}"])?.let { return it }
+        HaStateColor.chart(theme, "graph-color-${index + 1}")?.let { return it }
         val i = index % PALETTE.size
-        return ThemeResolver.parseColor(theme.vars["color-${i + 1}"]) ?: (0xFF000000.toInt() or PALETTE[i])
+        return HaStateColor.chart(theme, "color-${i + 1}") ?: (0xFF000000.toInt() or PALETTE[i])
+    }
+
+    /** `getColorByIndex` as a card draws it (`computeCssColor`): `--color-N` alone, a name in it HA's own palette's. */
+    fun plain(ctx: VitroCardContext, index: Int): Int {
+        val i = index % PALETTE.size
+        return HaStateColor.cssColor(ctx, ctx.theme.vars["color-${i + 1}"]) ?: (0xFF000000.toInt() or PALETTE[i])
     }
 
     /** HA's `luminosity` (relative luminance, WCAG). */
@@ -472,36 +410,6 @@ object HaGraphColors {
         fun ch(v: Int): Double { val s = v / 255.0; return if (s <= 0.03928) s / 12.92 else ((s + 0.055) / 1.055).pow(2.4) }
         return 0.2126 * ch(Color.red(c)) + 0.7152 * ch(Color.green(c)) + 0.0722 * ch(Color.blue(c))
     }
-}
-
-/** What a chart draws, in CSS px, built when its data or width changes; [ChartView] only replays it. */
-class ChartScene {
-    class Stroke(val path: Path, val color: Int, val width: Float, val clip: RectF?)
-    class Fill(val path: Path, val color: Int, val clip: RectF?)
-    class Rect(val rect: RectF, val color: Int)
-    /**
-     * A label. [rtl]: drawn in a right-to-left paragraph, as ECharts' canvas draws in a right-to-left page, so a unit's
-     * neutral sign sits on the right: `°C` reads `C°` in Hebrew (#3222).
-     */
-    class Text(
-        val text: String, val x: Float, val cy: Float, val align: Paint.Align, val color: Int, val bold: Boolean,
-        val size: Float = 12f, val maxWidth: Float = 0f, val rtl: Boolean = false,
-    ) {
-        /** What's drawn: [text], led by a right-to-left mark when [rtl], which sets the paragraph's direction. */
-        val drawn: String get() = if (rtl) "\u200F$text" else text
-    }
-
-    val strokes = ArrayList<Stroke>()
-    val fills = ArrayList<Fill>()
-    val rects = ArrayList<Rect>()
-    val texts = ArrayList<Text>()
-    /** Draw order: fills, rects and strokes interleaved as added. */
-    val order = ArrayList<Any>()
-
-    fun stroke(s: Stroke) { strokes += s; order += s }
-    fun fill(f: Fill) { fills += f; order += f }
-    fun rect(r: Rect) { rects += r; order += r }
-    fun text(t: Text) { texts += t; order += t }
 }
 
 /**
@@ -525,44 +433,32 @@ class ChartView(context: Context, private val density: Float) : View(context) {
     private var build: ((Float, Float) -> ChartScene)? = null
     private var scene: ChartScene? = null
 
+    /** What a tap put over the chart ([ChartTips]), or null. */
+    internal var over: ChartScene? = null
+        set(v) { field = v; invalidate() }
+
     /** The scene last built for this chart's size, or null before its first layout (tests). */
     internal val builtScene: ChartScene? get() = scene
     private var builtWidth = -1f
+    private var builtBoxWidth = Float.NaN
     private var builtHeight = Float.NaN
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG)
 
-    /**
-     * Each label of [labelsFor] drawn on the bitmap's grid at the stretch [labelsSx] by [labelsSy] ([rasterize]), with
-     * where it goes: built together once per scene ([prepareLabels]), drawn as they are after.
-     */
-    private val labels = java.util.IdentityHashMap<ChartScene.Text, StretchedLabel>()
-    private var labelsFor: ChartScene? = null
-    private var labelsSx = 0f
-    private var labelsSy = 0f
+    private var labels: ChartLabels? = null
+    private var detached = false
+    private var canvasLeft = 0f
+    private var shownWidth = 0f
+    private var shownHeight = 0f
+    private var sx = 1f
+    private var sy = 1f
 
-    /**
-     * [labelsFor]'s labels by what they're made of ([LabelKey]), null for one that draws nothing: a new scene (new
-     * data, the same axes) takes the labels it shares with the last one as they are, and rasterizes only the others.
-     */
-    private var labelsByValue = HashMap<LabelKey, StretchedLabel?>()
-
-    /** What a stretched label's pixels follow from: the label as the scene gives it, and the stretch. */
-    private data class LabelKey(
-        val text: String, val x: Float, val cy: Float, val align: Paint.Align, val color: Int, val bold: Boolean,
-        val size: Float, val maxWidth: Float, val sx: Float, val sy: Float,
-    ) {
-        constructor(t: ChartScene.Text, sx: Float, sy: Float) : this(t.drawn, t.x, t.cy, t.align, t.color, t.bold, t.size, t.maxWidth, sx, sy)
-    }
-
-    /** How many labels [rasterize] drew (tests). */
+    /** New bitmaps accepted by this view, excluding labels shared with another chart (tests). */
     internal var labelsRasterized = 0
         private set
 
     /** Filtered: a label lands on whole device px at the identity, but a matrix a float off it shouldn't snap it sharp. */
     private val labelPaint = Paint(Paint.FILTER_BITMAP_FLAG)
-
-    private class StretchedLabel(val bitmap: android.graphics.Bitmap, val x: Int, val y: Int)
 
     fun setScene(builder: (widthCss: Float) -> ChartScene) = setSizedScene { w, _ -> builder(w) }
 
@@ -570,6 +466,7 @@ class ChartView(context: Context, private val density: Float) : View(context) {
     fun setSizedScene(builder: (widthCss: Float, heightCss: Float) -> ChartScene) {
         build = builder
         builtWidth = -1f
+        builtBoxWidth = Float.NaN
         ensureScene()
         invalidate()
     }
@@ -586,69 +483,60 @@ class ChartView(context: Context, private val density: Float) : View(context) {
      */
     private fun ensureScene() {
         val b = build ?: return
-        if (width <= 0) return
+        val (w, h) = sceneSize() ?: return
+        val boxW = boxWidthCss()
+        val changed = builtWidth != w || builtBoxWidth != boxW || builtHeight != hCss
+        if (changed) {
+            val sc = b(w, h)
+            scene = sc
+            builtWidth = w
+            builtBoxWidth = boxW
+            builtHeight = hCss
+            contentDescription = sc.said ?: sc.texts.joinToString(", ") { it.text }.takeIf { it.isNotEmpty() }
+        }
+        val current = scene ?: return
+        // The canvas begins at the inline start. In RTL the right edge stays put and the rounded clientWidth
+        // is subtracted before snapping the left edge. At w498 this leaves columns 1..696 in a 697 px box.
+        val rtl = pageRtl(this)
+        val prevLeft = canvasLeft
+        val prevShownW = shownWidth
+        val prevShownH = shownHeight
+        canvasLeft = if (rtl) ExactOrigin.snap(ExactOrigin.of(this), (boxW.toDouble() - w) * density).toFloat() else 0f
+        shownWidth = if (rtl) width - canvasLeft else ECharts.shownSize(w, density)
+        shownHeight = ECharts.shownSize(h, density)
+        val scaleX = ECharts.canvasStretch(w, density, shownWidth)
+        val scaleY = ECharts.canvasStretch(h, density)
+        val sameScale = sx == scaleX && sy == scaleY
+        sx = scaleX
+        sy = scaleY
+        // Re-layout at unchanged bounds (e.g. horizontal origin change in RTL) doesn't invalidate on its own.
+        if (changed || prevLeft != canvasLeft || prevShownW != shownWidth || prevShownH != shownHeight || !sameScale) invalidate()
+        // A failed allocation leaves the current text visible. Retry at a real layout, never from onDraw.
+        if (!changed && sameScale && labels?.failed == false) return
+        val previous = labels
+        previous?.cancel()
+        labels = null
+        if (detached || current.straight || (sx == 1f && sy == 1f)) return
+        // Even a card outside the draw band is laid out. Its labels can be ready before its first draw.
+        val next = ChartLabels(density, sx, sy)
+        labels = next
+        val onScreen = isShown && getLocalVisibleRect(android.graphics.Rect())
+        next.prepare(current, previous, onScreen) { made ->
+            labelsRasterized += made
+            invalidate()
+        }
+    }
+
+    /** The widest picture the panel's graphics chip takes, px; what any does until this was drawn once. */
+    internal var widestLayer = 2048
+
+    /** How much this chart's canvas is stretched, across and down ([onDraw]). */
+    internal fun stretch(): Pair<Float, Float> = ECharts.canvasStretch(ECharts.clientSize(boxWidthCss()), density) to ECharts.canvasStretch(ECharts.clientSize(hCss), density)
+
+    /** The width and height a scene is made for (CSS px), or null before the first layout. */
+    internal fun sceneSize(): Pair<Float, Float>? =
         // ECharts lays the chart out at its container's clientWidth and clientHeight, whole CSS px.
-        val w = ECharts.clientSize(boxWidthCss())
-        if (builtWidth == w && builtHeight == hCss) return
-        val sc = b(w, ECharts.clientSize(hCss))
-        scene = sc
-        builtWidth = w
-        builtHeight = hCss
-        contentDescription = sc.texts.joinToString(", ") { it.text }.takeIf { it.isNotEmpty() }
-        // The stretched labels wait for the scene's first draw ([onDraw]): a chart in a card the viewport leaves out
-        // ([dev.glassworks.engine.vitro.ui.ViewportCull]) is laid out with the page but not drawn, and rasterizes its
-        // labels only once it comes into the band.
-    }
-
-    /**
-     * Rasterizes every label of [s] for the stretch [sx] by [sy] ([rasterize]), once: again only for another scene or
-     * stretch, and then only the labels the last scene didn't have ([labelsByValue]), since a label's pixels follow
-     * from its text, place, font and color and the stretch alone. Nothing on a canvas that isn't stretched, whose
-     * labels are drawn straight. The source pixels and the stretched ones go through scratch arrays the labels share.
-     */
-    private fun prepareLabels(s: ChartScene, sx: Float, sy: Float) {
-        if (labelsFor === s && labelsSx == sx && labelsSy == sy) return
-        val previous = labelsByValue.takeIf { labelsSx == sx && labelsSy == sy }
-        clearLabels()
-        if (sx == 1f && sy == 1f) return
-        labelsFor = s
-        labelsSx = sx
-        labelsSy = sy
-        var scratch: LabelScratch? = null
-        val next = HashMap<LabelKey, StretchedLabel?>()
-        for (item in s.order) {
-            if (item !is ChartScene.Text) continue
-            val key = LabelKey(item, sx, sy)
-            val label = when {
-                key in next -> next[key]
-                previous != null && key in previous -> previous[key]
-                else -> rasterize(item, sx, sy, scratch ?: LabelScratch().also { scratch = it })
-            }
-            next[key] = label
-            if (label != null) labels[item] = label
-        }
-        labelsByValue = next
-        scratch?.source?.recycle()
-    }
-
-    /** What [rasterize] draws a label into and reads it back from, grown to the largest label of a scene. */
-    private class LabelScratch {
-        var source: android.graphics.Bitmap? = null
-        var src = IntArray(0)
-        var out = IntArray(0)
-
-        /** Each stretched column's sample: the bitmap column at or left of it, and how far past that ([rasterize]). */
-        var columns = IntArray(0)
-        var columnFractions = FloatArray(0)
-
-        fun source(w: Int, h: Int): android.graphics.Bitmap {
-            val b = source
-            if (b != null && b.width >= w && b.height >= h) return b.also { it.eraseColor(0) }
-            b?.recycle()
-            return android.graphics.Bitmap.createBitmap(maxOf(w, b?.width ?: 0), maxOf(h, b?.height ?: 0), android.graphics.Bitmap.Config.ARGB_8888)
-                .also { source = it }
-        }
-    }
+        if (width <= 0) null else ECharts.clientSize(boxWidthCss()) to ECharts.clientSize(hCss)
 
     /** A stack of history charts snaps consecutive edges together. ECharts still sees the CSS height. */
     internal var snappedHeightPx = -1
@@ -662,7 +550,7 @@ class ChartView(context: Context, private val density: Float) : View(context) {
      * exact width ([HaGridLayout.LayoutParams.exactWidthCss]), less what sits around the chart in that cell. A
      * 497.8 px card's chart is 464.47 px, where its 747 device px make 464.67, and ECharts takes 464, not 465.
      */
-    private fun boxWidthCss(): Float {
+    internal fun boxWidthCss(): Float {
         val own = width / density
         var v: View = this
         while (true) {
@@ -686,6 +574,8 @@ class ChartView(context: Context, private val density: Float) : View(context) {
      */
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
+        detached = false
+        ensureScene()
         var p = parent as? android.view.ViewGroup
         var depth = 0
         while (p != null && depth++ < 8) {
@@ -699,63 +589,46 @@ class ChartView(context: Context, private val density: Float) : View(context) {
     }
 
     override fun onDraw(canvas: Canvas) {
-        ensureScene()
+        if (canvas.isHardwareAccelerated) widestLayer = canvas.maximumBitmapWidth
         val s = scene ?: return
         canvas.save()
-        // The bitmap HA's canvas draws into is whole pixels, stretched over the canvas' box snapped to the device's.
-        val box = boxWidthCss()
-        val w = ECharts.clientSize(box)
-        val h = ECharts.clientSize(hCss)
-        // The canvas is a block at the inline start. In RTL its right edge stays at the container's
-        // right edge. Snap the left edge after subtracting the rounded clientWidth. At w498 the
-        // 464 CSS px canvas takes columns 1..696 of a 697 px box. Time still runs left to right.
-        val rtl = pageRtl(this)
-        val left = if (rtl) ExactOrigin.snap(ExactOrigin.of(this), (box.toDouble() - w) * density).toFloat() else 0f
-        val shown = if (rtl) width - left else ECharts.shownSize(w, density)
-        if (left != 0f) canvas.translate(left, 0f)
-        canvas.clipRect(0f, 0f, shown, ECharts.shownSize(h, density))
-        val sx = ECharts.canvasStretch(w, density, shown)
-        val sy = ECharts.canvasStretch(h, density)
+        if (canvasLeft != 0f) canvas.translate(canvasLeft, 0f)
+        canvas.clipRect(0f, 0f, shownWidth, shownHeight)
         canvas.scale(density * sx, density * sy)
-        val stretched = sx != 1f || sy != 1f
-        // Once a scene and stretch, at the scene's first draw ([prepareLabels]); again after a detach dropped them.
-        if (stretched) prepareLabels(s, sx, sy)
-        for (item in s.order) when (item) {
-            is ChartScene.Fill -> {
-                paint.style = Paint.Style.FILL
-                paint.color = item.color
-                clipped(canvas, item.clip) { canvas.drawPath(item.path, paint) }
+        val frame = labels?.forFrame
+        for (item in over?.over(s) ?: s.order) when (item) {
+            is ChartScene.Text -> {
+                val label = frame?.get(item)
+                if (label == null) drawText(canvas, item) else drawStretchedText(canvas, label)
             }
-            is ChartScene.Rect -> {
-                paint.style = Paint.Style.FILL
-                paint.color = item.color
-                canvas.drawRect(item.rect, paint)
-            }
-            is ChartScene.Stroke -> {
-                paint.style = Paint.Style.STROKE
-                paint.strokeWidth = item.width
-                paint.strokeJoin = Paint.Join.BEVEL
-                paint.strokeCap = Paint.Cap.BUTT
-                paint.color = item.color
-                clipped(canvas, item.clip) { canvas.drawPath(item.path, paint) }
-            }
-            is ChartScene.Text -> if (stretched) drawStretchedText(canvas, item, sx, sy) else drawText(canvas, item)
+            else -> ChartScene.paint(canvas, item, paint, over)
         }
         canvas.restore()
     }
 
-    override fun onDetachedFromWindow() {
-        clearLabels()
-        super.onDetachedFromWindow()
+    /** A text of the chart as it stands in this view, px: where its line begins, how wide it is, and its middle. */
+    internal class Label(val text: String, val left: Float, val width: Float, val cy: Float, val size: Float, val bold: Boolean, val color: Int)
+
+    /** The chart's texts, for the parity run (#3528): the scene's own, placed as [onDraw] does. Worked out here alone, when asked. */
+    internal fun labels(): List<Label> {
+        ensureScene()
+        val s = scene ?: return emptyList()
+        val kx = density * sx
+        val ky = density * sy
+        val measure = Paint(textPaint)
+        return (s.texts + over?.texts.orEmpty()).filter { it.border == 0f && it.text.isNotEmpty() }.map { t ->
+            measure.setLabel(t)
+            val wide = measure.measureText(t.drawn)
+            val start = when (t.align) { Paint.Align.CENTER -> t.x - wide / 2f; Paint.Align.RIGHT -> t.x - wide; else -> t.x }
+            Label(t.text, canvasLeft + start * kx, wide * kx, t.cy * ky, t.size * kx, t.bold, t.color)
+        }
     }
 
-    /** Dropped, not recycled: a display list drawn before may still hold a label's pixels. */
-    private fun clearLabels() {
-        labels.clear()
-        labelsByValue = HashMap()
-        labelsFor = null
-        labelsSx = 0f
-        labelsSy = 0f
+    override fun onDetachedFromWindow() {
+        detached = true
+        labels?.cancel()
+        labels = null
+        super.onDetachedFromWindow()
     }
 
     /**
@@ -769,12 +642,9 @@ class ChartView(context: Context, private val density: Float) : View(context) {
      *
      * So the label is drawn as zrender draws it, into a bitmap of its own on the chart bitmap's grid (the canvas' scale is
      * the density alone there, and the origin a whole bitmap px), and that bitmap is stretched with bilinear filtering
-     * ([rasterize]), as the canvas' whole bitmap is, and drawn on whole device px. Glyphs, rows and filtering are then the
-     * ones GeckoView's composite gives: a whole bitmap row is the row [baselineY] picks. Built once per scene, at its
-     * first draw, keeping the last scene's labels it shares ([prepareLabels]).
+     * in [ChartLabels], then drawn on whole device px. A whole bitmap row is the row [baselineY] picks.
      */
-    private fun drawStretchedText(canvas: Canvas, t: ChartScene.Text, sx: Float, sy: Float) {
-        val label = labels[t] ?: return
+    private fun drawStretchedText(canvas: Canvas, label: StretchedLabel) {
         canvas.save()
         // Back to device px: the label is already stretched, and lands on whole px.
         canvas.scale(1f / (density * sx), 1f / (density * sy))
@@ -782,106 +652,10 @@ class ChartView(context: Context, private val density: Float) : View(context) {
         canvas.restore()
     }
 
-    /**
-     * [t] drawn on the chart bitmap's grid, then stretched by [sx] and [sy] with bilinear filtering, as GeckoView shows
-     * the canvas' bitmap: each device px samples the bitmap at its center, `(i + 0.5) / s - 0.5` bitmap px. Done here,
-     * not by drawing the bitmap scaled with a filtering paint, because Skia draws a scaled bitmap whose bounds round to
-     * its own size unfiltered, as a sprite (`SkTreatAsSprite`): a label 80 px wide near the canvas' start moves 0.004 px
-     * and would stay sharp where GeckoView's whole 958 px bitmap is filtered. A label is one color, so only its coverage
-     * (alpha) is resampled. Device px, from the chart's origin.
-     */
-    private fun rasterize(t: ChartScene.Text, sx: Float, sy: Float, scratch: LabelScratch): StretchedLabel? {
-        textPaint.cssTypeface = VitroFonts.system(if (t.bold) 700 else 400)
-        textPaint.textSize = t.size
-        textPaint.color = t.color
-        textPaint.textAlign = t.align
-        var text = t.drawn
-        if (t.maxWidth > 0 && textPaint.measureText(text) > t.maxWidth) text = truncate(text, t.maxWidth)
-        if (text.isEmpty()) return null
-        val by = baselineY(t.cy, t.size, density)
-        val width = textPaint.measureText(text)
-        val start = when (t.align) { Paint.Align.CENTER -> t.x - width / 2f; Paint.Align.RIGHT -> t.x - width; else -> t.x }
-        val fm = textPaint.primaryMetrics()
-        // Room for overhangs past the advances (an italic or a "j"'s hook) and for the filter's neighbor on each side.
-        val pad = 2 + ceil(t.size * density * 0.25f).toInt()
-        val x0 = floor(start * density).toInt() - pad
-        val y0 = floor((by + fm.top) * density).toInt() - pad
-        val x1 = ceil((start + width) * density).toInt() + pad
-        val y1 = ceil((by + fm.bottom) * density).toInt() + pad
-        if (x1 <= x0 || y1 <= y0) return null
-        val sw = x1 - x0
-        val sh = y1 - y0
-        // Drawn into the scratch bitmap's top-left corner (cleared), and read back from there.
-        val c = Canvas(scratch.source(sw, sh))
-        // The same transform as the unstretched path's, moved by whole px: the same glyphs on the same grid.
-        c.translate(-x0.toFloat(), -y0.toFloat())
-        c.scale(density, density)
-        c.drawText(text, t.x, by, textPaint)
-        if (scratch.src.size < sw * sh) scratch.src = IntArray(sw * sh)
-        val px = scratch.src
-        scratch.source!!.getPixels(px, 0, sw, 0, 0, sw, sh)
-        val dx0 = floor(x0 * sx).toInt()
-        val dy0 = floor(y0 * sy).toInt()
-        val dw = ceil((x0 + sw) * sx).toInt() - dx0
-        val dh = ceil((y0 + sh) * sy).toInt() - dy0
-        if (scratch.out.size < dw * dh) scratch.out = IntArray(dw * dh)
-        val out = scratch.out
-        val rgb = t.color and 0xFFFFFF
-        fun alpha(x: Int, y: Int): Float = if (x < 0 || y < 0 || x >= sw || y >= sh) 0f else (px[y * sw + x] ushr 24).toFloat()
-        // A column's sample is the same on every row: worked out once a column, by the same arithmetic.
-        if (scratch.columns.size < dw) {
-            scratch.columns = IntArray(dw)
-            scratch.columnFractions = FloatArray(dw)
-        }
-        val cols = scratch.columns
-        val colFractions = scratch.columnFractions
-        for (i in 0 until dw) {
-            val u = (dx0 + i + 0.5f) / sx - 0.5f - x0
-            val iu = floor(u).toInt()
-            cols[i] = iu
-            colFractions[i] = u - iu
-        }
-        labelsRasterized++
-        for (j in 0 until dh) {
-            val v = (dy0 + j + 0.5f) / sy - 0.5f - y0
-            val iv = floor(v).toInt()
-            val fv = v - iv
-            for (i in 0 until dw) {
-                val iu = cols[i]
-                val fu = colFractions[i]
-                val a = (alpha(iu, iv) * (1 - fu) + alpha(iu + 1, iv) * fu) * (1 - fv) +
-                    (alpha(iu, iv + 1) * (1 - fu) + alpha(iu + 1, iv + 1) * fu) * fv
-                val ai = Math.round(a).coerceIn(0, 255)
-                out[j * dw + i] = if (ai == 0) 0 else (ai shl 24) or rgb
-            }
-        }
-        val bitmap = android.graphics.Bitmap.createBitmap(out, dw, dh, android.graphics.Bitmap.Config.ARGB_8888)
-        return StretchedLabel(bitmap, dx0, dy0)
-    }
-
-    private inline fun clipped(canvas: Canvas, clip: RectF?, draw: () -> Unit) {
-        if (clip == null) { draw(); return }
-        canvas.save()
-        canvas.clipRect(clip)
-        draw()
-        canvas.restore()
-    }
-
     private fun drawText(canvas: Canvas, t: ChartScene.Text) {
-        textPaint.cssTypeface = VitroFonts.system(if (t.bold) 700 else 400)
-        textPaint.textSize = t.size
-        textPaint.color = t.color
-        textPaint.textAlign = t.align
-        var text = t.drawn
-        if (t.maxWidth > 0 && textPaint.measureText(text) > t.maxWidth) text = truncate(text, t.maxWidth)
+        textPaint.setLabel(t)
+        val text = t.drawn
         canvas.drawText(text, t.x, baselineY(t.cy, t.size, density), textPaint)
-    }
-
-    /** ECharts' `overflow: 'truncate'`: cut to fit with an ellipsis. */
-    private fun truncate(text: String, maxWidth: Float): String {
-        var end = text.length
-        while (end > 0 && textPaint.measureText(text.substring(0, end) + "…") > maxWidth) end--
-        return if (end <= 0) "" else text.substring(0, end) + "…"
     }
 
     companion object {
@@ -897,17 +671,21 @@ class ChartView(context: Context, private val density: Float) : View(context) {
          * `debug/chart_labels.py`). GeckoView's accelerated canvas, which the device run left on until then, drew some
          * labels a row off from either rule; the .0025 step Vitro had here (0.305417 em) was read from runs with it on.
          * docs/research/vitro-device-parity.md, "Chart labels on GeckoView's accelerated canvas".
+         *
+         * The size it's taken at is the font's rounded to a whole CSS px ([baselineY]): a flow's names, which shrink to fit,
+         * sat where 7 px has them at 7.09 and 7.11 px, and where 8 px has them at 7.875 (75 of 78 labels at w498, 2026-12-23,
+         * against 70 with their own size).
          */
         const val MIDDLE_EM = 1591f / 5402f
 
         /**
          * Where a label's baseline sits (CSS px) when its center is at [cy]: GeckoView draws the glyphs on the bitmap
-         * row nearest the center's, [MIDDLE_EM] under it, in the canvas' own device pixels (zrender's bitmap is whole
+         * row nearest the center's, [MIDDLE_EM] of a whole-px size under it, in the canvas' own device pixels (zrender's bitmap is whole
          * pixels), and the bitmap is stretched over the canvas' box afterwards, so the row is found before the
          * stretch and drawn as that row.
          */
         fun baselineY(cy: Float, size: Float, density: Float): Float =
-            floor((cy + size * MIDDLE_EM).toDouble() * density + 0.5).toFloat() / density
+            floor((cy + Math.round(size) * MIDDLE_EM).toDouble() * density + 0.5).toFloat() / density
 
         /** HA's `measureTextWidth(text, size)`: the width of [text] in its chart font, rounded up (CSS px). */
         fun measure(text: String, size: Float = 12f, bold: Boolean = false): Float =
@@ -923,12 +701,29 @@ class ChartView(context: Context, private val density: Float) : View(context) {
          * The width of [text] in its chart font as ECharts lays it out, unrounded (CSS px): what the browser's canvas
          * `measureText` gives, Roboto's linear advances. Measured at 12 px, Android's advances come out in whole
          * pixels ("1,020" is 30 px where HA's canvas measures 29.31), which moved the history graph's grid a CSS
-         * pixel right of HA's (#1038). Measured at the font's em and scaled, they're exact.
+         * pixel right of HA's (#1038). Measured at the font's em and scaled, they're exact; with [density] (> 0),
+         * each glyph's CSS advance is rounded to GeckoView's app units per device px (`round(60 / density)`), matching
+         * Gecko's `CanvasRenderingContext2D::MeasureText` (#4908: 1x "4:00 AM" is 2667/60 = 44.45 vs 1.5x 1777/40 = 44.425).
          */
-        fun width(text: String, size: Float = 12f, bold: Boolean = false): Float {
-            measurePaint.cssTypeface = VitroFonts.system(if (bold) 700 else 400)
+        fun width(text: String, size: Float = 12f, bold: Boolean = false, density: Float = 0f): Float {
+            if (text.isEmpty()) return 0f
+            measurePaint.chartFont(text, bold)
             measurePaint.textSize = MEASURE_SIZE
-            return measurePaint.measureText(text) * size / MEASURE_SIZE
+            if (density <= 0f) return measurePaint.measureText(text) * size / MEASURE_SIZE
+            val au = dev.glassworks.engine.vitro.ui.GeckoTextCut.appUnitsPerDevPx(density)
+            val scale = size.toDouble() / MEASURE_SIZE
+            val widths = FloatArray(text.length)
+            // Gecko shapes each word and space separately, without kerning across a space.
+            var sum = 0
+            var start = 0
+            while (start < text.length) {
+                var end = start + 1
+                if (!text[start].isWhitespace()) while (end < text.length && !text[end].isWhitespace()) end++
+                val count = measurePaint.getTextWidths(text, start, end, widths)
+                for (i in 0 until count) sum += floor(widths[i].toDouble() * scale * au + 0.5).toInt()
+                start = end
+            }
+            return sum.toFloat() / au
         }
     }
 }

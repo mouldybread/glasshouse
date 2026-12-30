@@ -31,6 +31,7 @@ import dev.glassworks.engine.vitro.model.LovelaceResource
 import dev.glassworks.engine.vitro.model.LovelaceResourceList
 import dev.glassworks.engine.vitro.ui.VitroCardContext
 import dev.glassworks.engine.vitro.ui.HeaderAction
+import dev.glassworks.engine.vitro.ui.HeaderActions
 import dev.glassworks.engine.vitro.ui.VitroView
 import dev.glassworks.engine.vitro.ui.cardFailedInIsland
 import org.json.JSONObject
@@ -488,28 +489,25 @@ class WebFallbackTest {
     }
 
     /**
-     * The Home panel's overview stays native. An admin opening an area gets HA's editor in place.
-     * HA's page going around the panel (its subviews, its root, the
+     * HA's page opened from the Home panel (a device's own page) and going around the panel (its subviews, its root, the
      * overview, its editor) stays HA's page, and a registry change (which generates the panel again) doesn't load it again.
      */
-    @Test fun anAdminOpensAnAreaFromNativeHomeWithoutReloadingTheFrontend() {
+    @Test fun homeAssistantsPageGoingAroundTheHomePanelStaysItsPageAndIsNeverLoadedAgain() {
         server.areaRegistry = org.json.JSONArray("""[{"area_id": "lounge", "name": "Lounge"}]""")
         server.dashboardConfig = views(living)
         val p = page()
         p.load("$base/wall-test/living")
         awaitMain("ready") { host.messages("ready").isNotEmpty() }
         val readies = host.messages("ready").size
-        p.load("$base/home")
-        awaitMain("the overview, or HA's frontend for it") { host.messages("ready").size > readies || pageFallback()?.loads?.isNotEmpty() == true }
+        p.load("$base/home/other-devices")
+        awaitMain("Other devices, or HA's frontend for it") { host.messages("ready").size > readies || pageFallback()?.loads?.isNotEmpty() == true }
         val vv = vitroView(p)
-        assertNull("the overview drawn natively: ${pageFallback()?.loads} ${vv.dashboard?.views?.firstOrNull()?.let { WebFallback.viewReason(it) }}", pageFallback())
-        assertEquals(View.VISIBLE, vv.visibility)
-        assertEquals("overview", vv.dashboard!!.views[vv.currentViewIndex].path)
-        // An area's view: HA's frontend, once.
-        p.load("$base/home/areas-lounge")
-        awaitMain("the area's view in HA's frontend") { pageFallback()?.loads?.isNotEmpty() == true }
+        assertNull("an administrator's is native: ${pageFallback()?.loads}", pageFallback())
+        assertEquals("other-devices", vv.dashboard!!.views[vv.currentViewIndex].path)
+        val opened = "$base/config/devices/device/desk"
+        p.load(opened)
+        awaitMain("the device in HA's frontend") { pageFallback()?.loads?.isNotEmpty() == true }
         val fp = pageFallback()!!
-        assertEquals(listOf("$base/home/areas-lounge"), fp.loads.toList())
         assertEquals(View.GONE, vv.visibility)
         for (url in listOf("$base/home/overview", "$base/home/areas-lounge", "$base/home", "$base/home/media-players",
             "$base/home/other-devices", "$base/home/areas-attic", "$base/home/overview?edit=1")) {
@@ -519,7 +517,7 @@ class WebFallbackTest {
         server.pushEvent(server.eventSubscriptionId("area_registry_updated")!!, JSONObject().put("event_type", "area_registry_updated"))
         Thread.sleep(300)
         idle()
-        assertEquals("loaded once, never again", listOf("$base/home/areas-lounge"), fp.loads.toList())
+        assertEquals("loaded once, never again", listOf(opened), fp.loads.toList())
         assertEquals("never restarted", 0, fp.restarts)
         assertEquals(View.GONE, vv.visibility)
     }
@@ -560,16 +558,34 @@ class WebFallbackTest {
         val view = vitroView(p).let { it.dashboard!!.views[it.currentViewIndex] }
         assertEquals("areas-lounge", view.path)
         assertEquals("Desk", view.sections.last().cards.first().raw.getString("heading"))
+        assertFalse(view.sections.last().cards.first().raw.has("tap_action"))
+        assertFalse(HeaderAction.EDIT_AREA in HeaderActions.forView(vitroView(p), true).overflow)
+        assertNull(server.eventSubscriptionId("user_updated"))
     }
 
-    /** An admin starting on the same area gets HA's in-place editor once the views are known. */
-    @Test fun aColdStartOnAHomePanelViewHAsFrontendDrawsGoesThereOnceTheViewsAreKnown() {
-        server.areaRegistry = org.json.JSONArray("""[{"area_id": "lounge", "name": "Lounge"}]""")
-        val p = page(settings.copy(dashboard = "$base/home/areas-lounge"))
-        p.load("$base/home/areas-lounge")
-        awaitMain("the area's view in HA's frontend") { pageFallback()?.loads?.isNotEmpty() == true }
-        assertEquals(listOf("$base/home/areas-lounge"), pageFallback()!!.loads.toList())
-        assertEquals(View.GONE, vitroView(p).visibility)
+    @Test fun roomVisitsReuseTheOverviewAndTheConnectionsUser() {
+        val url = "$base/home/overview"
+        server.haConfig.put("state", "RUNNING")
+        server.otherPanels = mapOf("home" to "home")
+        server.areaRegistry = org.json.JSONArray("""[{"area_id":"empty","name":"Empty"},{"area_id":"hall","name":"Hall"}]""")
+        val p = page(settings.copy(dashboard = url))
+        p.load(url)
+        val vv = vitroView(p)
+        awaitMain("overview built") { vv.viewCache[0] != null }
+        val overview = vv.viewCache[0]
+        server.currentUser = JSONObject(server.currentUser.toString()).put("is_admin", false)
+        for (room in listOf("empty", "hall")) {
+            p.load("$base/home/areas-$room")
+            awaitMain("room built") { vv.dashboard?.views?.getOrNull(vv.currentViewIndex)?.path == "areas-$room" && vv.currentViewOnScreen }
+            assertTrue(HeaderAction.EDIT_AREA in HeaderActions.forView(vv, false).buttons)
+            assertTrue(HeaderAction.EDIT_AREA in HeaderActions.forView(vv, true).overflow)
+        }
+        p.load(url)
+        awaitMain("returned to overview") { vv.currentViewIndex == 0 && vv.currentViewOnScreen }
+        assertTrue(overview === vv.viewCache[0])
+        assertEquals(1, server.commands("auth/current_user").size)
+        assertEquals(1, server.commands("get_states").size)
+        assertNull(server.eventSubscriptionId("user_updated"))
     }
 
     /** Recovery mode from a cold start: the Home panel's recovery-mode view is HA's frontend's, as on a load once known. */
@@ -870,7 +886,7 @@ class WebFallbackTest {
 
     private val bubbleSubButtons = """{"title": "Bubble", "path": "bubble", "cards": [
         {"type": "vertical-stack", "cards": [{"type": "custom:bubble-card", "card_type": "button", "entity": "light.lounge_lamp",
-          "sub_button": [{"entity": "light.lounge_lamp", "tap_action": {"action": "toggle"}}]}]}]}"""
+          "sub_button": {"bottom": [{"entity": "light.lounge_lamp", "sub_button_type": "slider"}]}}]}]}"""
     private val bubblePlain = """{"title": "Plain", "path": "plain", "cards": [
         {"type": "custom:bubble-card", "card_type": "button", "entity": "light.lounge_lamp"}]}"""
 
@@ -1023,7 +1039,7 @@ class WebFallbackTest {
 
     @Test fun bubbleFallbackFollowsTheIslandsScriptsAndBubblesModules() {
         fun view(card: String) = LovelaceParser.parseView(0, JSONObject("""{"cards": [$card]}"""))
-        val sub = view("""{"type": "custom:bubble-card", "entity": "switch.fan", "sub_button": [{"entity": "switch.fan"}]}""")
+        val sub = view("""{"type": "custom:bubble-card", "entity": "switch.fan", "sub_button": [{"entity": "switch.fan", "sub_button_type": "slider"}]}""")
         val plain = view("""{"type": "custom:bubble-card", "entity": "switch.fan"}""")
         fun scripts(bubble: Boolean, modules: Boolean) = IslandScripts.of(LovelaceResourceList(
             if (bubble) listOf(LovelaceResource("/hacsfiles/Bubble-Card/bubble-card.js?hacstag=343", "module")) else emptyList(), modules,
@@ -1071,6 +1087,9 @@ class WebFallbackTest {
         val i = fallback.opens.indexOfFirst { it.background == Color.TRANSPARENT }
         val islandHost = fallback.opens[i].host
         val islandUrl = fallback.pages[i].loads.single()
+        islandHost.onTyped()
+        assertEquals("somebody types in the card (#4190)", 1, host.typed)
+        assertFalse("the dashboard keeps its size for the keyboard, with the card in it (#4204)", islandHost.clearsKeyboard)
         assertTrue("its own page loads", islandHost.allowsLoad(islandUrl))
         assertTrue(islandHost.allowsLoad("about:blank"))
         // The island page is under the island server's capability (`/<cap>/__vitro/island/<id>`).
@@ -1095,9 +1114,9 @@ class WebFallbackTest {
     @Test fun aBuiltInCardNestedInAStackOrAutoEntitiesCounts() {
         fun reason(card: String) = WebFallback.viewReason(LovelaceParser.parseView(0, JSONObject("""{"cards": [$card]}""")))
         assertEquals("the built-in `map` card", reason("""{"type": "vertical-stack", "cards": [{"type": "tile"}, {"type": "map"}]}"""))
-        assertEquals("the built-in `energy-distribution` card", reason("""{"type": "conditional", "conditions": [], "card": {"type": "energy-distribution"}}"""))
+        assertEquals("the built-in `distribution` card", reason("""{"type": "conditional", "conditions": [], "card": {"type": "distribution"}}"""))
         assertEquals("the built-in `map` card", reason("""{"type": "custom:auto-entities", "card": {"type": "map"}, "filter": {"include": [{"domain": "person"}]}}"""))
-        assertEquals("the built-in `water-sankey` card", reason("""{"type": "custom:layout-card", "layout_type": "masonry", "cards": [{"type": "water-sankey"}]}"""))
+        assertEquals("the built-in `map` card", reason("""{"type": "custom:layout-card", "layout_type": "masonry", "cards": [{"type": "map"}]}"""))
         assertNull("a custom card goes to its island", reason("""{"type": "custom:acme-card"}"""))
         assertNull(reason("""{"type": "grid", "cards": [{"type": "tile"}, {"type": "entities", "entities": ["light.a"]}]}"""))
     }
@@ -1556,35 +1575,30 @@ class WebFallbackTest {
 
     // ---- entities rows Vitro doesn't draw ----
 
-    @Test fun aViewWithACastRowShowsInHomeAssistantsFrontend() {
-        // Cast rows still need HA's frontend (not drawn natively).
-        server.dashboardConfig = views("""{"title": "Cast", "path": "cast", "cards": [{"type": "entities", "entities": [
-            {"type": "cast", "view": "0"}]}]}""")
-        page().load("$base/wall-test/cast")
+    @Test fun aViewWithACustomRowShowsInHomeAssistantsFrontend() {
+        server.dashboardConfig = views("""{"title": "Banner", "path": "banner", "cards": [{"type": "entities", "entities": [
+            {"type": "custom:banner-row", "view": "0"}]}]}""")
+        page().load("$base/wall-test/banner")
         awaitMain("fallback") { pageFallback() != null }
-        assertEquals(listOf("$base/wall-test/cast"), pageFallback()!!.loads)
+        assertEquals(listOf("$base/wall-test/banner"), pageFallback()!!.loads)
     }
 
     @Test fun everySpecialRowVitroDoesntDrawCountsAndTheOnesItDrawsDont() {
         fun reason(row: String) = WebFallback.viewReason(LovelaceParser.parseView(0, JSONObject(
             """{"cards": [{"type": "entities", "entities": ["light.a", $row]}]}""",
         )))
-        for (t in listOf("cast", "climate-entity", "custom:slider-entity-row")) {
+        for (t in listOf("climate-entity", "custom:template-entity-row")) {
             assertTrue(t, reason("""{"type": "$t", "name": "x", "entity": "light.b"}""")!!.startsWith("`entities` `entities[1].type: $t` isn't drawn natively"))
         }
         // In a conditional row too.
-        assertEquals("`entities` `entities[1].row.type: cast` isn't drawn natively: a row type Vitro doesn't draw as HA does (cast, another explicit *-entity type or a custom row)", reason(
-            """{"type": "conditional", "conditions": [], "row": {"type": "cast", "view": "0"}}""",
+        assertEquals("`entities` `entities[1].row.type: custom:banner-row` isn't drawn natively: a row type Vitro doesn't draw as HA does (another domain's *-entity type or another custom row)", reason(
+            """{"type": "conditional", "conditions": [], "row": {"type": "custom:banner-row", "view": "0"}}""",
         ))
-        // A plain row of a domain HA draws with a control Vitro doesn't have (target temperatures, valve buttons, a
-        // date picker, media controls).
-        for (domain in listOf("climate", "input_datetime", "media_player", "input_text", "valve", "water_heater", "humidifier")) {
-            assertTrue(domain, reason("\"$domain.x\"")!!.contains("(a `$domain` entity) isn't drawn natively"))
-        }
         // The rows Vitro draws natively.
         for (domain in listOf(
             "input_number", "number", "input_select", "select", "script", "scene", "button", "input_button", "lock", "cover",
             "device_tracker", "person", "group", "remote", "vacuum", "alert", "event", "update", "timer",
+            "media_player", "text", "input_text", "date", "time", "datetime", "input_datetime", "weather",
         )) {
             assertNull(domain, reason("\"$domain.x\""))
         }
@@ -1598,6 +1612,7 @@ class WebFallbackTest {
             """{"type": "call-service", "name": "Ring", "action": "script.ring"}""",
             """{"type": "text", "name": "Wi-Fi", "text": "Guest"}""",
             """{"type": "weblink", "url": "https://example.com/"}""",
+            """{"type": "cast", "view": "tv", "dashboard": "lovelace", "hide_if_unavailable": true}""",
             """{"type": "buttons", "entities": ["light.a", "light.b"]}""",
             """{"type": "conditional", "conditions": [{"condition": "state", "entity": "light.a", "state": "on"}], "row": {"type": "text", "name": "a", "text": "b"}}""",
         )) {
@@ -1650,9 +1665,9 @@ class WebFallbackTest {
     }
 
     @Test fun autoEntitiesMatchingARowVitroDoesntDrawOpensTheViewInHomeAssistantsFrontend() {
-        // The config passes the strict rule, but what it matches (a valve row, which HA draws with its buttons) doesn't.
-        withEntity("valve.garden", "closed")
-        server.dashboardConfig = autoEntitiesView("""{"domain": "valve"}""")
+        // The config passes the strict rule, but what it matches (a row with a color Vitro doesn't read) doesn't.
+        withEntity("weather.garden", "closed")
+        server.dashboardConfig = autoEntitiesView("""{"domain": "weather", "options": {"color": "oklch(0.7 0.1 150)"}}""")
         assertNull("the config alone is native", WebFallback.viewReason(LovelaceParser.parseView(0, server.dashboardConfig.getJSONArray("views").getJSONObject(0))))
         page().load("$base/wall-test/auto")
         awaitMain("fallback") { pageFallback() != null }
@@ -1693,9 +1708,9 @@ class WebFallbackTest {
     }
 
     @Test fun anAutoEntitiesViewWhoseLateStatesMatchARowVitroDoesntDrawOpensInHomeAssistantsFrontend() {
-        withEntity("valve.garden", "closed")
+        withEntity("weather.garden", "closed")
         server.holdEntitySnapshot = true
-        server.dashboardConfig = autoEntitiesView("""{"domain": "valve"}""")
+        server.dashboardConfig = autoEntitiesView("""{"domain": "weather", "options": {"color": "oklch(0.7 0.1 150)"}}""")
         page().load("$base/wall-test/auto")
         awaitEveryEntitySubscribed()
         idle()
@@ -1723,9 +1738,9 @@ class WebFallbackTest {
     }
 
     @Test fun statesThatLandAfterTheWaitRanOutAndMatchARowVitroDoesntDrawOpenTheViewInHomeAssistantsFrontend() {
-        withEntity("valve.garden", "closed")
+        withEntity("weather.garden", "closed")
         server.holdEntitySnapshot = true
-        server.dashboardConfig = autoEntitiesView("""{"domain": "valve"}""")
+        server.dashboardConfig = autoEntitiesView("""{"domain": "weather", "options": {"color": "oklch(0.7 0.1 150)"}}""")
         page().load("$base/wall-test/auto")
         awaitEveryEntitySubscribed()
         waitRunsOut()
@@ -1738,16 +1753,16 @@ class WebFallbackTest {
     }
 
     @Test fun anEntityThatAppearsAndMatchesARowVitroDoesntDrawSendsTheViewOnScreenToHomeAssistantsFrontend() {
-        server.dashboardConfig = autoEntitiesView("""{"entity_id": "/^(light|valve)\\./"}""")
+        server.dashboardConfig = autoEntitiesView("""{"domain": "light"}, {"domain": "weather", "options": {"color": "oklch(0.7 0.1 150)"}}""")
         val p = page()
         p.load("$base/wall-test/auto")
         awaitMain("ready") { host.messages("ready").isNotEmpty() }
         idle()
         assertNull("only the lamp matches yet: native", pageFallback())
 
-        // A valve joins Home Assistant: the filter matches it, and its row is one Vitro doesn't draw.
+        // A weather joins Home Assistant: the filter matches it, and its row is one Vitro doesn't draw.
         server.pushEvent(server.lastId("subscribe_entities")!!, JSONObject().put("a", JSONObject().put(
-            "valve.garden", JSONObject("""{"s": "open", "a": {"friendly_name": "Garden"}, "lc": 1700000000.0, "lu": 1700000000.0}"""),
+            "weather.garden", JSONObject("""{"s": "open", "a": {"friendly_name": "Garden"}, "lc": 1700000000.0, "lu": 1700000000.0}"""),
         )))
         awaitMain("fallback") { pageFallback() != null }
         assertEquals(listOf("$base/wall-test/auto"), pageFallback()!!.loads)
@@ -1755,23 +1770,23 @@ class WebFallbackTest {
 
     @Test fun theMatchedRowsAreDecidedFromTheStatesOfNow() {
         val view = LovelaceParser.parseView(0, JSONObject(
-            """{"cards": [{"type": "vertical-stack", "cards": [{"type": "custom:auto-entities", "filter": {"include": [{"domain": "/^(light|valve)$/"}]}}]}]}""",
+            """{"cards": [{"type": "vertical-stack", "cards": [{"type": "custom:auto-entities", "filter": {"include": [{"domain": "light"}, {"domain": "weather", "options": {"color": "oklch(0.7 0.1 150)"}}]}}]}]}""",
         ))
         val lamp = EntityState("light.lamp", "on", mapOf("friendly_name" to "Lamp"))
-        val garden = EntityState("valve.garden", "closed", mapOf("friendly_name" to "Garden"))
+        val garden = EntityState("weather.garden", "closed", mapOf("friendly_name" to "Garden"))
         fun reason(vararg states: EntityState) = WebFallback.matchedRowsReason(view, IslandScripts.ANY, states.toList()) { id -> states.firstOrNull { it.entityId == id } }
         assertNull(reason(lamp))
-        // The matches keep the states' order (HA's `hass.states`, where the lamp came first): the valve is the second row.
+        // The matches keep the states' order (HA's `hass.states`, where the lamp came first): the weather is the second row.
         assertEquals(
-            "a row `custom:auto-entities` matched: `entities` `entities[1]` (a `valve` entity) isn't drawn natively: HA draws this domain's row with its own control or picture",
-            reason(lamp, garden),
+            true,
+            reason(lamp, garden)!!.startsWith("a row `custom:auto-entities` matched: `entities` `entities[1].color` isn't drawn natively"),
         )
-        // The valve gone again: native again (nothing is remembered).
+        // The weather gone again: native again (nothing is remembered).
         assertNull(reason(lamp))
         // A rule's own `options` are what the config can't check: a row option Vitro doesn't draw on a matched row
         // goes to HA's frontend.
         val options = LovelaceParser.parseView(0, JSONObject(
-            """{"cards": [{"type": "custom:auto-entities", "filter": {"include": [{"domain": "light", "options": {"state_color": false}}]}}]}""",
+            """{"cards": [{"type": "custom:auto-entities", "filter": {"include": [{"domain": "light", "options": {"color": "oklch(0.7 0.1 150)"}}]}}]}""",
         ))
         assertNull(WebFallback.viewReason(options))
         assertNotNull(WebFallback.matchedRowsReason(options, IslandScripts.ANY, listOf(lamp)) { lamp.takeIf { l -> l.entityId == it } })
@@ -1787,7 +1802,8 @@ class WebFallbackTest {
             return WebFallback.matchedRowsReason(view, IslandScripts.ANY, listOf(garage)) { garage.takeIf { g -> g.entityId == it } }
         }
         assertNull(reason("""{"secondary_info": "last-changed"}"""))
-        assertNotNull(reason("""{"state_color": false}"""))
+        assertNull(reason("""{"state_color": false}"""))
+        assertNotNull(reason("""{"color": "oklch(0.7 0.1 150)"}"""))
     }
 
     @Test fun autoEntitiesCanDrawAMatchedCoverAsATile() {
@@ -1803,25 +1819,25 @@ class WebFallbackTest {
     }
 
     @Test fun aNestedAutoEntitiesHasItsOwnMatchesCheckedToo() {
-        // The outer card matches lights; its `card:` is another auto-entities that adds valves to the lights it's given.
+        // The outer card matches lights; its `card:` is another auto-entities that adds weathers to the lights it's given.
         val view = LovelaceParser.parseView(0, JSONObject(
             """{"cards": [{"type": "custom:auto-entities", "filter": {"include": [{"domain": "light"}]},
-                "card": {"type": "custom:auto-entities", "filter": {"include": [{"domain": "valve"}]}}}]}""",
+                "card": {"type": "custom:auto-entities", "filter": {"include": [{"domain": "weather", "options": {"color": "oklch(0.7 0.1 150)"}}]}}}]}""",
         ))
         val lamp = EntityState("light.lamp", "on", mapOf("friendly_name" to "Lamp"))
-        val garden = EntityState("valve.garden", "closed", mapOf("friendly_name" to "Garden"))
+        val garden = EntityState("weather.garden", "closed", mapOf("friendly_name" to "Garden"))
         fun reason(v: dev.glassworks.engine.vitro.model.ViewConfig, vararg states: EntityState) =
             WebFallback.matchedRowsReason(v, IslandScripts.ANY, states.toList()) { id -> states.firstOrNull { it.entityId == id } }
         assertNull(reason(view, lamp))
         assertEquals(
-            "a row `custom:auto-entities` matched: `entities` `entities[1]` (a `valve` entity) isn't drawn natively: HA draws this domain's row with its own control or picture",
-            reason(view, lamp, garden),
+            true,
+            reason(view, lamp, garden)!!.startsWith("a row `custom:auto-entities` matched: `entities` `entities[1].color` isn't drawn natively"),
         )
-        // Two levels down, inside a stack: the innermost one's valve is found as well.
+        // Two levels down, inside a stack: the innermost one's weather is found as well.
         val deep = LovelaceParser.parseView(0, JSONObject(
             """{"cards": [{"type": "vertical-stack", "cards": [{"type": "custom:auto-entities", "filter": {"include": [{"domain": "light"}]},
                 "card": {"type": "custom:auto-entities", "filter": {"include": [{"domain": "switch"}]},
-                  "card": {"type": "custom:auto-entities", "filter": {"include": [{"domain": "valve"}]}}}}]}]}""",
+                  "card": {"type": "custom:auto-entities", "filter": {"include": [{"domain": "weather", "options": {"color": "oklch(0.7 0.1 150)"}}]}}}}]}]}""",
         ))
         assertNull(reason(deep, lamp))
         assertNotNull(reason(deep, lamp, garden))
@@ -1931,6 +1947,10 @@ class WebFallbackTest {
         "energy-gas-graph", "energy-water-graph", "energy-grid-neutrality-gauge", "energy-grid-balance",
         "energy-solar-consumed-gauge", "energy-self-sufficiency-gauge", "energy-solar-graph", "energy-sources-table",
         "energy-usage-graph", "energy-sankey", "water-sankey", "water-flow-sankey", "power-sources-graph", "power-sankey",
+        // From 2026.12 on.
+        "gas-sankey", "gas-flow-sankey",
+        // From 2027.1 on.
+        "energy-heat-graph", "energy-resource-graph",
         "entity-filter", "error", "home-summary", "shortcut", "discovered-devices", "repairs", "alert", "updates", "gauge",
         "history-graph", "horizontal-stack", "distribution", "humidifier", "iframe", "logbook", "map", "markdown", "clock",
         "date", "media-control", "picture-elements", "picture-entity", "picture-glance", "picture", "plant-status",
@@ -1979,18 +1999,24 @@ class WebFallbackTest {
         "alert" -> """{"type": "$type", "entity": "binary_sensor.door"}"""
         "home-summary" -> """{"type": "$type", "summary": "light"}"""
         "updates", "repairs", "discovered-devices", "starting" -> """{"type": "$type"}"""
+        "energy-distribution", "energy-grid-neutrality-gauge", "energy-self-sufficiency-gauge", "energy-solar-consumed-gauge",
+        "energy-carbon-consumed-gauge", "energy-date-selection", "energy-compare",
+        "energy-usage-graph", "energy-solar-graph", "energy-gas-graph", "energy-water-graph", "energy-devices-graph",
+        "energy-devices-detail-graph", "power-sources-graph",
+        "energy-sources-table", "energy-grid-balance", "energy-sankey", "power-sankey",
+        "water-sankey", "gas-sankey", "water-flow-sankey", "gas-flow-sankey" -> """{"type": "$type"}"""
+        "energy-heat-graph", "energy-resource-graph" -> """{"type": "$type", "resource": "heat"}"""
         "empty-state" -> """{"type": "$type", "title": "Welcome"}"""
         "toggle-group" -> """{"type": "$type", "entities": ["light.lounge_lamp"]}"""
         "iframe" -> """{"type": "$type", "url": "https://example.com/"}"""
         "date", "shortcut", "section" -> """{"type": "$type"}"""
-        "shopping-list" -> """{"type": "$type", "item_tap_action": "toggle"}"""
+        "shopping-list" -> """{"type": "$type"}"""
         "markdown" -> """{"type": "$type", "content": "Hello"}"""
         "heading" -> """{"type": "$type", "heading": "Lights"}"""
         "clock" -> """{"type": "$type"}"""
         "calendar" -> """{"type": "$type", "entities": ["calendar.home"]}"""
         "area" -> """{"type": "$type", "area": "lounge"}"""
-        // Only a list whose rows toggle is drawn natively: HA's default tap opens its item dialog.
-        "todo-list" -> """{"type": "$type", "entity": "todo.shopping", "item_tap_action": "toggle"}"""
+        "todo-list" -> """{"type": "$type", "entity": "todo.shopping"}"""
         "sensor" -> """{"type": "$type", "entity": "sensor.power"}"""
         "thermostat" -> """{"type": "$type", "entity": "climate.lounge"}"""
         "humidifier" -> """{"type": "$type", "entity": "humidifier.lounge"}"""

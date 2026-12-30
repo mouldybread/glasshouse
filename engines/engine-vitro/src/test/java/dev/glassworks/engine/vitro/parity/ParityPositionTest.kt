@@ -48,7 +48,9 @@ class ParityPositionTest {
         .put("slot", 0).put("text", text).put("size", 14).put("clipped", clipped)
         .put("x", left).put("y", center - 8).put("w", 100).put("h", 16)
 
-    private fun measure(vararg texts: JSONObject): ParityMeasure {
+    private fun measure(vararg texts: JSONObject) = measure(texts.asList())
+
+    private fun measure(texts: List<JSONObject>): ParityMeasure {
         slot.measure(View.MeasureSpec.makeMeasureSpec(240, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(1200, View.MeasureSpec.EXACTLY))
         slot.layout(0, 0, 240, 1200)
         val rect = CssRect(0.0, 0.0, 240.0, 1200.0)
@@ -77,6 +79,14 @@ class ParityPositionTest {
         slot.addView(view, FrameLayout.LayoutParams(80, 40).apply { leftMargin = left })
     }
 
+    /** The capture reads no text from a password's box either (`lib/texts.mjs`). */
+    @Test
+    fun aPasswordsBoxHasNoTextToCompare() {
+        editor("4821", 0, InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD, Gravity.START)
+        editor("Hello", 90, InputType.TYPE_CLASS_TEXT, Gravity.START)
+        assertEquals(listOf("Hello"), measure().extraTexts)
+    }
+
     @Test
     fun translationsPastEightCssPixelsFailOnEitherAxisEvenWithKnownDrift() {
         label("Moved", 0)
@@ -102,6 +112,40 @@ class ParityPositionTest {
             assertEquals(expected, m.placementDelta, 1.0)
             assertTrue(m.over(Threshold()).any { "position" in it })
         }
+    }
+
+    @Test
+    fun aDialsCanvasTextsLeaveTheSameWordsToTheLabelUnderIt() {
+        // A thermostat's dial draws "22.0 °C" on its canvas, over a target's "22.0 °C" in a view of its own (#3338).
+        slot.addView(View(slot.context).apply { contentDescription = "Cooling, 22.0 °C" }, FrameLayout.LayoutParams(240, 200))
+        label("22.0 °C", 220)
+        val view = slot.getChildAt(1) as TextView
+        val unit = view.paint.measureText("22.0 ").toInt()
+        val dial = listOf(ha("22", 100).put("size", 44), ha(".0", 110, 60).put("size", 18.48), ha("°C", 90, 60).put("size", 14.52))
+        val still = measure(dial + ha("22.0", 240) + ha("°C", 240, unit))
+        assertEquals(emptyList<String>(), still.over(Threshold()))
+        assertEquals(listOf(true, true, true, false, false), still.texts.map { it.described })
+        // The label moved off its row is still a failure, and so is one HA doesn't have.
+        view.translationY = 20f
+        assertTrue(measure(dial + ha("22.0", 240) + ha("°C", 240, unit)).over(Threshold()).isNotEmpty())
+        view.translationY = 0f
+        assertTrue(measure(dial).over(Threshold()).isNotEmpty())
+    }
+
+    @Test
+    fun aDialsDescriptionExcusesEachOfItsTextsOnce() {
+        slot.addView(View(slot.context).apply { contentDescription = "Cooling, 22.0 °C, 24.5 °C" }, FrameLayout.LayoutParams(240, 200))
+        label("22.0 °C", 280)
+        val view = slot.getChildAt(1) as TextView
+        val unit = view.paint.measureText("22.0 ").toInt()
+        val dial = listOf(ha("22", 100).put("size", 44), ha(".0", 110, 60).put("size", 18.48), ha("°C", 90, 60).put("size", 14.52), ha("24.5 °C", 140))
+        val second = listOf(ha("22.0", 300), ha("°C", 300, unit))
+        assertEquals(emptyList<String>(), measure(dial + second).over(Threshold()))
+        // HA has two "22.0 °C" labels under the dial and Vitro only the second: the dial's own texts used its words up.
+        assertTrue(measure(dial + ha("22.0", 240) + ha("°C", 240, unit) + second).over(Threshold()).isNotEmpty())
+        // The only label missing: nothing left in the description for it either.
+        slot.removeView(view)
+        assertTrue(measure(dial + second).over(Threshold()).isNotEmpty())
     }
 
     @Test
@@ -228,6 +272,27 @@ class ParityPositionTest {
         val m = measure(ha("چهارشنبه", 20).put("x", 120 - width / 2).put("w", width))
         assertEquals(6.0, m.texts.single().dx!!, 1.0)
         assertEquals(0.0, m.placementDelta, 1.0)
+    }
+
+    @Test
+    fun theJoinedMirrorLegendRetainsRawOffsetsAndCatchesADisplacedFridgeLabel() {
+        val root = ParityFiles.committed
+        val frame = ParityFrame.load().single { it.id == "mirror" }
+        val id = "history-graph-legend-expanded"
+        val case = ParityCase.parse(id, JSONObject(root.resolve("corpus/$id.json").readText()))
+        val ref = requireNotNull(ParityReference.find(root, frame, case))
+        RuntimeEnvironment.setQualifiers(frame.qualifiers)
+        ParityActivity.use(frame) { activity ->
+            val render = ParityRenderer(activity, frame, root, ParityShared.load(root)).render(case, ref, drawBitmap = false)
+            fun measureLegend() = ParityCompare.measureStructure(case, ref, render)
+            val joined = measureLegend()
+            assertTrue(joined.positionDelta > 250)
+            assertEquals(9, joined.texts.count { it.reflowDelta != null })
+            assertNull(joined.positionFailure())
+            val label = render.texts(0).single { it.normalized.startsWith("Fridge") }
+            label.view.translationX += 24f * render.density
+            assertTrue(measureLegend().positionFailure() != null)
+        }
     }
 
     @Test

@@ -8,6 +8,8 @@ import dev.glassworks.engine.vitro.data.HaText
 import dev.glassworks.engine.vitro.data.EntityState
 import dev.glassworks.engine.vitro.data.HaDisplay
 import dev.glassworks.engine.vitro.data.HaEntityName
+import dev.glassworks.engine.vitro.data.HaFormat
+import dev.glassworks.engine.vitro.model.text
 import dev.glassworks.engine.vitro.theme.ResolvedTheme
 import org.json.JSONArray
 import org.json.JSONObject
@@ -32,6 +34,11 @@ class LineUnit(val unit: String, val data: MutableList<LineEntity>, val deviceCl
 class TimelineRow(val entityId: String, val name: String, val data: List<TimelineState>)
 class TimelineState(val state: String, val label: String, val lastChanged: Double)
 
+/**
+ * What a history draws. [HaHistory.compute] copies every state out of the stream's own lists, which its next answer adds to and
+ * takes from, and nobody changes a result later: so its lines are made on one thread ([HistoryWork]) while the next answer is
+ * joined on another.
+ */
 class HistoryResult(val line: List<LineUnit>, val timeline: List<TimelineRow>)
 
 /** `src/data/history.ts` and the chart data modules of `src/components/chart/`, for the history and statistics cards. */
@@ -151,7 +158,7 @@ object HaHistory {
             if (n > 1 && equalState(p, out[n - 1]) && equalState(p, out[n - 2])) continue
             out += p
         }
-        return LineEntity(id, chartName(id, current), out)
+        return LineEntity(id, chartName(id, current, states), out)
     }
 
     /** `equalState`: the same state and, when both have them, the same kept attributes. */
@@ -178,24 +185,46 @@ object HaHistory {
             val label = current?.copy(state = s.s)?.plainState() ?: s.s
             data += TimelineState(s.s, label, (s.lc.takeIf { !it.isNaN() && it != 0.0 } ?: s.lu) * 1000)
         }
-        return TimelineRow(id, chartName(id, current), data)
+        return TimelineRow(id, chartName(id, current, states), data)
     }
 
-    /** history.ts explicitly requests DEFAULT_ENTITY_NAME, including the parent even when the name links stop. */
-    private fun chartName(id: String, current: EntityState?): String =
-        if (current == null) id else HaEntityName.formatDefault(id, current.friendlyName, HaDisplay.contextSeparator).ifEmpty { id }
+    /**
+     * history.ts explicitly requests DEFAULT_ENTITY_NAME, including the parent even when the name links stop. Without a
+     * state it's `computeStateNameFromEntityAttributes`: the name the history came with, else the id's words.
+     */
+    private fun chartName(id: String, current: EntityState?, states: List<HistoryState>): String {
+        if (current != null) return HaEntityName.formatDefault(id, current.friendlyName, HaDisplay.contextSeparator).ifEmpty { id }
+        val a = states.firstOrNull()?.a
+        return if (a != null && a.has("friendly_name")) a.text("friendly_name").orEmpty() else id.substringAfter('.').replace('_', ' ')
+    }
 
-    /** `convertStatisticsToHistory`: hourly means (or states) as the statistics part of line charts. */
-    fun statisticsToHistory(store: (String) -> EntityState?, statistics: JSONObject, statisticIds: List<String>, splitDeviceClasses: Boolean = false): HistoryResult {
+    /** `isExternalStatistic`: a statistic no entity has (`energy:solar`). `history/stream` refuses a request that names one. */
+    fun isExternal(id: String): Boolean = ':' in id
+
+    /** `statisticAttributes`: the name and unit [metadata] gives an external statistic, as an entity's attributes. */
+    private fun statisticAttributes(metadata: JSONObject?): JSONObject = JSONObject().apply {
+        metadata?.text("name")?.let { put("friendly_name", it) }
+        metadata?.text("statistics_unit_of_measurement")?.let { put("unit_of_measurement", it) }
+    }
+
+    /**
+     * `convertStatisticsToHistory`: hourly means (or states) as the statistics part of line charts. [metadata]: what
+     * `recorder/get_statistics_metadata` says of the external ones, by id.
+     */
+    fun statisticsToHistory(
+        store: (String) -> EntityState?, statistics: JSONObject, statisticIds: List<String>, splitDeviceClasses: Boolean = false,
+        metadata: Map<String, JSONObject> = emptyMap(),
+    ): HistoryResult {
         val hist = LinkedHashMap<String, List<HistoryState>>()
         for (id in statisticIds) {
             val rows = statistics.optJSONArray(id) ?: continue
             val list = ArrayList<HistoryState>(rows.length())
+            val attributes = if (isExternal(id)) statisticAttributes(metadata[id]) else JSONObject()
             for (i in 0 until rows.length()) {
                 val r = rows.optJSONObject(i) ?: continue
                 val v = if (r.has("mean") && !r.isNull("mean")) r.opt("mean") else r.opt("state")
                 val end = r.optDouble("end") / 1000.0
-                list += HistoryState(jsString(v), end, JSONObject()).also { it.lc = end }
+                list += HistoryState(jsString(v), end, attributes).also { it.lc = end }
             }
             hist[id] = list
         }
@@ -260,13 +289,7 @@ object HaHistory {
     }
 
     /** JavaScript's `parseFloat` as `safeParseFloat` uses it: the leading number, or null when there's none. */
-    fun parseFloatOrNull(s: String): Double? {
-        val m = LEADING_FLOAT.find(s.trimStart()) ?: return null
-        val v = m.value.toDoubleOrNull() ?: return null
-        return v.takeIf { it.isFinite() }
-    }
-
-    private val LEADING_FLOAT = Regex("^[+-]?(\\d+\\.?\\d*|\\.\\d+)([eE][+-]?\\d+)?")
+    fun parseFloatOrNull(s: String): Double? = HaFormat.jsParseFloat(s).takeIf { it.isFinite() }
 }
 
 /** One series of a history line chart: its points (ms, value; NaN for `null`), and whether it's a fill. */
@@ -285,13 +308,13 @@ class HistorySeries(val id: String, val entityId: String, val name: String, val 
  */
 object HaHistoryLines {
     /** `CLIMATE_MODE_CONFIGS`: the HVAC mode, its action, and the theme variable of its fill. */
-    private class ModeConfig(val mode: String, val action: String, val cssVar: String, val showName: String, val plainName: String)
+    private class ModeConfig(val mode: String, val action: String, val cssVar: String, val nameKey: String, val plainName: String)
 
     private val CLIMATE_MODES = listOf(
-        ModeConfig("heat", "heating", "state-climate-heat-color", "heating", "Heating"),
-        ModeConfig("cool", "cooling", "state-climate-cool-color", "cooling", "Cooling"),
-        ModeConfig("dry", "drying", "state-climate-dry-color", "drying", "Drying"),
-        ModeConfig("fan_only", "fan", "state-climate-fan_only-color", "fan only", "Fan"),
+        ModeConfig("heat", "heating", "state-climate-heat-color", "ui.card.climate.heating", "Heating"),
+        ModeConfig("cool", "cooling", "state-climate-cool-color", "ui.card.climate.cooling", "Cooling"),
+        ModeConfig("dry", "drying", "state-climate-dry-color", "ui.card.climate.drying", "Drying"),
+        ModeConfig("fan_only", "fan", "state-climate-fan_only-color", "ui.card.climate.fan", "Fan"),
     )
 
     /** `CLIMATE_HVAC_ACTION_TO_MODE`. */
@@ -349,6 +372,8 @@ object HaHistoryLines {
             val c = clr ?: HaGraphColors.byIndex(theme, colorIndex[0]++)
             data += HistorySeries(id, entity.entityId, label, c, fill)
         }
+        // The name alone until HA's words are in.
+        fun said(key: String, mode: String = "") = HaText.ui(key, "name" to name, "mode" to mode).ifEmpty { name }
         val id = entity.entityId
         val states = entity.states
         if (domain == "climate" || domain == "water_heater") {
@@ -361,15 +386,15 @@ object HaHistoryLines {
                 val a = st.attributes
                 a != null && !HaHistory.jsStrictEquals(a.opt("target_temp_high"), a.opt("target_temp_low"))
             }
-            addDataSet("$id-current_temperature", if (showNames) "$name current temperature" else "Current temperature")
+            addDataSet("$id-current_temperature", if (showNames) said("ui.card.climate.current_temperature") else "Current temperature")
             for (m in active) {
-                addDataSet("$id-${m.action}", if (showNames) "$name ${m.showName}" else m.plainName, theme.color(m.cssVar), fill = true)
+                addDataSet("$id-${m.action}", if (showNames) said(m.nameKey) else m.plainName, theme.color(m.cssVar), fill = true)
             }
             if (hasTargetRange) {
-                addDataSet("$id-target_temperature_mode", if (showNames) "$name target temperature high" else "Upper target temperature")
-                addDataSet("$id-target_temperature_mode_low", if (showNames) "$name target temperature low" else "Lower target temperature")
+                addDataSet("$id-target_temperature_mode", if (showNames) said("ui.card.climate.target_temperature_mode", HaText.ui("ui.card.climate.high")) else "Upper target temperature")
+                addDataSet("$id-target_temperature_mode_low", if (showNames) said("ui.card.climate.target_temperature_mode", HaText.ui("ui.card.climate.low")) else "Lower target temperature")
             } else {
-                addDataSet("$id-target_temperature", if (showNames) "$name target temperature" else "Target temperature")
+                addDataSet("$id-target_temperature", if (showNames) said("ui.card.climate.target_temperature_entity") else "Target temperature")
             }
             for (st in states) {
                 val a = st.attributes ?: continue
@@ -392,12 +417,12 @@ object HaHistoryLines {
             val hasHumidifying = hasAction && states.any { it.attributes?.opt("action") == "humidifying" }
             val hasDrying = hasAction && states.any { it.attributes?.opt("action") == "drying" }
             val onColor = theme.color("state-humidifier-on-color")
-            addDataSet("$id-target_humidity", if (showNames) "$name target humidity" else "Target humidity")
-            if (hasCurrent) addDataSet("$id-current_humidity", if (showNames) "$name current humidity" else "Current humidity")
+            addDataSet("$id-target_humidity", if (showNames) said("ui.card.humidifier.target_humidity_entity") else "Target humidity")
+            if (hasCurrent) addDataSet("$id-current_humidity", if (showNames) said("ui.card.humidifier.current_humidity_entity") else "Current humidity")
             when {
-                hasHumidifying -> addDataSet("$id-humidifying", if (showNames) "$name humidifying" else "Humidifying", onColor, fill = true)
-                hasDrying -> addDataSet("$id-drying", if (showNames) "$name drying" else "Drying", onColor, fill = true)
-                else -> addDataSet("$id-on", if (showNames) "$name on" else "On", null, fill = true)
+                hasHumidifying -> addDataSet("$id-humidifying", if (showNames) said("ui.card.humidifier.humidifying") else "Humidifying", onColor, fill = true)
+                hasDrying -> addDataSet("$id-drying", if (showNames) said("ui.card.humidifier.drying") else "Drying", onColor, fill = true)
+                else -> addDataSet("$id-on", if (showNames) said("ui.card.humidifier.on_entity") else "On", null, fill = true)
             }
             for (st in states) {
                 val a = st.attributes ?: continue

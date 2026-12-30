@@ -6,10 +6,10 @@ package dev.glassworks.engine.vitro.cards
 
 import android.content.Context
 import android.graphics.drawable.GradientDrawable
+import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
-import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -20,8 +20,8 @@ import dev.glassworks.engine.vitro.ui.CardSurface
 import dev.glassworks.engine.vitro.ui.GeckoTextCut
 import dev.glassworks.engine.vitro.ui.MdiIconView
 import dev.glassworks.engine.vitro.ui.MdiIcons
-import dev.glassworks.engine.vitro.ui.MirrorLinearLayout
 import dev.glassworks.engine.vitro.ui.VitroCardContext
+import dev.glassworks.engine.vitro.ui.cssTypeface
 import dev.glassworks.engine.vitro.ui.mirrorChildrenNow
 import dev.glassworks.engine.vitro.ui.pageRtl
 import dev.glassworks.engine.vitro.ui.setGuardedClickListener
@@ -105,29 +105,49 @@ internal class MushroomInputNumberLayout(context: Context, private val valueBasi
  * temperature control (− value +) or the `hvac_modes` buttons, with a button to switch between them.
  */
 class MushroomClimateCardView(ctx: VitroCardContext, config: CardConfig) : MushroomShellCardView(ctx, config) {
+    // Mushroom 5.2.2–5.3.0, utils/theme.ts and climate-card/utils.ts. Resolve in the card's scope, before state updates.
+    private fun climateRgb(mode: String, base: String, fallback: Int) =
+        mushroomRgb(ctx, listOf("mush-rgb-state-climate-$mode", "mush-rgb-$base"), fallback)
+
+    private val heat = climateRgb("heat", "deep-orange", 0xFFFF6F22.toInt())
+    private val cool = climateRgb("cool", "blue", MUSH_BLUE)
+    private val dry = climateRgb("dry", "orange", MUSH_ORANGE)
+    private val off = climateRgb("off", "disabled", mushroomDisabled)
+    private val offButton = mushroomRgb(ctx, listOf("mush-rgb-grey"), MUSH_GREY)
+    private val modeColors = mapOf(
+        "auto" to climateRgb("auto", "green", MUSH_GREEN), "heat_cool" to climateRgb("heat-cool", "green", MUSH_GREEN),
+        "fan_only" to climateRgb("fan-only", "teal", MUSH_TEAL), "cool" to cool, "dry" to dry, "heat" to heat, "off" to off,
+    )
+    private val actionColors = mapOf(
+        "cooling" to cool, "drying" to dry, "heating" to heat, "idle" to climateRgb("idle", "disabled", mushroomDisabled),
+    )
     private val configModes = stringList(config.raw, "hvac_modes")
     private val row = controlRow()
     private var activeControl: String? = null
     private val tempValue = mushroomLabel(ctx, 14f, ctx.theme.primaryTextColor, 700).apply { gravity = Gravity.CENTER }
-    /** mushroom-input-number: − value + on one 42 px pill. */
-    private val tempControl = inputNumber(tempValue, null, "Decrease", "Increase") { step(it) }
+    /** mushroom-input-number: − value + on one pill, [controlHeight] high. */
+    private val tempControl = inputGroup(inputNumber(tempValue, null, "Decrease", "Increase") { step(it) })
 
     /**
      * A heat/cool range: Mushroom's two input numbers side by side, the low end washed in the heat color and the high
      * end in the cool color (`--rgb-state-climate-heat` / `-cool` at 5 %, the icons and the value in it).
      */
-    private val lowValue = mushroomLabel(ctx, 14f, HEAT, 700).apply { gravity = Gravity.CENTER }
-    private val highValue = mushroomLabel(ctx, 14f, COOL, 700).apply { gravity = Gravity.CENTER }
-    // mushroom-button-group (`fill`): the two inputs are `width: 0; flex: 1 1 126px`, so they share the row equally
-    // however narrow it is (their minimum width is 0, so the row never scrolls), each cutting what it can't hold.
-    private val rangeControl = MirrorLinearLayout(ctx.context).apply {
+    private val lowValue = mushroomLabel(ctx, 14f, heat, 700).apply { gravity = Gravity.CENTER }
+    private val highValue = mushroomLabel(ctx, 14f, cool, 700).apply { gravity = Gravity.CENTER }
+    private val rangeControl = inputGroup(
+        inputNumber(lowValue, heat, "Decrease lower target temperature", "Increase lower target temperature") { stepRange(ClimateHandle.LOW, it) },
+        inputNumber(highValue, cool, "Decrease upper target temperature", "Increase upper target temperature") { stepRange(ClimateHandle.HIGH, it) },
+    )
+
+    /**
+     * mushroom-button-group around [inputs]. Under the info (`fill`) they share the row equally however narrow it is
+     * (`width: 0; flex: 1 1 …`: no minimum width, so the row never scrolls), each cutting what it can't hold. Beside it
+     * each is as wide as three buttons, at the row's end, and narrower only where they don't fit ([addCell], #3854).
+     */
+    private fun inputGroup(vararg inputs: View) = GapRow(ctx.context).apply {
         orientation = LinearLayout.HORIZONTAL
-        addView(inputNumber(lowValue, HEAT, "Decrease lower target temperature", "Increase lower target temperature") {
-            stepRange(ClimateHandle.LOW, it)
-        }, LinearLayout.LayoutParams(0, MATCH_PARENT, 1f))
-        addView(inputNumber(highValue, COOL, "Decrease upper target temperature", "Increase upper target temperature") {
-            stepRange(ClimateHandle.HIGH, it)
-        }, LinearLayout.LayoutParams(0, MATCH_PARENT, 1f).apply { marginStart = ctx.px(10f) })
+        gravity = Gravity.CENTER_VERTICAL or Gravity.END
+        for (input in inputs) addCell(this, input, 3f)
     }
 
     /**
@@ -138,8 +158,7 @@ class MushroomClimateCardView(ctx: VitroCardContext, config: CardConfig) : Mushr
         MushroomInputNumberLayout(ctx.context, ctx.px(20f)).apply {
             val pad = ctx.px(6f)
             setPadding(pad, pad, pad, pad)
-            background = GradientDrawable().apply {
-                cornerRadius = ctx.px(12f).toFloat()
+            background = CornerShape(ctx.dp) { sizes.controlCorners }.apply {
                 setColor(CardSurface.withAlpha(tint ?: ctx.theme.primaryTextColor, 0.05f))
             }
             // `.container { overflow: hidden }` with the control's radius.
@@ -152,7 +171,7 @@ class MushroomClimateCardView(ctx: VitroCardContext, config: CardConfig) : Mushr
                 addView(MdiIconView(ctx.context).apply { setIcon(icon, tint ?: ctx.theme.primaryTextColor) },
                     FrameLayout.LayoutParams(controlIconPx, controlIconPx, Gravity.CENTER))
                 setGuardedClickListener { onStep(dir) }
-                applyHaRipple(this, ctx.px(12f).toFloat(), ctx.theme.dark)
+                applyHaRipple(this, 12f * ctx.dp, ctx.theme.dark) { sizes.controlCorners }
             }
             addView(stepper("mdi:minus", minusLabel, -1))
             // The value's text runs past its box when it's wider, centered on it: never ellipsized.
@@ -163,6 +182,8 @@ class MushroomClimateCardView(ctx: VitroCardContext, config: CardConfig) : Mushr
 
     private val modeRow = GapRow(ctx.context).apply {
         orientation = LinearLayout.HORIZONTAL
+        // A squeezed button's icon reaches over the row's end, toward the button that switches controls (as in [controlRow]).
+        clipChildren = false
         // mushroom-button-group uses justify-content: flex-end (button-group.ts:35): right in LTR, mirrored to left in RTL (#3198).
         // Use GapRow so addCell registers flexBasis/gapBefore and horizontal mode buttons shrink at w150 instead of clipping;
         // keep CENTER_VERTICAL so buttons don't shift up inside a taller row.
@@ -171,63 +192,150 @@ class MushroomClimateCardView(ctx: VitroCardContext, config: CardConfig) : Mushr
     private val modeButtons = LinkedHashMap<String, FrameLayout>()
     private val switchButtons = LinkedHashMap<String, View>()
 
+    /**
+     * What a `mushroom-input-number`'s − and + set and Home Assistant wasn't told yet: shown at once at half strength
+     * (`.value.pending`), and sent once, after the last press ([mushroomInputWait]). Each input has a wait of its own, and
+     * the first end of a range that's due takes the other with it.
+     */
+    private inner class Pressed(private val send: () -> Unit) {
+        var value: Double? = null
+            private set
+        private val due = Runnable { flush() }
+
+        fun press(v: Double) {
+            value = v
+            ctx.main.removeCallbacks(due)
+            val wait = ctx.scope.pressWait(mushroomInputWait(ctx, config.raw))
+            if (wait == 0L) flush() else ctx.main.postDelayed(due, wait)
+            eid?.let { render(ctx.store[it]) }
+        }
+
+        fun flush() {
+            if (value == null) return
+            val s = eid?.let { ctx.store[it] }
+            heed(s)
+            if (value != null) send()
+            render(s?.let { ctx.store[it.entityId] })
+        }
+
+        fun drop() {
+            ctx.main.removeCallbacks(due)
+            value = null
+        }
+    }
+
+    private val pressed: Pressed = Pressed(::sendTarget)
+    private val pressedLow: Pressed = Pressed(::sendRange)
+    private val pressedHigh: Pressed = Pressed(::sendRange)
+    private var wasOff = false
+
+    /**
+     * What waits gives way to [s]: a target that's gone, or a thermostat that has been turned off since the press (some
+     * start heating on a new target; Mushroom's timer would still send it). One pressed while it's off stays.
+     */
+    private fun heed(s: EntityState?) {
+        val off = s?.state == "off"
+        val gone = s == null || s.state == "unavailable" || off && !wasOff
+        wasOff = off
+        val targets = s?.let { ClimateTargets.of(it.attributes) }
+        if (gone || targets?.value == null) pressed.drop()
+        if (gone || targets?.isRange != true) { pressedLow.drop(); pressedHigh.drop() }
+    }
+
+    /** The target that waits, within the limits [s] has now. */
+    private fun waiting(s: EntityState): Double? {
+        val (min, max) = limitsOf(s)
+        return pressed.value?.let { minOf(maxOf(it, min), max) }?.takeIf { it.isFinite() }
+    }
+
+    /** The range as it would be sent now, while an end of it waits: the other one waits too, or is as [s] has it. */
+    private fun waitingRange(s: EntityState): Pair<Double, Double>? {
+        val low = pressedLow.value
+        val high = pressedHigh.value
+        if (low == null && high == null) return null
+        val moved = if (high == null) ClimateHandle.LOW else if (low == null) ClimateHandle.HIGH else null
+        return ClimateTargets.rangeToSend(moved, low ?: 0.0, high ?: 0.0, s)
+    }
+
     init {
-        row.addView(tempControl, LinearLayout.LayoutParams(0, ctx.px(42f), 1f))
-        row.addView(rangeControl, LinearLayout.LayoutParams(0, ctx.px(42f), 1f))
-        row.addView(modeRow, LinearLayout.LayoutParams(0, ctx.px(controlHeight), 1f))
+        for (control in arrayOf(tempControl, rangeControl, modeRow)) row.addView(control, LinearLayout.LayoutParams(0, ctx.px(controlHeight), 1f))
         CONTROL_ICONS.forEach { (c, icon) ->
             val b = mushroomButton(icon, if (c == "temperature_control") "Temperature" else "HVAC modes") {
                 activeControl = c
                 eid?.let { render(ctx.store[it]) }
             }
             switchButtons[c] = b
-            row.addView(b, LinearLayout.LayoutParams(ctx.px(42f), ctx.px(42f)).apply { marginStart = ctx.px(12f) })
+            row.addView(b, LinearLayout.LayoutParams(ctx.px(controlButtonWidth), ctx.px(controlHeight)).apply { marginStart = ctx.px(controlGap) })
         }
         start()
     }
 
+    private fun sendTarget() {
+        val s = eid?.let { ctx.store[it] }
+        val v = s?.let(::waiting)
+        pressed.drop()
+        if (v != null) ctx.callOptimistic(ClimateTargets.withValue(s, v), "climate", "set_temperature", JSONObject().put("entity_id", s.entityId).put("temperature", v))
+    }
+
+    private fun sendRange() {
+        val s = eid?.let { ctx.store[it] }
+        val range = s?.let(::waitingRange)
+        pressedLow.drop()
+        pressedHigh.drop()
+        if (range != null) ctx.callOptimistic(ClimateTargets.withRange(s, range.first, range.second), "climate", "set_temperature", ClimateTargets.rangeData(s.entityId, range.first, range.second))
+    }
+
+    override fun onDetachedFromWindow() {
+        // Mushroom's timer outlives its card: what was pressed is still sent.
+        for (p in arrayOf(pressed, pressedLow, pressedHigh)) p.flush()
+        super.onDetachedFromWindow()
+    }
+
+    /** Mushroom's `round(value + step, precision)`, in the step's decimals: 20.3 and a step of 0.5 are 20.8. */
+    private fun plus(v: Double, delta: Double): Double {
+        val shift = Math.pow(10.0, ClimateTargets.decimalsOf(delta).toDouble())
+        return Math.round((v + delta) * shift) / shift
+    }
+
     private fun step(dir: Int) {
-        val id = eid ?: return
-        val s = ctx.store[id] ?: return
-        val cur = (s.attributes["temperature"] as? Number)?.toDouble() ?: return
-        if (!cur.isFinite()) return
-        val step = stepOf(s)
+        val s = eid?.let { ctx.store[it] } ?: return
+        heed(s)
+        val cur = waiting(s) ?: (s.attributes["temperature"] as? Number)?.toDouble() ?: return
+        if (!cur.isFinite() || s.state == "unavailable") return
         val (min, max) = limitsOf(s)
         // HA's clamp, `Math.min(Math.max(value, min), max)`: a min above the max (an integration can report one) gives
         // the max, where coerceIn would throw from this click.
-        val next = minOf(maxOf(Math.round((cur + dir * step) / step) * step, min), max)
-        if (!next.isFinite()) return
-        // Optimistic, so a second press steps from the first one's value, as Mushroom's own pending value does.
-        ctx.callOptimistic(ClimateTargets.withValue(s, next), "climate", "set_temperature",
-            JSONObject().put("entity_id", id).put("temperature", next))
+        val next = minOf(maxOf(plus(cur, dir * stepOf(s)), min), max)
+        if (next.isFinite() && (next != cur || pressed.value != null)) pressed.press(next)
     }
 
     /**
-     * One end of the range a step up or down: Mushroom sends that end with the other one as it is; the end stays
-     * within the device's min and max and, as HA's climate service requires, the low end never passes the high one.
+     * One end of the range a step up or down. The end stays within the device's min and max and, as HA's climate service
+     * requires, the low end never passes the high one.
      */
     private fun stepRange(handle: ClimateHandle, dir: Int) {
-        val id = eid ?: return
-        val s = ctx.store[id] ?: return
+        val s = eid?.let { ctx.store[it] } ?: return
         val targets = ClimateTargets.of(s.attributes)
         // A single target wins: a range button left from before the state changed sends nothing.
-        if (!targets.isRange) return
-        val low = targets.low ?: return
-        val high = targets.high ?: return
+        if (!targets.isRange || s.state == "unavailable") return
+        heed(s)
+        val (low, high) = waitingRange(s) ?: ((targets.low ?: return) to (targets.high ?: return))
         if (!low.isFinite() || !high.isFinite()) return
         val (min, max) = limitsOf(s)
-        val (lo, hi) = ClimateTargets.stepped(handle, dir * stepOf(s), low, high, min, max)
-        if (lo == low && hi == high) return
-        ctx.callOptimistic(ClimateTargets.withRange(s, lo, hi), "climate", "set_temperature", ClimateTargets.rangeData(id, lo, hi))
+        val end = if (handle == ClimateHandle.LOW) pressedLow else pressedHigh
+        val cur = if (handle == ClimateHandle.LOW) low else high
+        val next = ClimateTargets.bound(handle, plus(cur, dir * stepOf(s)), low, high, min, max)
+        if (next != cur || end.value != null) end.press(next)
     }
 
     /**
-     * `target_temp_step`, else HA's default: 0.5 in °C, 1 in °F. HA reads `target_temp_step || default`, so 0 is no
+     * `target_temp_step`, else HA's default for the home's unit system (a climate entity says no unit of its own, #3643):
+     * 0.5 in °C, 1 in °F. HA reads `target_temp_step || default`, so 0 is no
      * step; a negative or endless one (no integration means it) takes the default too, never a NaN target.
      */
     private fun stepOf(s: EntityState): Double = (s.attributes["target_temp_step"] as? Number)?.toDouble()
         ?.takeIf { it.isFinite() && it > 0.0 }
-        ?: if ((s.attributes["temperature_unit"] as? String)?.contains("F") == true) 1.0 else 0.5
+        ?: if ("F" in ThermostatCardView.temperatureUnit(ctx)) 1.0 else 0.5
 
     /** `min_temp` and `max_temp`, either one open when it's missing or not a number. */
     private fun limitsOf(s: EntityState): Pair<Double, Double> =
@@ -251,18 +359,20 @@ class MushroomClimateCardView(ctx: VitroCardContext, config: CardConfig) : Mushr
 
     override fun render(s: EntityState?) {
         val state = s?.state.orEmpty()
-        val color = MODE_COLORS[state] ?: ctx.theme.disabledTextColor
+        val color = modeColors[state] ?: off
         val icon = MdiIcons.resolveIconName(null, s).takeIf { s != null } ?: "mdi:thermostat"
         if (s != null && !s.isUnavailable) setShape(icon, color, true) else setShapeDisabled(icon)
         val action = s?.attributes?.get("hvac_action") as? String
         val badgeIcon = action?.takeIf { it != "off" && s?.isUnavailable == false }?.let { ACTION_ICONS[it] }
-        setBadge(badgeIcon, ACTION_COLORS[action] ?: ctx.theme.disabledTextColor)
-        val unit = (s?.attributes?.get("temperature_unit") as? String) ?: "°C"
+        setBadge(badgeIcon, actionColors[action] ?: off)
         // HA's label for the mode ("Heat"), not the action.
         // climate-card.ts: `formatEntityState(stateObj)`, whose "Unavailable" and "Unknown" are the frontend's own words.
         val line = StringBuilder(s?.let { if (it.isUnavailable) it.formattedState() else dev.glassworks.engine.vitro.data.HaDisplay.stateLabel(it) ?: it.state.replace('_', ' ').replaceFirstChar { c -> c.titlecase(Locale.ROOT) } } ?: "…")
-        (s?.attributes?.get("current_temperature") as? Number)?.let { line.append(MUSH_SEPARATOR).append("${formatNumber(it.toDouble())} $unit") }
-        (s?.attributes?.get("current_humidity") as? Number)?.let { line.append(MUSH_SEPARATOR).append("${formatNumber(it.toDouble())} %") }
+        // Both readings as `formatEntityAttributeValue` writes them, in the home's units.
+        for (reading in READINGS) {
+            val v = s?.attributes?.get(reading) ?: continue
+            line.append(MUSH_SEPARATOR).append(HaStateDisplay.attributeValue(s, reading, v, ctx.haConfig()))
+        }
         setSecondary(line.toString())
 
         val available = controlsFor(s)
@@ -270,16 +380,23 @@ class MushroomClimateCardView(ctx: VitroCardContext, config: CardConfig) : Mushr
         // Mushroom: the single target when there is one, else the range.
         val targets = s?.let { ClimateTargets.of(it.attributes) }
         val range = targets?.isRange == true
+        heed(s)
         tempControl.visibility = if (activeControl == "temperature_control" && !range) VISIBLE else GONE
         rangeControl.visibility = if (activeControl == "temperature_control" && range) VISIBLE else GONE
         modeRow.visibility = if (activeControl == "hvac_mode_control") VISIBLE else GONE
         switchButtons.forEach { (c, b) -> b.visibility = if (available.size > 1 && c != activeControl && c in available) VISIBLE else GONE }
         if (s != null) {
             val target = (s.attributes["temperature"] as? Number)?.toDouble()
-            val decimals = if (stepOf(s) % 1.0 == 0.0) 0 else 1
-            tempValue.text = target?.let { HaDisplay.formatFixed(it, decimals) } ?: "–"
-            lowValue.text = targets?.low?.let { HaDisplay.formatFixed(it, decimals) } ?: "–"
-            highValue.text = targets?.high?.let { HaDisplay.formatFixed(it, decimals) } ?: "–"
+            // `formatOptions`: whole degrees with a step of 1 alone.
+            val decimals = if (stepOf(s) == 1.0) 0 else 1
+            fun show(view: TextView, by: Pressed, waiting: Double?, reported: Double?) {
+                view.text = (waiting.takeIf { by.value != null } ?: reported)?.let { HaDisplay.formatFixed(it, decimals) } ?: "–"
+                view.alpha = if (by.value == null) 1f else 0.5f
+            }
+            val ends = waitingRange(s)
+            show(tempValue, pressed, waiting(s), target)
+            show(lowValue, pressedLow, ends?.first, targets?.low)
+            show(highValue, pressedHigh, ends?.second, targets?.high)
             val modes = modesOf(s)
             if (modeButtons.keys.toList() != modes) {
                 modeRow.removeAllViews()
@@ -294,7 +411,7 @@ class MushroomClimateCardView(ctx: VitroCardContext, config: CardConfig) : Mushr
             }
             // The current mode: its icon in the mode's color, the button washed with it at 20% (off: grey).
             modeButtons.forEach { (m, b) ->
-                val mc = if (m == "off") GREY else MODE_COLORS[m] ?: ctx.theme.disabledTextColor
+                val mc = if (m == "off") offButton else modeColors[m] ?: off
                 val current = m == state
                 (b.getChildAt(0) as? MdiIconView)?.setIcon(MODE_ICONS[m] ?: "mdi:thermostat", if (current) mc else ctx.theme.primaryTextColor)
                 (b.background as? GradientDrawable)?.setColor(CardSurface.withAlpha(if (current) mc else ctx.theme.primaryTextColor, if (current) 0.2f else 0.05f))
@@ -304,25 +421,25 @@ class MushroomClimateCardView(ctx: VitroCardContext, config: CardConfig) : Mushr
         if (available.isNotEmpty()) collapseWhen(state == "off")
     }
 
+    // mushroom-input-number `.value` sets no `font-size` of its own (Mushroom 5.3.0), so it inherits `ha-card`'s.
+    override fun onCardModApplied(mod: dev.glassworks.engine.vitro.theme.CardModStyle) {
+        val sp = ctx.scaledSp(mod.fontSizeSp ?: 14f)
+        val face = dev.glassworks.engine.vitro.ui.VitroFonts.typeface(ctx.context, 700, sp)
+        for (v in arrayOf(tempValue, lowValue, highValue)) {
+            v.setTextSize(TypedValue.COMPLEX_UNIT_DIP, sp)
+            v.cssTypeface = face
+        }
+    }
+
     private companion object {
         val MODE_ORDER = listOf("auto", "heat_cool", "heat", "cool", "dry", "fan_only", "off")
-        val MODE_COLORS = mapOf(
-            "auto" to 0xFF4CAF50.toInt(), "cool" to 0xFF2196F3.toInt(), "dry" to 0xFFFF9800.toInt(),
-            "fan_only" to 0xFF009688.toInt(), "heat" to 0xFFFF6F22.toInt(), "heat_cool" to 0xFF4CAF50.toInt(),
-        )
-        val ACTION_COLORS = mapOf("cooling" to 0xFF2196F3.toInt(), "drying" to 0xFFFF9800.toInt(), "heating" to 0xFFFF6F22.toInt())
         val MODE_ICONS = mapOf(
             "auto" to "mdi:thermostat-auto", "cool" to "mdi:snowflake", "dry" to "mdi:water-percent", "fan_only" to "mdi:fan",
             "heat" to "mdi:fire", "heat_cool" to "mdi:sun-snowflake-variant", "off" to "mdi:power",
         )
         val ACTION_ICONS = mapOf("cooling" to "mdi:snowflake", "drying" to "mdi:water-percent", "heating" to "mdi:fire", "idle" to "mdi:clock-outline")
         val CONTROL_ICONS = mapOf("temperature_control" to "mdi:thermometer", "hvac_mode_control" to "mdi:thermostat")
-        val GREY = 0xFF9E9E9E.toInt()
-        val HEAT = MODE_COLORS.getValue("heat")
-        val COOL = MODE_COLORS.getValue("cool")
-
-        fun formatNumber(v: Double): String =
-            dev.glassworks.engine.vitro.data.HaDisplay.formatValue(v, 1)
+        val READINGS = arrayOf("current_temperature", "current_humidity")
     }
 }
 

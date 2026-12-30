@@ -8,14 +8,15 @@ import android.app.Activity
 import android.app.Application
 import android.graphics.Color
 import android.os.Looper
-import android.util.TypedValue
 import android.view.View
 import android.view.ViewGroup
 import android.widget.TextView
+import dev.glassworks.auth.FrontendUrls
 import dev.glassworks.engine.EngineSettings
 import dev.glassworks.engine.Page
 import dev.glassworks.engine.vitro.data.HaDashboardClient
 import dev.glassworks.engine.vitro.data.HaToken
+import dev.glassworks.engine.vitro.model.ActionConfig
 import dev.glassworks.engine.vitro.ui.MdiIconView
 import dev.glassworks.engine.vitro.ui.VitroView
 import dev.glassworks.engine.vitro.ui.headerBorder
@@ -77,7 +78,7 @@ class SubviewBackTest {
     private fun idle() = shadowOf(Looper.getMainLooper()).idle()
 
     /** A page that opened on [url] (a deep link: nothing behind it), its header [hidden] or not. */
-    private inner class Panel(url: String, hidden: Boolean) {
+    private inner class Panel(url: String, hidden: Boolean, signedIn: Boolean = false) {
         val host = RecordingHost()
         val fallback = RecordingEngine()
         val settings = EngineSettings(secureHosts = listOf("192.0.2.10"), zoom = 1f, remoteDebugging = false, dashboard = at("home"))
@@ -85,6 +86,9 @@ class SubviewBackTest {
         val view: VitroView
 
         init {
+            if (signedIn) host.redirectTo = { target ->
+                if (FrontendUrls.needsFlag(target, base)) FrontendUrls.withFlag(target) else null
+            }
             val engine = VitroEngine(
                 fallback = fallback,
                 settings = { settings },
@@ -221,9 +225,17 @@ class SubviewBackTest {
     }
 
     @Test
+    fun aRelativeBackPathNamesASiblingAndABlankPathLeavesHistoryAlone() = bothHeaders { hidden ->
+        assertEquals(listOf(at("other")), Panel(at("sibling"), hidden).back())
+        val p = Panel(at("other"), hidden)
+        p.open(at("blank"))
+        assertEquals(listOf(at("other")), p.back())
+    }
+
+    @Test
     fun aBackPathOffHomeAssistantsOriginIsIgnoredAsHaDoes() = bothHeaders { hidden ->
         // HA's sanitizeNavigationPath: a `javascript:` path or another site is no back_path at all.
-        for (view in listOf("script", "away")) {
+        for (view in listOf("script", "away", "scheme-relative", "wrong-port")) {
             val p = Panel(at(view), hidden)
             assertEquals(view, listOf(root), p.back())
             assertEquals(view, "Home", p.title)
@@ -256,6 +268,11 @@ class SubviewBackTest {
             assertEquals(off, null, sameOriginPath(off, ha))
         }
         assertEquals(null, sameOriginPath(null, ha))
+        val page = "$ha/dashboard-wall/floor/room?old=1#previous"
+        assertEquals("/dashboard-wall/hall", sameOriginPath("../hall", ha, page))
+        assertEquals("/dashboard-wall/floor/room?new=2", sameOriginPath("?new=2", ha, page))
+        assertEquals("/dashboard-wall/floor/room?old=1#detail", sameOriginPath("#detail", ha, page))
+        assertEquals(null, sameOriginPath("../..//example.com", ha, page))
     }
 
     @Test
@@ -292,6 +309,101 @@ class SubviewBackTest {
         p.view.hideHeader = true
         idle()
         assertSame(arrow, p.arrows().single())
+    }
+
+    @Test
+    fun sameViewHashTapsKeepTheViewAndThePreviousBackTarget() {
+        val p = Panel(at("home"), hidden = false, signedIn = true)
+        p.open(at("other"))
+        val scroll = checkNotNull(p.view.currentScroll())
+        val session = checkNotNull(p.view.session)
+        val ctx = testContext(activity, session = session)
+        val action = ActionConfig("navigate", navigationPath = "#popup")
+        val target = FrontendUrls.withFlag(at("other") + "#popup")
+        p.host.pageStarts.clear()
+        repeat(51) {
+            ctx.performAction(action, null)
+            idle()
+            assertSame(scroll, p.view.currentScroll())
+            assertEquals(View.VISIBLE, scroll.visibility)
+        }
+        assertEquals(target, p.host.locations.last())
+        assertEquals(target, session.pageUrl())
+        assertTrue(p.host.pageStarts.isEmpty())
+        assertTrue("Back still reaches Home", p.page.canGoBack)
+        p.back()
+        assertEquals("Home", p.title)
+        assertFalse(p.page.canGoBack)
+    }
+
+    @Test
+    fun sameViewHashReplaceKeepsTheLocationForFurtherActions() {
+        val p = Panel(at("other"), hidden = false, signedIn = true)
+        val session = checkNotNull(p.view.session)
+        val ctx = testContext(activity, session = session)
+        fun tap(path: String, replace: Boolean = false) {
+            ctx.performAction(ActionConfig("navigate", navigationPath = path, replace = replace), null)
+            idle()
+        }
+        p.host.pageStarts.clear()
+        tap("#popup", replace = true)
+        assertEquals(FrontendUrls.withFlag(at("other") + "#popup"), p.host.locations.last())
+        assertEquals(p.host.locations.last(), session.pageUrl())
+        assertEquals(session.pageUrl(), p.host.ports.first().url)
+        assertTrue(p.host.pageStarts.isEmpty())
+        assertFalse(p.page.canGoBack)
+        tap("?at=2")
+        assertEquals(FrontendUrls.withFlag(at("other") + "?at=2"), p.host.pageStarts.single())
+        tap("#popup")
+        tap("home")
+        assertEquals(FrontendUrls.withFlag(at("home")), p.host.pageStarts.last())
+        assertEquals("Home", p.title)
+    }
+
+    @Test
+    fun sameViewHashStillHonorsRedirectsAndLoadsChangedQueries() {
+        val p = Panel(at("other"), hidden = false, signedIn = true)
+        val session = checkNotNull(p.view.session)
+        p.host.pageStarts.clear()
+        session.navigate("/wall-test/other?at=2#popup")
+        idle()
+        assertEquals(FrontendUrls.withFlag(at("other") + "?at=2#popup"), p.host.pageStarts.single())
+        p.host.redirectTo = { if (it == at("other") + "#popup") at("home") else null }
+        session.navigate("/wall-test/other#popup")
+        idle()
+        assertEquals("Home", p.title)
+    }
+
+    @Test
+    fun sameViewHashReloadReturnsToTheSelectedTab() {
+        val p = Panel(at("home"), hidden = false, signedIn = true)
+        p.open(at("other"))
+        val session = checkNotNull(p.view.session)
+        session.navigate("/wall-test/other#popup")
+        idle()
+        assertEquals(FrontendUrls.withFlag(at("other") + "#popup"), session.pageUrl())
+        val before = p.host.messages("ready").size
+        p.page.reload()
+        awaitCondition("the dashboard reloaded", tick = { idle() }) { p.host.messages("ready").size > before }
+        assertEquals("Other", p.title)
+    }
+
+    @Test
+    fun sameViewHashKeepsAssistOpenUntilARealLoad() {
+        val p = Panel(at("other"), hidden = false, signedIn = true)
+        p.host.trust = { true }
+        p.view.openAssist()
+        idle()
+        val assist = p.fallback.pages.single()
+        assertFalse(assist.closed)
+        val ctx = testContext(activity, session = checkNotNull(p.view.session))
+        ctx.performAction(ActionConfig("navigate", navigationPath = "#popup"), null)
+        idle()
+        assertFalse(assist.closed)
+        ctx.performAction(ActionConfig("navigate", navigationPath = "home"), null)
+        idle()
+        assertTrue(assist.closed)
+        assertEquals("Home", p.title)
     }
 
     @Test
@@ -348,7 +460,7 @@ class SubviewBackTest {
         assertEquals((48 * dp).toInt(), arrow.measuredWidth)
         assertEquals("Back", arrow.contentDescription)
         assertEquals("List", p.toolbarTitle().text.toString())
-        assertEquals(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 20f, metrics), p.toolbarTitle().textSize, 0.01f)
+        assertEquals(20f * dp, p.toolbarTitle().textSize, 0.01f)
         // HA's theme draws `--app-header-border-bottom: 1px solid var(--divider-color)` inside the toolbar's height.
         assertEquals(1f to dev.glassworks.engine.vitro.theme.ThemeResolver.parseColor("rgba(0, 0, 0, 0.12)"), headerBorder(null, "rgba(0, 0, 0, 0.12)"))
         assertEquals(2f to android.graphics.Color.RED, headerBorder("2px solid #ff0000", "rgba(0, 0, 0, 0.12)"))
@@ -363,8 +475,12 @@ class SubviewBackTest {
           {"title": "Other", "path": "other", "cards": [{"type": "markdown", "content": "other"}]},
           {"title": "List", "path": "list", "subview": true, "back_path": "/wall-test/home", "cards": [{"type": "markdown", "content": "list"}]},
           {"title": "Room", "path": "room", "subview": true, "cards": [{"type": "markdown", "content": "room"}]},
+          {"title": "Sibling", "path": "sibling", "subview": true, "back_path": "other", "cards": []},
+          {"title": "Blank", "path": "blank", "subview": true, "back_path": null, "cards": []},
           {"title": "Detail", "path": "detail", "subview": true, "back_path": "/wall-test/room", "cards": [{"type": "markdown", "content": "detail"}]},
           {"title": "Script", "path": "script", "subview": true, "back_path": "javascript:alert(1)", "cards": [{"type": "markdown", "content": "s"}]},
+          {"title": "Remote", "path": "scheme-relative", "subview": true, "back_path": "//example.com/other", "cards": []},
+          {"title": "Port", "path": "wrong-port", "subview": true, "back_path": "http://192.0.2.10:8124/other", "cards": []},
           {"title": "Away", "path": "away", "subview": true, "back_path": "https://example.com/elsewhere", "cards": [{"type": "markdown", "content": "a"}]},
           {"title": "Full", "path": "full", "subview": true, "back_path": "http://192.0.2.10:8123/wall-test/other", "cards": [{"type": "markdown", "content": "f"}]},
           {"title": "Upper", "path": "upper", "subview": true, "back_path": "HTTP://192.0.2.10:8123/wall-test/other", "cards": [{"type": "markdown", "content": "u"}]},

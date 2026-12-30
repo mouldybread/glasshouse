@@ -40,6 +40,7 @@ internal class GeckoTextCentre {
     private var centredDir = 0
     private var cachedOffset = 0f
     private var cachedAndroidLeft = 0f
+    private var cachedRtlWidth = Float.NaN
 
     private fun refresh(line: Layout?, text: CharSequence, box: Int, paint: TextPaint, dp: Float) {
         val size = paint.textSize
@@ -64,6 +65,7 @@ internal class GeckoTextCentre {
         centredFeatures = features
         centredAu = au
         centredDir = dir
+        cachedRtlWidth = Float.NaN
         if (line != null && line.lineCount == 1 && text.isNotEmpty() && box > 0 && line.getEllipsisCount(0) == 0) {
             val left = androidCentredLeft(line, box, paint)
             cachedAndroidLeft = left
@@ -84,14 +86,24 @@ internal class GeckoTextCentre {
         return cachedAndroidLeft
     }
 
+    /** Undo the centering of a line laid out one pixel wider, keeping its paragraph's start at the box's start. */
+    fun ownBoxOffset(line: Layout, text: CharSequence, box: Int, paint: TextPaint, dp: Float): Float {
+        refresh(line, text, line.width, paint, dp)
+        val left = if (centredDir == Layout.DIR_RIGHT_TO_LEFT) {
+            if (cachedRtlWidth.isNaN()) cachedRtlWidth = line.getLineMax(0)
+            box - cachedRtlWidth
+        } else 0f
+        return left + paint.letterSpacing * paint.textSize / 2f - cachedAndroidLeft
+    }
+
     companion object {
         fun isHorizontallyCentred(gravity: Int, layoutDirection: Int): Boolean =
             (Gravity.getAbsoluteGravity(gravity, layoutDirection) and Gravity.HORIZONTAL_GRAVITY_MASK) == Gravity.CENTER_HORIZONTAL
 
-        /** Where Android starts drawing a single horizontally centered line inside a [box]-px content area. */
-        fun androidCentredLeft(line: Layout, box: Int, paint: TextPaint): Float {
+        /** Where Android starts drawing [line]'s horizontally centered line [at] inside a [box]-px content area. */
+        fun androidCentredLeft(line: Layout, box: Int, paint: TextPaint, at: Int = 0): Float {
             val spacing = paint.letterSpacing * paint.textSize
-            val rtl = line.getParagraphDirection(0) == Layout.DIR_RIGHT_TO_LEFT
+            val rtl = line.getParagraphDirection(at) == Layout.DIR_RIGHT_TO_LEFT
             // On API <= 34 (or when useBoundsForWidth is off on API 35+), BoringLayout.getLineMax returns its
             // ceil-rounded mMax, whereas Layout.drawText truncates the unrounded float extent from TextLine.metrics.
             // StaticLayout inherits Layout.getLineMax -> getLineExtent, so it handles spans and TextLine's edge flags
@@ -113,7 +125,7 @@ internal class GeckoTextCentre {
                     builder.build().getLineMax(0)
                 }
             } else {
-                line.getLineMax(0)
+                line.getLineMax(at)
             }
             val androidLeft = if (rtl) ((box - (-extent.toInt() and 1.inv())) shr 1) - extent
             else ((box - (extent.toInt() and 1.inv())) shr 1).toFloat()

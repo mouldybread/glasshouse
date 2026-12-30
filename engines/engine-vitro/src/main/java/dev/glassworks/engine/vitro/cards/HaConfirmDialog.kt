@@ -19,14 +19,16 @@ import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.LinearLayout
-import android.widget.ScrollView
 import android.widget.TextView
 import dev.glassworks.engine.vitro.data.HaLocale
 import dev.glassworks.engine.vitro.data.HaText
 import dev.glassworks.engine.vitro.model.ActionConfig
 import dev.glassworks.engine.vitro.model.ActionConfirmation
+import dev.glassworks.engine.vitro.ui.OpenWindows
 import dev.glassworks.engine.vitro.ui.VitroAccess
 import dev.glassworks.engine.vitro.ui.VitroCardContext
+import dev.glassworks.engine.vitro.ui.span
+import dev.glassworks.engine.vitro.ui.displayWidthPx
 import dev.glassworks.ui.Inter
 import org.json.JSONArray
 import org.json.JSONObject
@@ -74,16 +76,20 @@ internal object HaConfirmDialog {
     /** When the ask in progress began looking its words up ([SystemClock.elapsedRealtime]); -1 once it shows or ends. */
     private var lookupSince = -1L
 
+    /** Where it was asked ([OpenWindows.spot]). */
+    private var lookupOver: Any? = null
+
     /**
      * Whether a confirmation is being asked: its dialog is on screen, or its words are being looked up (for at most
-     * [LOOKUP_GRACE_MS], so a lookup that never answers can't keep every later confirmation away).
+     * [LOOKUP_GRACE_MS], so a lookup that never answers can't keep every later confirmation away). One whose view or dashboard
+     * is gone since opens nothing any more, and holds nothing up.
      */
     private fun busy(): Boolean {
         val owner = asking?.get() ?: return false
         // A page that went without closing its confirmation holds nothing up.
-        if (activityOf(owner)?.let { it.isFinishing || it.isDestroyed } == true) return false
+        if (OpenWindows.activityOf(owner)?.let { it.isFinishing || it.isDestroyed } == true) return false
         if (shown?.get()?.isShowing == true && shownGeneration == generation) return true
-        return lookupSince >= 0 && android.os.SystemClock.elapsedRealtime() - lookupSince < LOOKUP_GRACE_MS
+        return lookupSince >= 0 && lookupOver == OpenWindows.spot(owner) && android.os.SystemClock.elapsedRealtime() - lookupSince < LOOKUP_GRACE_MS
     }
 
     /** The ask [shown] belongs to. */
@@ -114,28 +120,42 @@ internal object HaConfirmDialog {
      * second tap can't reach a card, and a second dialog would run the action twice.
      */
     fun ask(ctx: VitroCardContext, action: ActionConfig, confirmation: ActionConfirmation, onConfirm: () -> Unit) {
+        if (confirmation.text != null) return ask(ctx, words(confirmation, ""), onConfirm)
         if (busy()) return
         asking = java.lang.ref.WeakReference(ctx.context)
         val gen = ++generation
         lookupSince = android.os.SystemClock.elapsedRealtime()
-        val words = { name: String ->
-            Words(
-                title = confirmation.title ?: HaText.ui("ui.dialogs.generic.default_confirmation_title"),
-                text = confirmation.text ?: HaText.ui("ui.panel.lovelace.cards.actions.action_confirmation", "action" to name),
-                dismiss = confirmation.dismissText ?: HaText.ui("ui.common.cancel"),
-                confirm = confirmation.confirmText ?: HaText.ui("ui.common.ok"),
-            )
-        }
-        if (confirmation.text != null) {
-            show(ctx, gen, words(""), onConfirm)
+        val over = OpenWindows.spot(ctx.context)
+        lookupOver = over
+        actionName(ctx, action) { name -> show(ctx, gen, words(confirmation, name), onConfirm, over = over) }
+    }
+
+    /** What [confirmation] says for an action named [action], HA's own words where it has none. */
+    fun words(confirmation: ActionConfirmation, action: String) = Words(
+        title = confirmation.title ?: HaText.ui("ui.dialogs.generic.default_confirmation_title"),
+        text = confirmation.text ?: HaText.ui("ui.panel.lovelace.cards.actions.action_confirmation", "action" to action),
+        dismiss = confirmation.dismissText ?: HaText.ui("ui.common.cancel"),
+        confirm = confirmation.confirmText ?: HaText.ui("ui.common.ok"),
+    )
+
+    /**
+     * Asks [words] directly (such as a destructive delete confirmation) and runs [onConfirm] on confirm or [onDismiss]
+     * on cancel. Main thread.
+     */
+    fun ask(ctx: VitroCardContext, words: Words, onConfirm: () -> Unit, onDismiss: () -> Unit = {}) {
+        if (busy()) {
+            onDismiss()
             return
         }
-        actionName(ctx, action) { name -> show(ctx, gen, words(name), onConfirm) }
+        asking = java.lang.ref.WeakReference(ctx.context)
+        val gen = ++generation
+        lookupSince = android.os.SystemClock.elapsedRealtime()
+        show(ctx, gen, words, onConfirm, onDismiss)
     }
 
     /**
      * Closes the confirmation [context] is asking, without running its action, and drops a lookup still out for it:
-     * the page that asked is going away (`dispose`). Main thread.
+     * the page that asked is going away (`close`). Main thread.
      */
     fun closeFor(context: android.content.Context) {
         // The card's context may wrap the page's (a card's own fonts): any context in its chain is the page's.
@@ -148,15 +168,23 @@ internal object HaConfirmDialog {
         shown?.get()?.let { d -> runCatching { if (d.isShowing) d.dismiss() } }
     }
 
-    /** The activity [context] is, or wraps (a card's font context wraps the page's). */
-    private fun activityOf(context: android.content.Context): android.app.Activity? {
-        var c: android.content.Context? = context
-        while (c != null && c !is android.app.Activity) c = (c as? android.content.ContextWrapper)?.baseContext
-        return c as? android.app.Activity
+    /** Counts [forgetServer]s: what was pressed under one sign-in never goes to the next. Main thread. */
+    internal var home = 0
+        private set
+
+    /**
+     * [page] leaves the Home Assistant at [haBase], or its sign-in: a confirmation or a code still asked goes unanswered
+     * (its OK would act on the next one, a lock's too), and so do the names read there.
+     */
+    fun forgetServer(page: android.content.Context, haBase: String) {
+        home++
+        closeFor(page)
+        HaCodeDialog.closeFor(page)
+        ServiceNames.forget(haBase)
     }
 
-    /** What the dialog says. */
-    internal data class Words(val title: String, val text: String, val dismiss: String, val confirm: String)
+    /** What the dialog says. [destructive] styles the confirm button as danger and focuses Cancel instead (`dialog-box`). */
+    internal data class Words(val title: String, val text: String, val dismiss: String, val confirm: String, val destructive: Boolean = false)
 
     /**
      * How HA's text names [action]: a `call-service` or `perform-action` of a service Home Assistant has by its
@@ -186,47 +214,59 @@ internal object HaConfirmDialog {
         names.load(ctx, domain, language) { ctx.main.post { done(names.name(domain, service, language)?.ifEmpty { plain } ?: plain) } }
     }
 
-    private fun show(ctx: VitroCardContext, gen: Int, words: Words, onConfirm: () -> Unit) {
+    /** [over]: the view it was asked on. */
+    private fun show(ctx: VitroCardContext, gen: Int, words: Words, onConfirm: () -> Unit, onDismiss: () -> Unit = {}, over: Any? = OpenWindows.spot(ctx.context)) {
         // A close (the page went) or another ask since this one began: nothing to show.
         if (gen != generation || asking?.get() !== ctx.context) return
         lookupSince = -1L
-        val activity = activityOf(ctx.context)
-        if (activity != null && (activity.isFinishing || activity.isDestroyed)) {
+        val activity = OpenWindows.activityOf(ctx.context)
+        val gone = activity != null && (activity.isFinishing || activity.isDestroyed)
+        if (gone || over != OpenWindows.spot(ctx.context) || !OpenWindows.canOpen(ctx.context)) {
             asking = null
+            onDismiss()
             return
         }
         var settled = false
         lateinit var dialog: Dialog
         lateinit var view: ConfirmView
-        fun settle(confirmed: Boolean) {
+        var unwatch: () -> Unit = {}
+        fun settle(confirmed: Boolean, now: Boolean = false) {
             if (settled) return
             settled = true
+            unwatch()
             // Closed for its page meanwhile ([closeFor]): its OK runs nothing.
             val current = gen == generation
             if (current) asking = null
-            if (confirmed && current) onConfirm()
-            view.playExit { runCatching { if (dialog.isShowing) dialog.dismiss() } }
+            if (confirmed && current) onConfirm() else if (!confirmed && current) onDismiss()
+            val dismiss = { runCatching { if (dialog.isShowing) dialog.dismiss() }; Unit }
+            if (now) dismiss() else view.playExit(dismiss)
         }
         val opened = runCatching {
             dialog = Dialog(ctx.context, android.R.style.Theme_Translucent_NoTitleBar)
-            view = ConfirmView(ctx, words, onDismiss = { settle(false) }, onConfirm = { settle(true) })
+            view = ConfirmView(ctx.forDialog(), words, onDismiss = { settle(false) }, onConfirm = { settle(true) })
             dialog.setContentView(view)
             // `preventScrimClose`: Back (Escape's equal) and the scrim leave it open.
             dialog.setCancelable(false)
             dialog.setCanceledOnTouchOutside(false)
             dialog.window?.let { w ->
-                w.keepPanelFullscreen(ctx.context)
                 w.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
                 w.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
                 w.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
             }
-            dialog.show()
+            dialog.showPanelDialog(ctx.context)
             view.playEnter()
             shown = java.lang.ref.WeakReference(dialog)
             shownView = java.lang.ref.WeakReference(view)
             shownGeneration = gen
+            dialog.setOnDismissListener { unwatch() }
+            OpenWindows.add(OpenWindows.Window(ctx.context, dialog = dialog) { settle(false, now = true) })
+            // What it asked may not hold any more once Home Assistant is back.
+            unwatch = ctx.watchConnection { up -> if (!up) ctx.main.post { settle(false, now = true) } }
         }
-        if (opened.isFailure) asking = null
+        if (opened.isFailure) {
+            asking = null
+            onDismiss()
+        }
     }
 
     /**
@@ -254,11 +294,19 @@ internal object HaConfirmDialog {
             val info = all[domain]?.get(service) ?: return ""
             val title = titles["$language|$domain"] ?: return null
             val resources = serviceTitles["$language|$domain"] ?: return null
-            val translated = resources.optString("component.$domain.services.$service.name").let { raw ->
-                if (raw.isEmpty()) raw else HaText.format(raw, info.placeholders)
-            }
-            val name = translated.ifEmpty { info.name.orEmpty() }.ifEmpty { service }
-            return "${title.ifEmpty { domain }}: $name"
+            return "${title.ifEmpty { domain }}: ${plain(resources, domain, service, info).ifEmpty { service }}"
+        }
+
+        /** `computeServiceLabel`: the action's name alone, "domain.service" for one without; null while something isn't read. */
+        fun label(domain: String, service: String, language: String): String? {
+            val all = services ?: return null
+            val resources = serviceTitles["$language|$domain"] ?: return null
+            return plain(resources, domain, service, all[domain]?.get(service)).ifEmpty { "$domain.$service" }
+        }
+
+        private fun plain(resources: JSONObject, domain: String, service: String, info: Service?): String {
+            val raw = resources.optString("component.$domain.services.$service.name")
+            return if (raw.isEmpty()) info?.name.orEmpty() else HaText.format(raw, info?.placeholders.orEmpty())
         }
 
         /** Reads what [name] lacks for [domain] in [language], then calls [done] (any thread), read or not. */
@@ -336,12 +384,15 @@ internal object HaConfirmDialog {
             /** The Home Assistant version each server's names were read under ([noteVersion]). */
             private val versions = java.util.concurrent.ConcurrentHashMap<String, String>()
 
-            fun of(haBase: String): ServiceNames = byServer.getOrPut(haBase) { ServiceNames() }
+            /** Two homes in Pocket may be at one address. On a wall panel the space is always "". */
+            private fun key(haBase: String) = dev.glassworks.web.HaPageData.space + haBase
+
+            fun of(haBase: String): ServiceNames = byServer.getOrPut(key(haBase)) { ServiceNames() }
 
             /** Forgets what [haBase]'s confirmations read: signed out, or the panel moved to another Home Assistant. */
             fun forget(haBase: String) {
-                byServer.remove(haBase)
-                versions.remove(haBase)
+                byServer.remove(key(haBase))
+                versions.remove(key(haBase))
             }
 
             /**
@@ -349,8 +400,8 @@ internal object HaConfirmDialog {
              * (an upgrade, or another Home Assistant at the same address) are forgotten, and read again when asked.
              */
             fun noteVersion(haBase: String, version: String) {
-                val before = versions.put(haBase, version)
-                if (before != null && before != version) byServer.remove(haBase)
+                val before = versions.put(key(haBase), version)
+                if (before != null && before != version) byServer.remove(key(haBase))
             }
 
             /** Forgets every server's (tests). */
@@ -379,7 +430,7 @@ internal class ConfirmView(
 ) : FrameLayout(ctx.context) {
     private val theme = ctx.theme
     private val scrim = MoreInfoScrim(theme.vars, wide = true)
-    private val shadow = DialogShadow(theme.dark, ctx.dp, RADIUS * ctx.dp, dialogSurface(theme))
+    private val shadow = DialogShadow(theme.dark, ctx.dp, DialogCorners.dialog(theme) * ctx.dp)
     private var fade: android.animation.ValueAnimator? = null
 
     val titleView: TextView = cssText(ctx, 20f, theme.primaryTextColor, Inter.MEDIUM).apply {
@@ -392,7 +443,11 @@ internal class ConfirmView(
         cssWrap()
     }
     val dismissButton = HaButton(ctx, accent = false).apply { setFooterLabel(words.dismiss) }
-    val confirmButton = HaButton(ctx, accent = true).apply { setFooterLabel(words.confirm) }
+    val confirmButton = HaButton(
+        ctx,
+        accent = true,
+        variant = if (words.destructive) HaButton.Variant.DANGER else HaButton.Variant.BRAND,
+    ).apply { setFooterLabel(words.confirm); ignoresEarlyTouches() }
 
     /** The dialog's header bar (`ha-dialog-header`), for device-parity chrome checks (#2212). */
     internal val headerChromeView: android.view.View
@@ -412,12 +467,6 @@ internal class ConfirmView(
             val cap = (offered - ctx.px(80f)).coerceAtLeast(0)
             super.onMeasure(widthMeasureSpec, MeasureSpec.makeMeasureSpec(cap, MeasureSpec.AT_MOST))
         }
-
-        override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
-            super.onLayout(changed, l, t, r, b)
-            val remainder = confirmButton.alignFooterLabel(0f)
-            dismissButton.alignFooterLabel(remainder)
-        }
     }
 
     init {
@@ -431,8 +480,8 @@ internal class ConfirmView(
             isClickable = true
             VitroAccess.notAControl(this)
             background = GradientDrawable().apply {
-                setColor(dialogSurface(theme))
-                cornerRadius = RADIUS * ctx.dp
+                setColor(dialogSurface(theme, wide = true))
+                cornerRadius = DialogCorners.dialog(theme) * ctx.dp
             }
             clipToOutline = true
         }
@@ -446,25 +495,25 @@ internal class ConfirmView(
         // action items (8 px each), `.header-content` (10 px × 4 px, at least 48 px tall) and the alert title's own
         // sides (8 px, 4 on that window): 24 px either side at both sizes.
         val header = FrameLayout(ctx.context).apply {
-            setPadding(ctx.px(24f), ctx.px(10f), ctx.px(24f), ctx.px(10f))
-            // ha-dialog-header.ts:81–92 applies min-height to the content box, before padding.
-            minimumHeight = ctx.px(48f) + paddingTop + paddingBottom
-            addView(titleView, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT, Gravity.CENTER_VERTICAL))
+            dialogHeader(ctx, ctx.span(0f, 24f))
+            addView(titleView, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT, Gravity.TOP).apply {
+                topMargin = ctx.dialogTitleInset(titleView)
+            })
         }
         headerChromeView = header
         panel.addView(header, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
 
         val body = FrameLayout(ctx.context).apply {
-            setPadding(ctx.px(24f), 0, ctx.px(24f), ctx.px(24f))
+            setPadding(ctx.span(0f, 24f), 0, ctx.span(0f, 24f), ctx.span(68f, 92f))
             addView(textView, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
         }
-        val scroll = ScrollView(ctx.context).apply {
+        val scroll = DialogBodyScroll(ctx).apply {
             isVerticalScrollBarEnabled = false
             addView(body, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
         }
         panel.addView(scroll, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT, 1f))
 
-        val footer = object : LinearLayout(ctx.context) {
+        val footer = object : DialogFooter(ctx, dismissButton, confirmButton, 92f) {
             // Web Awesome .button:focus-visible. Draw in the footer so the pill cannot clip its outline.
             private val outline = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 style = Paint.Style.STROKE
@@ -480,31 +529,29 @@ internal class ConfirmView(
                 canvas.drawRoundRect(button.left - offset, button.top - offset, button.right + offset,
                     button.bottom + offset, radius, radius, outline)
             }
-        }.apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.END or Gravity.CENTER_VERTICAL
-            setPadding(ctx.px(16f), ctx.px(12f), ctx.px(16f), ctx.px(16f))
         }
         footerChromeView = footer
         outlineOnlyFocus(dismissButton)
         outlineOnlyFocus(confirmButton)
-        dismissButton.setOnFocusChangeListener { _, _ -> footer.invalidate() }
+        dismissButton.setOnFocusChangeListener { button, focused ->
+            if (!focused) button.isFocusableInTouchMode = false
+            footer.invalidate()
+        }
         confirmButton.setOnFocusChangeListener { button, focused ->
             if (!focused) button.isFocusableInTouchMode = false
             footer.invalidate()
         }
         dismissButton.setOnClickListener { onDismiss() }
         confirmButton.setOnClickListener { onConfirm() }
-        footer.addView(dismissButton, LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, ctx.px(40f)))
-        footer.addView(confirmButton, LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, ctx.px(40f)).apply { marginStart = ctx.px(12f) })
         panel.addView(footer, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
 
-        val screenW = ctx.context.resources.displayMetrics.widthPixels
-        addView(panel, LayoutParams(min(ctx.px(WIDTH), (screenW * 0.95f).toInt()), LayoutParams.WRAP_CONTENT, Gravity.CENTER))
+        val screenW = ctx.context.resources.displayWidthPx
+        addView(panel, LayoutParams(min(ctx.span(0f, WIDTH), Math.round(screenW * 0.95f)), LayoutParams.WRAP_CONTENT, Gravity.CENTER))
         // The dialog is named by its title, as HA's `accessibleLabel`.
         panel.contentDescription = words.title
-        confirmButton.isFocusableInTouchMode = true
-        confirmButton.requestFocus()
+        val initialFocus = if (words.destructive) dismissButton else confirmButton
+        initialFocus.isFocusableInTouchMode = true
+        initialFocus.requestFocus()
     }
 
     // HA draws focus outside the button. Keep the ripple for press and hover without tinting the fill.
@@ -517,6 +564,13 @@ internal class ConfirmView(
                 return super.onStateChange(state.filterNot { it == android.R.attr.state_focused }.toIntArray())
             }
         }
+    }
+
+    override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
+        super.onLayout(changed, l, t, r, b)
+        // Like ha-dialog, round a half pixel of spare space down and to the right.
+        panel.offsetTopAndBottom((height - panel.height) and 1)
+        panel.offsetLeftAndRight((width - panel.width) and 1)
     }
 
     override fun dispatchDraw(canvas: Canvas) {
@@ -560,7 +614,6 @@ internal class ConfirmView(
 
     private companion object {
         const val WIDTH = 580f
-        const val RADIUS = 24f
         const val ENTER_SCALE = 0.94f
         const val ENTER_MS = 200L
         const val EXIT_MS = 180L

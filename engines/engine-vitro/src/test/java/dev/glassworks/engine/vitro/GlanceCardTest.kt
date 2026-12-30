@@ -83,6 +83,72 @@ class GlanceCardTest {
         return card
     }
 
+    /** `ha-card` has no `overflow: hidden`: a section's `rows` too few for the card don't cut its items (#4235). */
+    @Test fun aCardLowerThanItsItemsLetsThemRunOnPastItsEdge() {
+        val card = glance(""", "title": "Den"""")
+        val own = card.measuredHeight
+        val item = cells(card).first().height
+        assertFalse(card.contentSpills)
+        fun give(height: Int) {
+            card.measure(View.MeasureSpec.makeMeasureSpec(card.width, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY))
+            card.layout(0, 0, card.measuredWidth, card.measuredHeight)
+        }
+        give(own / 2)
+        assertTrue("runs on", card.contentSpills)
+        assertEquals("each item is as tall as before", item, cells(card).first().height)
+        assertFalse((card.getChildAt(0) as ViewGroup).clipChildren)
+        // The room under the items may go before anything shows past the edge.
+        give(own - 8)
+        assertFalse("fits again", card.contentSpills)
+        assertTrue((card.getChildAt(0) as ViewGroup).clipChildren)
+        give(own * 2)
+        assertFalse(card.contentSpills)
+    }
+
+    @Test fun eightColumnsStartANewRowAtTheNinthEntity() {
+        val entities = List(9) { """"switch.patio"""" }.joinToString(",", "[", "]")
+        val cells = icons(glance(""", "columns": 8""", entities, cssWidth = 480)).map { it.parent as View }
+        assertEquals(9, cells.size)
+        assertTrue(cells[7].left > cells[6].left)
+        assertTrue(cells[7].parent === cells[0].parent)
+        assertTrue(cells[8].parent !== cells[0].parent)
+        assertEquals(cells[0].left, cells[8].left)
+    }
+
+    /** What TalkBack reads for each item: its own name, or null when it reads the item's texts. */
+    private fun spoken(card: GlanceCardView) = cells(card).map { it.createAccessibilityNodeInfo().contentDescription?.toString() }
+
+    private fun cells(card: GlanceCardView) = (card.getChildAt(0) as ViewGroup).let { root ->
+        val grid = root.getChildAt(root.childCount - 1) as ViewGroup
+        (0 until grid.childCount).flatMap { r -> (grid.getChildAt(r) as ViewGroup).let { row -> (0 until row.childCount).map(row::getChildAt) } }
+    }
+
+    @Test fun anItemWithoutItsNameOnScreenStillHasOneForTalkBack() {
+        val ctx = context()
+        val entities = """["light.kitchen", {"entity": "switch.patio", "name": "Heater"}, "sensor.living_temp"]"""
+        val icons = glance(""", "show_name": false, "show_state": false""", entities, ctx = ctx)
+        assertEquals(listOf("Kitchen Pendant", "Heater", "Living Room Temperature"), spoken(icons))
+        // The state on screen is read too, not hidden behind the name.
+        val states = glance(""", "show_name": false""", entities, ctx = ctx)
+        assertEquals(listOf("Kitchen Pendant, On", "Heater, On", "Living Room Temperature, 21.4\u00A0°C"), spoken(states))
+        assertEquals("Kitchen Pendant, On", spoken(glance(""", "show_name": false, "show_icon": false""", entities, ctx = ctx)).first())
+        // Home Assistant renames the lamp and turns it off: read as it is now. A configured name stays.
+        ctx.store.putLocal(EntityState("light.kitchen", "off", mapOf("friendly_name" to "Island Pendant")))
+        ctx.store.putLocal(EntityState("switch.patio", "on", mapOf("friendly_name" to "Deck Heater")))
+        ShadowLooper.idleMainLooper()
+        assertEquals(listOf("Island Pendant", "Heater"), spoken(icons).take(2))
+        assertEquals("Island Pendant, Off", spoken(states).first())
+    }
+
+    @Test fun anItemThatShowsItsNameIsReadOnce() {
+        for (extra in listOf("", """, "show_state": false""", """, "show_icon": false""")) {
+            val card = glance(extra)
+            // No name of its own: TalkBack reads the texts in it.
+            assertEquals(extra, listOf(null, null), spoken(card))
+            assertEquals(extra, "Kitchen Pendant", texts(cells(card).first()).first().text.toString())
+        }
+    }
+
     /** The card's height inside its border (the glance card sets no padding of its own). */
     private fun GlanceCardView.content(): Int = measuredHeight - paddingTop - paddingBottom
 
@@ -90,6 +156,43 @@ class GlanceCardTest {
         is TextView -> listOf(v)
         is ViewGroup -> (0 until v.childCount).flatMap { texts(v.getChildAt(it)) }
         else -> emptyList()
+    }
+
+    private fun words(v: View) = texts(v).filter { it.visibility == View.VISIBLE }.map { it.text.toString() }
+
+    @Test
+    fun anItemHidesItsOwnStateAndSitsInTheMiddleOfItsRow() {
+        val card = glance(entities = """[{"entity": "light.kitchen", "show_state": false}, "switch.patio"]""")
+        val (without, with) = cells(card)
+        assertEquals(listOf("Kitchen Pendant"), words(without))
+        assertEquals(listOf("Patio Heater", "On"), words(with))
+        // `.entities { align-items: center }`: half of the 22.4 px line it doesn't have, at 1.5x.
+        assertEquals(17, without.top - with.top)
+        assertEquals("the row is as tall as ever", glance().content(), card.content())
+        assertEquals("a row without any state is a line shorter", glance(""", "show_state": false""").content(), glance(entities = """[{"entity": "light.kitchen", "show_state": false}]""").content())
+        // A `show_state` that isn't `false` is none.
+        assertEquals(listOf("Kitchen Pendant", "On"), words(glance(entities = """[{"entity": "light.kitchen", "show_state": 0}]""")))
+    }
+
+    @Test
+    fun anItemSaysHowLongAgoItChanged() {
+        val ctx = context()
+        fun put(state: String, ago: Long) = ctx.store.putLocal(EntityState("light.kitchen", state, mapOf("friendly_name" to "Kitchen"), lastChanged = (System.currentTimeMillis() - ago) / 1000.0))
+        put("on", 5 * 60_000L)
+        val card = glance(entities = """[{"entity": "light.kitchen", "show_last_changed": true}, {"entity": "light.kitchen", "show_last_changed": false}]""", ctx = ctx)
+        assertEquals(listOf(listOf("Kitchen", "5 minutes ago"), listOf("Kitchen", "On")), cells(card).map(::words))
+        put("off", 0L)
+        ShadowLooper.idleMainLooper()
+        assertEquals(listOf(listOf("Kitchen", "Now"), listOf("Kitchen", "Off")), cells(card).map(::words))
+    }
+
+    @Test
+    fun aMissingEntityIsNamedWhateverItsShowState() {
+        val ctx = context()
+        // Home Assistant has answered, without a light.hall.
+        ctx.store.markSnapshot(emptySet())
+        val card = glance(entities = """[{"entity": "light.hall", "show_state": false}, "switch.patio"]""", ctx = ctx)
+        assertEquals(listOf("Entity not found", "light.hall"), words(cells(card).first()))
     }
 
     @Test
@@ -523,7 +626,7 @@ class GlanceCardTest {
             host.setThemes(palette(value))
             val decision = reason(defaults)
             assertEquals(value, "glance", decision?.cardType)
-            assertEquals(value, "an unsupported theme color for a Glance icon", decision?.reason)
+            assertEquals(value, "an unsupported theme color for an icon", decision?.reason)
             assertEquals(value, "glance", reason("""[{"entity":"switch.patio","color":"var(--red-color)"}]""", "blue")?.cardType)
             assertNull(reason("""[{"entity":"switch.patio","color":"blue"}]"""))
         }
@@ -532,16 +635,30 @@ class GlanceCardTest {
     }
 
     @Test
-    fun glanceChecksTheThemeInheritedFromItsStackAndSkipsHiddenIcons() {
+    fun entitiesRowsHandAnUnresolvedThemeColorOnToo() {
         val host = VitroView(activity, EntityStore(), android.graphics.Color.BLACK)
-        host.setThemes(palette("color-mix(in srgb, blue 25%, red)").copy(defaultTheme = "default"))
-        fun route(show: Boolean) = host.fallbackDecision(LovelaceParser.parseView(0, JSONObject("""
-            {"cards":[{"type":"vertical-stack","theme":"palette","cards":[
-              {"type":"glance","color":"red","show_icon":$show,"entities":["switch.patio"]}
+        host.setThemes(palette("oklch(60% 0.2 30)"))
+        fun type(card: String) = host.fallbackDecision(LovelaceParser.parseView(0, JSONObject("""{"cards":[$card]}""")))?.cardType
+        assertEquals("entities", type("""{"type":"entities","color":"red","entities":["switch.patio"]}"""))
+        assertEquals("entities", type("""{"type":"entities","entities":["light.kitchen",{"entity":"switch.patio","color":"red"}]}"""))
+        assertEquals("entities", type("""{"type":"entities","entities":[{"type":"conditional","conditions":[],"row":{"entity":"switch.patio","color":"red"}}]}"""))
+        assertNull(type("""{"type":"entities","color":"blue","entities":["switch.patio"]}"""))
+    }
+
+    @Test
+    fun glanceChecksItsOwnThemeNotItsStacksAndSkipsHiddenIcons() {
+        val host = VitroView(activity, EntityStore(), android.graphics.Color.BLACK)
+        host.setThemes(palette("oklch(0.7 0.1 150)").copy(defaultTheme = "default"))
+        fun route(show: Boolean, stack: String = "default", own: String = "palette") = host.fallbackDecision(LovelaceParser.parseView(0, JSONObject("""
+            {"cards":[{"type":"vertical-stack","theme":"$stack","cards":[
+              {"type":"glance","theme":"$own","color":"red","show_icon":$show,"entities":["switch.patio"]}
             ]}]}
         """)))
+        assertNull("Home Assistant's stack has no theme", route(true, stack = "palette", own = "default"))
         assertEquals("glance", route(true)?.cardType)
         assertNull(route(false))
+        host.setThemes(palette("color-mix(in srgb, blue 25%, red)").copy(defaultTheme = "default"))
+        assertNull("a mix is one it reads", route(true))
     }
 
     @Test

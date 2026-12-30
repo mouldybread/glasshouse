@@ -39,6 +39,36 @@ class SvgPictureTest {
         assertEquals("near its edge, inside the circle", "#FFD54F", rgb(bmp.getPixel(100, 12)))
     }
 
+    /** AndroidSVG counts a text's width in whole units of the drawing: a label in a plan in mm sat up to half of one too far left (#2207). */
+    @Test @Config(sdk = [27, 29, 34]) fun anAnchoredTextIsWhereABrowserHasIt() {
+        fun ink(anchor: String, root: String = ""): Pair<Int, Int> {
+            val svg = """<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="600" viewBox="0 0 120 60"$root><text x="60" y="40" style="$anchor;font-size:5px">HIIIH</text></svg>""".toByteArray()
+            val b = SvgPicture.render(svg, svg.size, 1200, rootWidth = true, rootHeight = true)!!
+            val xs = (0 until b.width).filter { at -> (0 until b.height).any { y -> android.graphics.Color.alpha(b.getPixel(at, y)) > 127 } }
+            return xs.first() to xs.last() + 1
+        }
+        val (from, to) = ink("fill:#000")
+        val side = from - 600 // The letters are as far from both ends of the text.
+        val middle = ink("text-anchor:middle")
+        assertEquals("centered", 600f, (middle.first + middle.second) / 2f, 1f)
+        assertEquals("up to it", 600f - side, ink("text-anchor:end").second.toFloat(), 1.5f)
+        assertEquals("as wide as it was", (to - from).toFloat(), (middle.second - middle.first).toFloat(), 1f)
+        assertEquals("from the root's style", ink("text-anchor:end"), ink("fill:#000", root = """ style="text-anchor:end""""))
+    }
+
+    /** In a card's box: its px, stretched to them as a browser does, so an edge on a px stays sharp (#2207). */
+    @Test fun itIsDrawnAtTheSizeItIsShownAt() {
+        val svg = """<svg xmlns="http://www.w3.org/2000/svg" width="100" height="50"><rect width="100" height="50" fill="#ffffff"/><rect y="25" width="50" height="25" fill="#000000"/></svg>""".toByteArray()
+        val b = SvgPicture.render(svg, svg.size, 720, rootWidth = true, rootHeight = true, box = dev.glassworks.engine.vitro.ui.PictureBox(300, 150, true, 1440))!!
+        assertEquals(300 to 150, b.width to b.height)
+        assertEquals(listOf(-1, 0xFF000000.toInt()), listOf(b.getPixel(10, 74), b.getPixel(10, 75)))
+        assertEquals(listOf(0xFF000000.toInt(), -1), listOf(b.getPixel(149, 100), b.getPixel(150, 100)))
+        val taller = SvgPicture.render(svg, svg.size, 720, rootWidth = true, rootHeight = true, box = dev.glassworks.engine.vitro.ui.PictureBox(299, 150, true, 1440))!!
+        assertEquals(299 to 150, taller.width to taller.height)
+        assertEquals("to the last px", 0xFF000000.toInt(), taller.getPixel(10, 149))
+        assertEquals("by its own shape", 2f, dev.glassworks.engine.vitro.ui.VitroImageCache.ratioOf(taller), 0f)
+    }
+
     @Test fun aPictureTakesItsOwnShapeAsTheImgDoes() {
         // Its width and height; else its viewBox's; else the replaced element's 2:1.
         assertEquals(100, draw("""<svg xmlns="http://www.w3.org/2000/svg" width="400" height="200"><rect width="400" height="200" fill="red"/></svg>""").height)
@@ -55,6 +85,19 @@ class SvgPictureTest {
           <use xlink:href="#r" clip-path="url(#c)"/></svg>""")
         assertEquals("inside the clip: the used rect", "#1A73E8", rgb(bmp.getPixel(40, 100)))
         assertEquals("outside it: nothing", 0, Color.alpha(bmp.getPixel(160, 100)))
+    }
+
+    /** Up to Android 11 a path of one `addRect` box is drawn in whole units of the picture (#4248). AndroidSVG draws its boxes by lines. */
+    @Test
+    @Config(sdk = [29, 34])
+    fun aBoxWithFractionsIsDrawnAndClipsWhereItSays() {
+        val box = """x="0.5" y="0.5" width="1" height="1""""
+        val drawn = draw("""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 2 2"><rect $box fill="#ff0000"/></svg>""")
+        val clipped = draw("""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 2 2"><defs><clipPath id="c"><rect $box/></clipPath></defs><circle cx="1" cy="1" r="3" fill="#ff0000" clip-path="url(#c)"/></svg>""")
+        for ((name, bmp) in listOf("drawn" to drawn, "clipped" to clipped)) {
+            for (at in listOf(54, 100, 145)) assertEquals("$name: inside, $at", "#FF0000", rgb(bmp.getPixel(at, at)))
+            for (at in listOf(44, 156)) assertEquals("$name: outside, $at", 0, Color.alpha(bmp.getPixel(at, at)))
+        }
     }
 
     @Test fun aStyleSheetOfClassesIsApplied() {
@@ -77,6 +120,7 @@ class SvgPictureTest {
         assertEquals("a script", SvgPicture.unsupported("""$svg<rect onclick="go()"/></svg>"""))
         assertEquals("an external reference", SvgPicture.unsupported("""$svg<use href="https://example.com/a.svg#x"/></svg>"""))
         assertEquals("an external reference", SvgPicture.unsupported("""$svg<rect fill="url(other.svg#g)"/></svg>"""))
+        assertEquals("an external reference", SvgPicture.unsupported("""$svg<rect fill="UrL(other.svg#g)"/></svg>"""))
         assertEquals("letter or word spacing", SvgPicture.unsupported("""$svg<text letter-spacing="2">Hi</text></svg>"""))
         assertEquals("a style rule on an element type with a class or state (`g.bars rect`)", SvgPicture.unsupported("""$svg<style>g.bars rect { fill: grey; }</style></svg>"""))
         assertEquals("a style rule on an element type with a class or state (`g.bars rect`)", SvgPicture.unsupported("""$svg<style>rect:first-child { fill: red; }</style></svg>"""))

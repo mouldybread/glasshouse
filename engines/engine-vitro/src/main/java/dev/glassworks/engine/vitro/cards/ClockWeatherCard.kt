@@ -25,13 +25,20 @@ import dev.glassworks.engine.vitro.data.ForecastDay
 import dev.glassworks.engine.vitro.data.HaLocale
 import dev.glassworks.engine.vitro.model.ActionConfig
 import dev.glassworks.engine.vitro.model.CardConfig
+import dev.glassworks.engine.vitro.ui.Attention
 import dev.glassworks.engine.vitro.ui.CardSurface
+import dev.glassworks.engine.vitro.ui.CssColumn
+import dev.glassworks.engine.vitro.ui.ExactHeight
+import dev.glassworks.engine.vitro.ui.ExactOrigin
 import dev.glassworks.engine.vitro.ui.GeckoCutText
 import dev.glassworks.engine.vitro.ui.HaErrorSeverity
 import dev.glassworks.engine.vitro.ui.MdiIconView
 import dev.glassworks.engine.vitro.ui.MirrorLinearLayout
+import dev.glassworks.engine.vitro.ui.INK_FREE
 import dev.glassworks.engine.vitro.ui.VitroCardContext
-import dev.glassworks.engine.vitro.ui.cssTypeface
+import dev.glassworks.engine.vitro.ui.cssRow
+import dev.glassworks.engine.vitro.ui.showInkPast
+import dev.glassworks.engine.vitro.ui.whileShown
 import dev.glassworks.engine.vitro.ui.errorCardContent
 import dev.glassworks.engine.vitro.ui.pageRtl
 import dev.glassworks.engine.vitro.ui.rtlByHand
@@ -50,7 +57,7 @@ import kotlin.math.roundToInt
  * Icons are the static Meteocons the card bundles ([MeteoconSvg]). The clock ticks on the minute while the card shows
  * ([tick]), stopped on detach, when hidden and while the card waits.
  */
-class ClockWeatherCardView(ctx: VitroCardContext, private val config: CardConfig) : CardSurface(ctx) {
+class ClockWeatherCardView(ctx: VitroCardContext, private val config: CardConfig) : CardSurface(ctx), ExactHeight {
     internal val model = ClockWeatherCardModel(config.raw, HaLocale.current, ctx.haConfig())
     internal val text = ctx.theme.primaryTextColor
     internal val rem = 14f
@@ -63,10 +70,10 @@ class ClockWeatherCardView(ctx: VitroCardContext, private val config: CardConfig
     /** The header temperature's unit: `${temperature}${unit}` is two text nodes in HA's segment, read as two runs. */
     internal val temperatureUnitView: TextView
     internal val conditionView: TextView
-    private val headerIcon = MeteoconView(ctx.context)
+    private val headerIcon = MeteoconView(ctx.context) { paused || ctx.scope.lookOnly }
     private val header: HeaderGrid?
-    private val stripSection = LinearLayout(ctx.context).apply { orientation = LinearLayout.VERTICAL }
-    private val listSection = LinearLayout(ctx.context).apply { orientation = LinearLayout.VERTICAL; clipChildren = false }
+    private val stripSection = CssColumn(ctx.context)
+    private val listSection = CssColumn(ctx.context).apply { clipChildren = false }
     private val content: LinearLayout
 
     /** Forecast lists by type, as the subscriptions last pushed them; absent until the first push. */
@@ -164,25 +171,28 @@ class ClockWeatherCardView(ctx: VitroCardContext, private val config: CardConfig
     /** Each box's height before rounding ([ExactHeights]), for the list's rows. */
     internal val exacts = ExactHeights { it is SpaceBetween }
     private lateinit var column: LinearLayout
+    override val exactHeightPx: Float
+        get() = paddingTop + paddingBottom + exacts.of(column) + (header?.takeIf { entityError == null }?.heightPerPx ?: 0f) * ((ExactOrigin.exactWidthOf(this) ?: measuredWidth.toFloat()) - measuredWidth)
 
     init {
-        val col = LinearLayout(ctx.context).apply { orientation = LinearLayout.VERTICAL; clipChildren = false }
+        val col = CssColumn(ctx.context).apply { clipChildren = false }
         column = col
         model.title?.let { t ->
             // `h1.card-header { padding-bottom: 0 }`, then the content 8 px up with no top padding.
-            col.addView(cssBlockText(ctx, 24f, text).apply {
+            col.addView(cssBlockText(ctx.headerText(), ctx.titleSize(), ctx.titleColor(text)).apply {
+                tag = CARD_TITLE
                 this.text = t
                 setCssLetterSpacing(-0.012f)
                 setPadding(ctx.px(16f), ctx.px(20f), ctx.px(16f), 0)
-                lineBox(ctx, this, 24f, 1.2f)
+                lineBox(ctx, this, ctx.titleSize(), 1.2f, gecko = true)
+                exacts.setLines(this, 1.2f * textSize)
             }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         }
-        content = LinearLayout(ctx.context).apply {
-            orientation = LinearLayout.VERTICAL
+        content = CssColumn(ctx.context).apply {
             clipChildren = false
-            setPadding(ctx.px(16f), if (model.title != null) 0 else ctx.px(16f), ctx.px(16f), ctx.px(16f))
+            cssPadding(ctx, ctx.px(16f), if (model.title != null) 0f else 16f, ctx.px(16f), 16f)
         }
-        col.addView(content, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { if (model.title != null) topMargin = -ctx.px(8f) })
+        col.addView(content, ctx.cssRow(MATCH_PARENT, top = if (model.title != null) -8f else 0f))
         temperatureView = segment(rem).apply { ellipsize = TextUtils.TruncateAt.END }
         temperatureUnitView = segment(rem).apply { ellipsize = TextUtils.TruncateAt.END }
         conditionView = segment(rem).apply { ellipsize = TextUtils.TruncateAt.END }
@@ -198,7 +208,7 @@ class ClockWeatherCardView(ctx: VitroCardContext, private val config: CardConfig
         if (!model.listHide) content.addView(listSection, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         addView(col, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
 
-        val tap = config.raw.optJSONObject("tap_action")?.let { ActionConfig.parse(it, "none") } ?: ActionConfig("more-info")
+        val tap = config.raw.optJSONObject("tap_action")?.let { ActionConfig.parse(it) } ?: ActionConfig("more-info")
         if (tap.action != "none") {
             isClickable = true
             setGuardedClickListener { ctx.performAction(tap, model.entity) }
@@ -213,62 +223,20 @@ class ClockWeatherCardView(ctx: VitroCardContext, private val config: CardConfig
     internal fun em(css: Float): Int = ctx.px(css * ctx.theme.fontScale)
 
     /** [lineBox], its line's exact height recorded. */
-    internal fun lined(tv: TextView, size: Float, lineHeight: Float) {
+    internal fun lined(tv: TextView, size: Float, lineHeight: Float, inkEm: Float? = null) {
+        tv.showInkPast(if (inkEm == null) INK_FREE else em(inkEm * size))
         lineBox(ctx, tv, size, lineHeight)
         exacts.set(tv, lineHeight * size * ctx.theme.fontScale * ctx.dp)
     }
 
-    /**
-     * An `ha-icon` of [name] at `--mdc-icon-size: 1em` in a 14 px line of [weight]: blockified, its `ha-svg-icon` is an
-     * inline box at `vertical-align: middle`, so its line is the 14 px strut (half-leading below zero) and the icon's
-     * box, its middle half an x-height over the baseline: taller than 14 px (about 15 at Roboto's metrics). The box is
-     * that line, the icon where it sits in it. The header's thermometer and calendar rows are that tall, as the
-     * strip's sunrise arrow is; the device run's w150 header was 2 px short with 14 px rows.
-     */
-    private fun iconLine(name: String, weight: Int): IconLine {
-        val probe = segment(rem, weight)
-        val fm = probe.paint.fontMetrics
-        // The x-height from the glyph's outline, in float px: getTextBounds rounds the ink to whole px, a third of a px
-        // off at 21 px, and the line (and the header's height at w150) with it.
-        val xHeight = android.graphics.Path().also { probe.paint.getTextPath("x", 0, 1, 0f, 0f, it) }
-            .let { path -> android.graphics.RectF().also { r -> @Suppress("DEPRECATION") path.computeBounds(r, true) } }.let { -it.top }
-        val size = probe.textSize
-        val iconTop = -(xHeight + size) / 2f
-        fun heightAt(top: Float) = size + kotlin.math.abs(top - iconTop)
-        // Android's header rows still need room for the actual font. The forecast below them
-        // uses Gecko's running sum, which splits the leading around whole-pixel font metrics.
-        val strutTop = fm.ascent - (size - (fm.descent - fm.ascent)) / 2f
-        val lineH = heightAt(strutTop)
-        return IconLine(lineH).apply {
-            exacts.set(this, heightAt(-CssLineBoxSpan.geckoAbove(-fm.ascent, fm.descent, size, size)))
-            addView(MdiIconView(ctx.context).apply { setIcon(name, text) },
-                android.widget.FrameLayout.LayoutParams(size.roundToInt(), size.roundToInt()).apply { topMargin = (iconTop - min(strutTop, iconTop)).roundToInt() })
-            // Its height rounded; in the header the rows' edges are rounded at their exact running sum (HeaderGrid).
-            layoutParams = LinearLayout.LayoutParams(size.roundToInt(), lineH.roundToInt())
-        }
-    }
-
-    private inner class IconLine(val lineHeight: Float) : android.widget.FrameLayout(ctx.context)
+    private fun iconLine(name: String, weight: Int) = iconLine(ctx, segment(rem, weight), name, text, exacts)
 
     internal fun segment(size: Float, weight: Int = 400): TextView = cssText(ctx, size, text, weight).apply {
         maxLines = 1
         includeFontPadding = false
     }
 
-    /**
-     * A run the card never cuts (`.label`, `.temperature-low`, the list's temperatures: no `overflow` or
-     * `text-overflow` of their own): one line, its own width, never ellipsized. [segment]'s text is cut where
-     * GeckoView would cut it, which dropped the "C" of a strip's "12°C" on the device (its advances there are wider
-     * than Android's by a fraction of a pixel).
-     */
-    internal fun whole(size: Float, weight: Int = 400): TextView = TextView(ctx.context).apply {
-        setTextSize(android.util.TypedValue.COMPLEX_UNIT_DIP, size * ctx.theme.fontScale)
-        setTextColor(this@ClockWeatherCardView.text)
-        cssTypeface = dev.glassworks.engine.vitro.ui.VitroFonts.typeface(ctx.context, weight, size)
-        includeFontPadding = false
-        maxLines = 1
-        setHorizontallyScrolling(true)
-    }
+    internal fun whole(size: Float, weight: Int = 400): TextView = wholeText(ctx, size, text, weight)
 
     /** `_sourceForecastType`: the type itself when the entity supports it, else for daily a twice-daily or hourly one. */
     private fun sourceType(type: String): String? {
@@ -316,7 +284,7 @@ class ClockWeatherCardView(ctx: VitroCardContext, private val config: CardConfig
             }
         }
         val msg = org.json.JSONObject().put("type", "weather/subscribe_forecast").put("entity_id", model.entity).put("forecast_type", source)
-        handle = ctx.subscribeWs(msg, { ev -> loaded(ForecastDay.parseList(ev.optJSONArray("forecast")).filter { EntityStoreIso.valid(it.datetime) }, false) }, { loaded(emptyList(), true) })
+        handle = ctx.whileShown.subscribeWs(msg, { ev -> loaded(ForecastDay.parseList(ev.optJSONArray("forecast")).filter { EntityStoreIso.valid(it.datetime) }, false) }, { loaded(emptyList(), true) })
         forecastSubs[type] = handle
         subscribedSource[type] = source
     }
@@ -363,8 +331,16 @@ class ClockWeatherCardView(ctx: VitroCardContext, private val config: CardConfig
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
+        Attention.here()
         running = true
         redraw("attach")
+    }
+
+    // The screen on, or the dashboard back in front: somebody is there. The card says so and not its icons, which it makes
+    // again as the temperature changes with nobody there.
+    override fun onWindowVisibilityChanged(visibility: Int) {
+        super.onWindowVisibilityChanged(visibility)
+        if (visibility == VISIBLE) Attention.here()
     }
 
     override fun onDetachedFromWindow() {
@@ -391,6 +367,15 @@ class ClockWeatherCardView(ctx: VitroCardContext, private val config: CardConfig
     override fun onPausedChanged(paused: Boolean) {
         if (!running) return
         if (!paused) redraw("resume") else schedule()
+        if (!paused) {
+            if (!waitedOutOfSight) Attention.here()
+            restartIcons(this)
+        }
+    }
+
+    /** An animated icon asks for no frame while the card is paused. */
+    private fun restartIcons(v: View) {
+        if (v is MeteoconView) v.start() else if (v is ViewGroup) for (i in 0 until v.childCount) restartIcons(v.getChildAt(i))
     }
 
     /** Whether the minute timer is waiting to fire (tests). */
@@ -424,15 +409,15 @@ class ClockWeatherCardView(ctx: VitroCardContext, private val config: CardConfig
         }
         val night = model.isNight(sun)
         if (header != null) {
-            headerIcon.set(model.headerIconType, ClockWeatherCardModel.iconFile(weather?.state.orEmpty(), night))
+            headerIcon.set(model.headerIconType, ClockWeatherCardModel.iconFile(weather?.state.orEmpty(), night), model.headerAnimated)
             val temperature = model.currentTemperature(weather)
             temperatureView.text = temperature?.let { model.formatTemperature(it, model.headerRound) }.orEmpty()
             temperatureUnitView.text = if (temperature == null) "" else model.temperatureUnit
             conditionView.text = model.conditionText(weather, sun).orEmpty()
             timeView.text = model.time(now)
             dateView.text = model.date(now)
-            listOf(temperatureView, temperatureUnitView, conditionView, dateView).forEach { lined(it, rem, 1f) }
-            lined(timeView, clockSize, 1f)
+            listOf(temperatureView, temperatureUnitView, conditionView, dateView).forEach { lined(it, rem, 1f, HEADER_INK) }
+            lined(timeView, clockSize, 1f, HEADER_INK)
             header.requestLayout()
         }
         subscribe(model.stripType, !model.stripHide)
@@ -449,7 +434,7 @@ class ClockWeatherCardView(ctx: VitroCardContext, private val config: CardConfig
         visibility = if (content.indexOfChild(section) == 0) GONE else VISIBLE
     }
 
-    private fun dividerParams() = LinearLayout.LayoutParams(MATCH_PARENT, max(1, ctx.px(1f))).apply { topMargin = ctx.px(2f); bottomMargin = ctx.px(2f) }
+    private fun dividerParams() = ctx.cssRow(MATCH_PARENT, top = 2f, bottom = 2f).apply { height = max(1, ctx.px(1f)) }
 
     private fun warning(section: LinearLayout, message: String) {
         section.removeAllViews()
@@ -479,9 +464,10 @@ class ClockWeatherCardView(ctx: VitroCardContext, private val config: CardConfig
         else items.forEachIndexed { i, item -> stripRow.addView(stripItem(item, i == 0, i == items.lastIndex)) }
     }
 
-    private fun stripItem(item: ClockWeatherCardModel.StripItem, first: Boolean, last: Boolean): View = LinearLayout(ctx.context).apply {
-        orientation = LinearLayout.VERTICAL
+    private fun stripItem(item: ClockWeatherCardModel.StripItem, first: Boolean, last: Boolean): View = CssColumn(ctx.context).apply {
         gravity = Gravity.CENTER_HORIZONTAL
+        clipChildren = false
+        clipToPadding = false
         // `padding: 4px 7px` around a 40 px icon (54 CSS px = 81 px at 1.5x). Rounding the 14 px total instead of
         // truncating each 7 px side avoids an 80 px pitch that drifts 1 px per item in `w324/rtl-he-clock-weather`.
         val halfPad = ctx.px(7f)
@@ -489,8 +475,9 @@ class ClockWeatherCardView(ctx: VitroCardContext, private val config: CardConfig
         val padStart = if (first) 0 else halfPad
         val padEnd = if (last) 0 else otherPad
         minimumWidth = ((40f + (if (first) 0f else 7f) + (if (last) 0f else 7f)) * ctx.dp).roundToInt()
-        if (rtlByHand(this@ClockWeatherCardView)) setPadding(padEnd, ctx.px(4f), padStart, ctx.px(4f))
-        else setPaddingRelative(padStart, ctx.px(4f), padEnd, ctx.px(4f))
+        cssPadding(ctx, 0, 4f, 0, 4f)
+        if (rtlByHand(this@ClockWeatherCardView)) setPadding(padEnd, paddingTop, padStart, paddingBottom)
+        else setPaddingRelative(padStart, paddingTop, padEnd, paddingBottom)
         // `.time`: 0.8em at 70 %, at most 5em wide, cut with an ellipsis. Every child is its own width, centered
         // (`align-items: center`): a vertical LinearLayout leaves a match-parent child out of its own width and then
         // fits it to the others', which cut "11:00 AM" to "11:00 …" and the "C" off a daily strip's "14.7°C".
@@ -501,8 +488,8 @@ class ClockWeatherCardView(ctx: VitroCardContext, private val config: CardConfig
             ellipsize = TextUtils.TruncateAt.END
             lined(this, rem * 0.8f, 1f)
         }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
-        addView(MeteoconView(ctx.context).apply { set(model.stripIconType, ClockWeatherCardModel.iconFile(item.condition, item.isNight)) },
-            LinearLayout.LayoutParams(ctx.px(40f), ctx.px(40f)))
+        addView(MeteoconView(ctx.context, besideHeader = true) { paused || ctx.scope.lookOnly }.apply { set(model.stripIconType, ClockWeatherCardModel.iconFile(item.condition, item.isNight), model.stripAnimated) },
+            ctx.cssRow(ctx.px(40f), 40f))
         if (item.sunrise != null) {
             // `.label` (inline-flex, 14 px, line-height 1) holds an `ha-icon`: its line is taller than 14 px ([iconLine]).
             addView(iconLine(if (item.sunrise) "mdi:arrow-up" else "mdi:arrow-down", 500))
@@ -516,12 +503,12 @@ class ClockWeatherCardView(ctx: VitroCardContext, private val config: CardConfig
             // `<span class="temperature-low">${low}${unit}</span>`: two text nodes, read as two runs ("9.1", "°C").
             val pair = LinearLayout(ctx.context).apply {
                 orientation = LinearLayout.HORIZONTAL
-                alpha = 0.6f
+                clipChildren = false
                 for (part in listOf(low, model.temperatureUnit)) {
-                    addView(whole(rem * 0.8f).apply { text = part; lined(this, rem * 0.8f, 1f) }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
+                    addView(whole(rem * 0.8f).apply { text = part; alpha = 0.6f; lined(this, rem * 0.8f, 1f) }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
                 }
             }
-            addView(pair, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { topMargin = ctx.px(2f) })
+            addView(pair, ctx.cssRow(WRAP_CONTENT, top = 2f))
         }
         if (item.hasAttribute) {
             val size = rem * 0.72f
@@ -535,9 +522,9 @@ class ClockWeatherCardView(ctx: VitroCardContext, private val config: CardConfig
             }
             item.attribute?.let { v ->
                 row.addView(MdiIconView(ctx.context).apply { setIcon("mdi:water", color); exacts.set(this, size * ctx.theme.fontScale * ctx.dp) }, LinearLayout.LayoutParams(em(size), em(size)).apply { marginEnd = ctx.px(2f) })
-                row.addView(segment(size).apply { text = v; setTextColor(color); lined(this, size, 1f) })
+                row.addView(segment(size).apply { text = v; setTextColor(color); lined(this, size, 1f, 0f) })
             }
-            addView(row, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { topMargin = ctx.px(2f) })
+            addView(row, ctx.cssRow(WRAP_CONTENT, top = 2f))
         }
     }
 
@@ -570,13 +557,13 @@ class ClockWeatherCardView(ctx: VitroCardContext, private val config: CardConfig
      * the box by 16/96 of its width left, top and right and 14/96 below. The clock's font is `min(1em, 24cqi)`.
      */
     private inner class HeaderGrid : ViewGroup(ctx.context) {
-        private val details = LinearLayout(ctx.context).apply { orientation = LinearLayout.VERTICAL }
+        private val details = LinearLayout(ctx.context).apply { orientation = LinearLayout.VERTICAL; clipChildren = false }
         private val thermometer = iconLine("mdi:thermometer", 400)
         private val calendar = iconLine("mdi:calendar", 400)
-        private fun row(gravity: Int) = LinearLayout(ctx.context).apply { orientation = LinearLayout.HORIZONTAL; this.gravity = gravity or Gravity.CENTER_VERTICAL }
+        private fun row(gravity: Int) = LinearLayout(ctx.context).apply { clipChildren = false; orientation = LinearLayout.HORIZONTAL; this.gravity = gravity or Gravity.CENTER_VERTICAL }
         private val r2 = row(Gravity.CENTER_HORIZONTAL).apply { addView(timeView) }
         // The date's flex row: its calendar icon on the right in a right-to-left page (#3112).
-        private val r3 = MirrorLinearLayout(ctx.context).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_HORIZONTAL or Gravity.CENTER_VERTICAL }
+        private val r3 = MirrorLinearLayout(ctx.context).apply { clipChildren = false; orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_HORIZONTAL or Gravity.CENTER_VERTICAL }
 
         init {
             clipChildren = false
@@ -598,6 +585,10 @@ class ClockWeatherCardView(ctx: VitroCardContext, private val config: CardConfig
         private var detailsX = 0
         private var iconX = 0
 
+        /** What a px more of width adds to its height: `cqi` is of the exact width, not of the whole one it's measured at. */
+        var heightPerPx = 0f
+            private set
+
         override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
             val w = MeasureSpec.getSize(widthMeasureSpec)
             val cqi = w / ctx.dp / 100f
@@ -608,8 +599,8 @@ class ClockWeatherCardView(ctx: VitroCardContext, private val config: CardConfig
             if (size != timeSize) {
                 timeSize = size
                 clockSize = size
-                timeView.setTextSize(android.util.TypedValue.COMPLEX_UNIT_DIP, size * ctx.theme.fontScale)
-                lined(timeView, size, 1f)
+                timeView.pageTextSize(ctx, size)
+                lined(timeView, size, 1f, HEADER_INK)
             }
             // The rows' edges where Gecko rounds them: at their exact running sum (two ~22.6 px icon lines, 2 px gaps and
             // the clock's line, 42.48 px at w150), each edge once, not each box.
@@ -637,6 +628,8 @@ class ClockWeatherCardView(ctx: VitroCardContext, private val config: CardConfig
             detailsX = (2 * free + iconW + gap).roundToInt()
             setMeasuredDimension(w, max(iconH, details.measuredHeight))
             exacts.set(this, max(iconCss * 98f / 96f * ctx.dp, exacts.of(details)))
+            val byIcon = iconCss * 98f / 96f * ctx.dp >= exacts.of(details)
+            heightPerPx = if (byIcon && iconCss > 35 * cqi - 1e-3f) .35f * 98f / 96f else if (!byIcon && size < rem * 4) .24f * ctx.theme.fontScale else 0f
         }
 
         override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
@@ -666,6 +659,7 @@ class ClockWeatherCardView(ctx: VitroCardContext, private val config: CardConfig
         private val unit = temperatureUnitView
 
         init {
+            clipChildren = false
             addView(icon)
             addView(value)
             addView(unit)
@@ -783,7 +777,8 @@ internal fun snapped(out: RectF, l: Float, t: Float, r: Float, b: Float): RectF 
 
 internal object ClockWeatherCardSpec : CardSpec(
     type = "custom:clock-weather-card",
-    build = { ClockWeatherCardView(ctx, card) },
+    // Its `ha-card` has no height of its own set: in a slot with fixed rows it's as high as its content (#4233).
+    build = { OwnHeightSlot.of(ctx, card, ClockWeatherCardView(ctx, card)) },
     // getCardSize: estimateCardSize (src/utils/card-size.ts).
     masonry = MasonrySize.Static { ClockWeatherCardModel(raw, HaLocale.current, org.json.JSONObject()).cardSize() },
     // getGridOptions: 12 columns, at least 6.

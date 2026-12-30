@@ -12,42 +12,52 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import dev.glassworks.engine.vitro.data.HaDisplay
 import dev.glassworks.engine.vitro.data.HaEntityName
+import dev.glassworks.engine.vitro.energy.EnergyRequests
 import dev.glassworks.engine.vitro.model.CardConfig
+import dev.glassworks.engine.vitro.model.truthy
 import dev.glassworks.engine.vitro.model.truthyText
+import dev.glassworks.engine.vitro.panels.AskWhenBack
 import dev.glassworks.engine.vitro.ui.A11yRole
 import dev.glassworks.engine.vitro.ui.CardSurface
+import dev.glassworks.engine.vitro.ui.GeckoCutText
 import dev.glassworks.engine.vitro.ui.MdiIconView
 import dev.glassworks.engine.vitro.ui.MdiIcons
 import dev.glassworks.engine.vitro.ui.PausableTimer
 import dev.glassworks.engine.vitro.ui.VitroAccess
 import dev.glassworks.engine.vitro.ui.VitroCardContext
 import dev.glassworks.engine.vitro.ui.setGuardedClickListener
-import dev.glassworks.ui.Inter
+import dev.glassworks.engine.vitro.ui.whileShown
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Calendar
 import java.util.Locale
 import kotlin.math.max
 import dev.glassworks.engine.vitro.ui.HaGridSize
+import dev.glassworks.engine.vitro.ui.MirrorLinearLayout
 
 /**
  * HA's `statistic` card (`hui-statistic-card`): the entity card's layout (the name, 16 px medium and secondary, on a
  * 40 px line with the icon right of it; the value at 28 px with its unit at 16 px on one baseline) showing one
  * statistic of the entity or external statistic over its `period`: `recorder/statistic_during_period`'s `stat_type`
  * (`change`, `max`, `mean`, `min`), fetched again every five minutes. A blank value until it answers, `?` when it has
- * no value, HA's error in place of the card when the call fails. The card opens more-info, except for an external
+ * no value, HA's error in place of the card when the call fails. With `energy_date_selection` it's the statistic over the
+ * energy dashboard's period instead, read again with each of its updates ([EnergyFeed]). The card opens more-info, except for an external
  * statistic (an id with `:`).
  */
 class StatisticCardView(ctx: VitroCardContext, private val config: CardConfig) : CardSurface(ctx) {
     private val raw = config.raw
     private val statisticId = config.entity.orEmpty()
     private val external = ':' in statisticId
-    private val nameView = smallText(ctx, 16f, ctx.theme.secondaryTextColor, Inter.MEDIUM).apply { gravity = Gravity.CENTER_VERTICAL }
+    /** `--ha-font-size-l`, the name's and the unit's. */
+    private val largeCss = ctx.pageSize(PageSize.L)
+    private val nameView = smallText(ctx, largeCss, ctx.secondaryInk, ctx.pageWeight(PageWeight.MEDIUM)).apply { gravity = Gravity.CENTER_VERTICAL }
     private val iconView = MdiIconView(ctx.context)
-    private val valueView = smallText(ctx, 28f, ctx.theme.primaryTextColor)
-    private val unitView = smallText(ctx, 16f, ctx.theme.secondaryTextColor)
+    private val valueView = smallText(ctx, 28f, ctx.cardInk)
+    private val unitView = smallText(ctx, largeCss, ctx.secondaryInk)
     private val body = LinearLayout(ctx.context).apply { orientation = LinearLayout.VERTICAL }
-    private val error = smallText(ctx, 14f, ctx.theme.primaryTextColor).apply {
+    // On error HA returns ha-alert instead of ha-card. Its message inherits the host's color.
+    private fun alertInk() = ctx.scope.hostInk?.invoke() ?: ctx.theme.hostText
+    private val error = smallText(ctx, 14f, alertInk()).apply {
         maxLines = 3
         visibility = GONE
         val p = ctx.px(16f)
@@ -60,14 +70,39 @@ class StatisticCardView(ctx: VitroCardContext, private val config: CardConfig) :
         private set
     private var running = false
 
+    /** `energy_date_selection`: the energy collection's period, from its first data while the card follows it. */
+    private var energyPeriod: JSONObject? = null
+    private val energy = if (!truthy(raw.opt("energy_date_selection"))) null else EnergyFeed(ctx, EnergyFeed.key(ctx, config)) { d ->
+        guarded("energy") {
+            // The period's last day ends at 23:59:59.999, which `statistic_during_period` would read an hour short.
+            val end = d.end?.let { if (it % 1000 == 999L) it + 1 else it }
+            energyPeriod = if (end == null) null else JSONObject().put("start_time", EnergyRequests.isoString(d.start)).put("end_time", EnergyRequests.isoString(end))
+            fetch()
+            // An entity Home Assistant has no state for any more, or an answer that never came.
+            if (metadata == null && ctx.store[statisticId] == null) fetchMetadata()
+        }
+    }
+
     /**
      * The value is read again every five minutes while attached. It waits while the card does ([paused]), and reads at
      * once on resume if five minutes went by meanwhile.
      */
-    private val refetch = PausableTimer(ctx.main) { fetch(); scheduleRefetch() }
+    private val refetch = PausableTimer(ctx.main) {
+        // Hidden by its conditions: it reads as it shows again.
+        if (ctx.whileShown.now) fetch()
+        scheduleRefetch()
+    }
 
     init {
-        val header = LinearLayout(ctx.context).apply {
+        ctx.onColors(this) {
+            nameView.setTextColor(ctx.secondaryInk)
+            unitView.setTextColor(ctx.secondaryInk)
+            valueView.setTextColor(ctx.cardInk)
+            error.setTextColor(alertInk())
+            iconView.tintColor = ctx.iconInk
+        }
+        for (t in listOf(nameView, valueView, unitView)) (t as? GeckoCutText)?.pageParagraph = true
+        val header = MirrorLinearLayout(ctx.context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(ctx.px(16f), ctx.px(8f), ctx.px(16f), 0)
@@ -75,7 +110,7 @@ class StatisticCardView(ctx: VitroCardContext, private val config: CardConfig) :
             addView(iconView, LinearLayout.LayoutParams(ctx.px(24f), ctx.px(24f)))
         }
         body.addView(header, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
-        val info = LinearLayout(ctx.context).apply {
+        val info = MirrorLinearLayout(ctx.context).apply {
             orientation = LinearLayout.HORIZONTAL
             isBaselineAligned = true
             setPadding(ctx.px(16f), 0, ctx.px(16f), ctx.px(16f))
@@ -83,7 +118,7 @@ class StatisticCardView(ctx: VitroCardContext, private val config: CardConfig) :
             addView(unitView, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { marginStart = ctx.px(4f) })
         }
         lineBox(valueView, 28f)
-        lineBox(unitView, 16f)
+        lineBox(unitView, largeCss)
         // `ha-card { height: 100%; flex-direction: column; justify-content: space-between }`: in a taller slot (a
         // sections grid's two rows) the value sits at the bottom.
         body.addView(View(ctx.context), LinearLayout.LayoutParams(0, 0, 1f))
@@ -96,8 +131,12 @@ class StatisticCardView(ctx: VitroCardContext, private val config: CardConfig) :
             VitroAccess.role(this, A11yRole.BUTTON)
         }
         if (statisticId.isNotEmpty() && !external) observe(statisticId) { render() } else render()
-        fetchMetadata()
-        fetch()
+        // What HA's card names a statistic without a state by: on the energy period too, where whether it asks depends on
+        // which of its scripts came first. The statistic itself is read there once the collection has its period.
+        if (energy == null || external) renewing { ctx.whileShown.eachTime { if (metadata == null) fetchMetadata() } }
+        // Read again each time it's back on the page too (a layout that moved the card), as HA does on reconnect.
+        if (energy == null) renewing { ctx.whileShown.eachTime(::fetch) }
+        renewing { { back.cancel() } }
     }
 
     private fun lineBox(tv: TextView, cssPx: Float) {
@@ -108,6 +147,7 @@ class StatisticCardView(ctx: VitroCardContext, private val config: CardConfig) :
 
     /** The `period` HA sends: the config's object, else `{calendar: {period: month}}` when it has none. */
     internal fun periodFields(msg: JSONObject) {
+        energyPeriod?.let { return msg.put("fixed_period", it).let { } }
         val period = raw.optJSONObject("period") ?: JSONObject().put("calendar", JSONObject().put("period", "month"))
         period.optJSONObject("fixed_period")?.let { fp ->
             msg.put("fixed_period", JSONObject().apply {
@@ -135,11 +175,14 @@ class StatisticCardView(ctx: VitroCardContext, private val config: CardConfig) :
         val msg = JSONObject().put("type", "recorder/statistic_during_period").put("statistic_id", statisticId)
         periodFields(msg)
         val generation = ++fetchGeneration
+        val epoch = ctx.haConnectionEpoch()
         ctx.callWs(msg) { ok, result, err ->
             ctx.main.post {
                 if (generation != fetchGeneration) return@post
                 if (!ok) {
-                    showError(err?.optString("message", "").orEmpty().ifEmpty { "Unknown error" })
+                    // No connection: the value it has stays, and it's read again once there is one.
+                    if (err == null || AskWhenBack.isLost(err)) return@post back.begin(epoch, ::readAgain)
+                    showError(err.optString("message", "").ifEmpty { "Unknown error" })
                     return@post
                 }
                 val stats = result as? JSONObject
@@ -154,12 +197,26 @@ class StatisticCardView(ctx: VitroCardContext, private val config: CardConfig) :
         }
     }
 
+    /** A read the connection didn't let through waits here for the next one. */
+    private val back = AskWhenBack(ctx)
+
+    /** Hidden by its conditions, it reads as it shows. */
+    private fun readAgain() {
+        if (!ctx.whileShown.now) return
+        fetch()
+        if (metadata == null) fetchMetadata()
+    }
+
     private fun fetchMetadata() {
         if (statisticId.isEmpty()) return
         val msg = JSONObject().put("type", "recorder/get_statistics_metadata").put("statistic_ids", JSONArray().put(statisticId))
-        ctx.callWs(msg) { ok, result, _ ->
+        val epoch = ctx.haConnectionEpoch()
+        ctx.callWs(msg) { ok, result, err ->
             ctx.main.post {
-                if (!ok) return@post
+                if (!ok) {
+                    if (err == null || AskWhenBack.isLost(err)) back.begin(epoch, ::readAgain)
+                    return@post
+                }
                 metadata = (result as? JSONArray)?.optJSONObject(0)
                 render()
             }
@@ -185,7 +242,7 @@ class StatisticCardView(ctx: VitroCardContext, private val config: CardConfig) :
         // card sets an icon, and its `.icon` box then has no width: the name takes the whole header (a statistic whose
         // entity HA removed shows "Average today" where a 24 px gap would cut it).
         iconView.visibility = if (s == null && config.icon == null) GONE else VISIBLE
-        iconView.setIcon(MdiIcons.resolveIconName(config.icon, s), ctx.theme.stateIconColor)
+        iconView.setIcon(MdiIcons.resolveIconName(config.icon, s), ctx.iconInk)
         valueView.text = when (val v = value) {
             null -> ""
             // `formatNumber(value, locale, getNumberFormatOptions(undefined, entity))`: the user's number format and
@@ -203,7 +260,7 @@ class StatisticCardView(ctx: VitroCardContext, private val config: CardConfig) :
     }
 
     private fun scheduleRefetch() {
-        if (running) refetch.schedule(5 * 60_000L) else refetch.cancel()
+        if (running && energy == null) refetch.schedule(5 * 60_000L) else refetch.cancel()
     }
 
     /** Whether the next read is posted (tests: nothing is while the card waits). */
@@ -214,21 +271,36 @@ class StatisticCardView(ctx: VitroCardContext, private val config: CardConfig) :
         refetch.setPaused(paused)
     }
 
-    /** Attached before: a later attach (a layout that moved the card) fetches again, as HA does on reconnect. */
-    private var attachedBefore = false
-
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
         running = true
         refetch.setPaused(paused)
-        if (attachedBefore) fetch()
-        attachedBefore = true
         scheduleRefetch()
+        followEnergy()
+    }
+
+    override fun onVisibilityChanged(changedView: View, visibility: Int) {
+        super.onVisibilityChanged(changedView, visibility)
+        followEnergy()
+    }
+
+    override fun onCardFailed() {
+        super.onCardFailed()
+        followEnergy()
+    }
+
+    private fun followEnergy() {
+        if (energy == null) return
+        if (running && failure == null && isShown) energy.start() else {
+            energy.stop()
+            energyPeriod = null
+        }
     }
 
     override fun onDetachedFromWindow() {
         running = false
         refetch.cancel()
+        followEnergy()
         super.onDetachedFromWindow()
     }
 }
@@ -239,9 +311,11 @@ class StatisticCardView(ctx: VitroCardContext, private val config: CardConfig) :
 
 internal object StatisticCardSpec : CardSpec(
     type = "statistic",
-    build = { SmallCardConfigs.statisticError(card)?.let { HaErrorCardView(ctx, it) } ?: StatisticCardView(ctx, card) },
+    configError = { SmallCardConfigs.statisticError(raw, entity) },
+    build = { StatisticCardView(ctx, card) },
     masonry = MasonrySize.Static { 2 + (if (has("footer")) 3 else 0) },
-    // hui-statistic-card: 6 columns, 2 rows.
+    // hui-statistic-card: 6 columns, 2 rows, and never less.
     gridDefaults = { HaGridSize(6, 2) },
+    gridMinimums = { HaGridSize(6, 2) },
     fullHeight = true,
 )

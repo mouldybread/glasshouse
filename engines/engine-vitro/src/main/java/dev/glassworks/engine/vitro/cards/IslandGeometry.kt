@@ -12,6 +12,7 @@ import android.widget.FrameLayout
 import android.widget.ScrollView
 import dev.glassworks.engine.vitro.ui.HaGridLayout
 import dev.glassworks.engine.vitro.ui.VitroView
+import dev.glassworks.engine.vitro.ui.displayHeightPx
 import org.json.JSONObject
 
 /**
@@ -33,7 +34,8 @@ internal object IslandGeometry {
     /**
      * How far below [view] the view it scrolls in reaches, device px: as far as the page's view may go
      * (`overflowBottomPx`). In a scrolling view that is the bottom of what it scrolls, not of the screen, so the reach
-     * doesn't change as it scrolls; elsewhere the dashboard's own bottom. 0 before the island is laid out in a window.
+     * doesn't change as it scrolls; elsewhere the dashboard's own bottom. A dashboard view makes what it scrolls as tall as its
+     * cards need ([dev.glassworks.engine.vitro.ui.ReachingScrollView]). 0 before the island is laid out in a window.
      */
     fun roomBelow(view: View): Int {
         if (!view.isAttachedToWindow || view.height <= 0) return 0
@@ -92,18 +94,32 @@ internal object IslandGeometry {
         }
     }
 
-    /**
-     * The `backdrop` place message telling the page where [view] sits on the view's background (offset from the view's
-     * top-left corner and the view's size, in CSS px), or null if no root view is available.
-     */
-    fun placeMessageFor(view: View, dp: Float): JSONObject? {
-        val root = generateSequence(view.parent) { it.parent }.firstOrNull { it is VitroView } as? View
-            ?: view.rootView ?: return null
-        val mine = IntArray(2)
-        val its = IntArray(2)
-        view.getLocationInWindow(mine)
-        root.getLocationInWindow(its)
-        return WebIslandBridge.placeMessage(mine[0] - its[0], mine[1] - its[1], root.width, root.height, dp)
+    /** A page's backdrop follows the view. Compare device pixels before building a bridge message on pre-draw. */
+    class Place {
+        private val mine = IntArray(2)
+        private val its = IntArray(2)
+        private var x = 0
+        private var y = 0
+        private var width = 0
+        private var height = 0
+        private var density = Float.NaN
+
+        fun changed(view: View, dp: Float): JSONObject? {
+            var parent = view.parent
+            while (parent != null && parent !is VitroView) parent = parent.parent
+            val root = parent as? VitroView ?: view.rootView ?: return null
+            view.getLocationInWindow(mine)
+            root.getLocationInWindow(its)
+            val dx = mine[0] - its[0]
+            val dy = mine[1] - its[1]
+            if (dx == x && dy == y && width == root.width && height == root.height && density == dp) return null
+            x = dx
+            y = dy
+            width = root.width
+            height = root.height
+            density = dp
+            return WebIslandBridge.placeMessage(x, y, width, height, dp)
+        }
     }
 
     /**
@@ -115,7 +131,7 @@ internal object IslandGeometry {
      */
     fun islandHeightPx(context: Context, dp: Float, cssHeight: Double): Int {
         if (cssHeight <= 0) return 1
-        val screenCss = context.resources.displayMetrics.heightPixels / dp
+        val screenCss = context.resources.displayHeightPx / dp
         val cap = maxOf(WebIslandCardView.MIN_CAP_CSS.toFloat(), screenCss * WebIslandCardView.MAX_SCREENS).toInt()
         // To the nearest device pixel, as the browser places the next card under it: the page reports a fraction of a
         // CSS px (a 171.33 px card at density 1.5 is 257 px, not the 258 of 172).

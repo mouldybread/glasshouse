@@ -21,8 +21,11 @@ import android.view.View
 import android.view.accessibility.AccessibilityNodeInfo
 import dev.glassworks.engine.vitro.data.HaFormat
 import dev.glassworks.engine.vitro.ui.AdjustableAccess
+import dev.glassworks.engine.vitro.ui.DragControl
 import dev.glassworks.engine.vitro.ui.VitroAccess
+import dev.glassworks.engine.vitro.ui.MdiIconView
 import dev.glassworks.engine.vitro.ui.VitroCardContext
+import dev.glassworks.engine.vitro.ui.VitroImageCache
 import dev.glassworks.engine.vitro.ui.pageRtl
 import kotlin.math.max
 import kotlin.math.roundToInt
@@ -34,7 +37,7 @@ import kotlin.math.roundToInt
  * the track on both sides for the thumb. Letting go sends the value (`@change`), in the slider's own steps.
  */
 @SuppressLint("ViewConstructor")
-internal class MmpSlider(private val ctx: VitroCardContext, private val onCommit: (Double) -> Unit) : View(ctx.context) {
+internal class MmpSlider(private val ctx: VitroCardContext, private val onCommit: (Double) -> Unit) : View(ctx.context), DragControl {
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val rect = RectF()
     var track: Int = Color.GRAY
@@ -84,19 +87,20 @@ internal class MmpSlider(private val ctx: VitroCardContext, private val onCommit
         val right = width - inset
         val h = 4f * ctx.dp
         val cy = height / 2f
-        val alpha = if (disabled) 0x80 else 0xFF
+        // Muted (`?disabled`): fade the whole slider at once (CSS `opacity: 0.5`), so the track doesn't show through
+        // the knob or lighten the filled track (#4274).
+        val layer = if (disabled) canvas.saveLayerAlpha(0f, 0f, width.toFloat(), height.toFloat(), 0x80) else -1
         paint.color = track
-        paint.alpha = Color.alpha(track) * alpha / 255
         rect.set(left, cy - h / 2f, right, cy + h / 2f)
         canvas.drawRoundRect(rect, h / 2f, h / 2f, paint)
         val x = left + (right - left) * fraction
         paint.color = indicator
-        paint.alpha = Color.alpha(indicator) * alpha / 255
         rect.set(left, cy - h / 2f, x, cy + h / 2f)
         if (x > left) canvas.drawRoundRect(rect, h / 2f, h / 2f, paint)
         // Disabled (muted), GeckoView draws the thumb too, at the slider's half opacity (the device run's
         // mini-media-player-muted: Chromium hides it, which the host probe showed).
         canvas.drawCircle(x, cy, 8f * ctx.dp, paint)
+        if (layer >= 0) canvas.restoreToCount(layer)
     }
 
     private fun dragTo(x: Float) {
@@ -226,10 +230,11 @@ internal class MmpSlider(private val ctx: VitroCardContext, private val onCommit
  * `rgba(100,100,100,.15)` and the elapsed share in [fill] (`--mmp-accent-color`, or `--disabled-text-color` while not
  * playing). The card's rounded corners clip it (`.mmp__container { overflow: hidden; border-radius }`).
  */
-internal class MmpProgressBar(private val ctx: VitroCardContext) : View(ctx.context) {
+internal class MmpProgressBar(private val ctx: VitroCardContext) : View(ctx.context), DragControl {
+    override fun fingerAt(x: Float, y: Float) = DragControl.Finger.SLIDES.takeIf { onSeek != null && y >= height - strip }
+
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
-    private val clip = Path()
-    private val rect = RectF()
+    private val round = RoundClip(this)
     var heightCss = 6f
     var fill: Int = Color.RED
     var fraction = 0f
@@ -240,6 +245,8 @@ internal class MmpProgressBar(private val ctx: VitroCardContext) : View(ctx.cont
     var onSeek: ((Float) -> Unit)? = null
     /** The share under the finger while pressed, then null when the gesture ends. */
     var onPreview: ((Float?) -> Unit)? = null
+    /** How far up from its bottom it takes a finger, px. */
+    private val strip: Float get() = (heightCss + 10f) * ctx.dp
     private var seeking: Float? = null
         set(v) { if (field != v) { field = v; onPreview?.invoke(v) } }
 
@@ -259,7 +266,6 @@ internal class MmpProgressBar(private val ctx: VitroCardContext) : View(ctx.cont
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(event: MotionEvent): Boolean {
         val seek = onSeek ?: return false
-        val strip = (heightCss + 10f) * ctx.dp
         val f = if (width > 0) (event.x / width).coerceIn(0f, 1f) else 0f
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
@@ -287,20 +293,16 @@ internal class MmpProgressBar(private val ctx: VitroCardContext) : View(ctx.cont
         val w = width.toFloat()
         val bottom = height.toFloat()
         val h = heightCss * ctx.dp
-        clip.reset()
-        rect.set(0f, 0f, w, bottom)
-        clip.addRoundRect(rect, radiusPx, radiusPx, Path.Direction.CW)
         canvas.save()
-        canvas.clipPath(clip)
+        round.clip(canvas, radiusPx)
         paint.color = TRACK
         canvas.drawRect(0f, bottom - h, w, bottom, paint)
         paint.color = fill
-        // Seeking, the bar shows the position under the finger, 4 px taller (`.progress-bar.seeking`).
+        // Seeking, the bar shows the position under the finger. It stays as tall: the card never puts `.seeking` on it (#3850).
         val at = seeking ?: fraction
-        val bh = if (seeking != null) h + 4f * ctx.dp else h
         val fw = w * at.coerceIn(0f, 1f)
-        if (pageRtl(this)) canvas.drawRect(w - fw, bottom - bh, w, bottom, paint)
-        else canvas.drawRect(0f, bottom - bh, fw, bottom, paint)
+        if (pageRtl(this)) canvas.drawRect(w - fw, bottom - h, w, bottom, paint)
+        else canvas.drawRect(0f, bottom - h, fw, bottom, paint)
         canvas.restore()
     }
 
@@ -312,7 +314,8 @@ internal class MmpProgressBar(private val ctx: VitroCardContext) : View(ctx.cont
 /**
  * The card's background art (main.ts:240-276, style.ts:136-231): the picture `background-size: cover` (or `contain`
  * on black for `full-cover-fit`) over the whole card, under `rgba(0,0,0,.5)` with `artwork: cover`, and for the
- * full-cover kinds the player's `linear-gradient(to top, rgba(0,0,0,.5) 25%, transparent)` behind its controls.
+ * full-cover kinds the player's `linear-gradient(to top, rgba(0,0,0,.5) 25%, transparent)` behind its controls. Without art to
+ * show, the card's `background` picture ([backdrop]) fills it, with neither.
  */
 internal class MmpArtView(private val ctx: VitroCardContext) : View(ctx.context) {
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
@@ -321,7 +324,30 @@ internal class MmpArtView(private val ctx: VitroCardContext) : View(ctx.context)
     private val rect = RectF()
     private val matrix = Matrix()
     var bitmap: Bitmap? = null
-        set(v) { if (field !== v) { field = v; invalidate() } }
+        // The shader holds the picture: clear it whenever the bitmap changes so replaced/recycled bitmaps are released.
+        set(v) { if (field !== v) { field = v; paint.shader = null; invalidate() } }
+    var backdrop: Bitmap? = null
+        set(v) { if (field !== v) { field = v; paint.shader = null; invalidate() } }
+    /** Where [backdrop] is (main.ts:271-277): loaded once, when the card's size is known, sharp at that size. */
+    var backdropUrl: String? = null
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) = loadBackdrop()
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        loadBackdrop()
+    }
+
+    private fun loadBackdrop() {
+        val url = backdropUrl ?: return
+        if (width <= 0 || height <= 0) return
+        backdropUrl = null
+        loadCover(ctx, this, url) { backdrop = it }
+    }
+
+    /** `.mmp__bg`'s opacity: the pictures' and the veil's, not the gradient's, which is the player's own. */
+    var opacity = 1f
+        set(v) { if (field != v) { field = v; invalidate() } }
     var mode = "cover"
     var radiusPx = 0f
     /** `--mmp-overlay-color` (the cover's veil, the full-cover gradient's color) and `--mmp-overlay-color-stop`. */
@@ -348,26 +374,26 @@ internal class MmpArtView(private val ctx: VitroCardContext) : View(ctx.context)
         overlayStopCss = css
         invalidate()
     }
-    /** The player's box in this view, device px (the full-cover gradient's), top and bottom. */
+    /** The player's box in this view, device px (the full-cover gradient's). */
+    var playerPadding: dev.glassworks.engine.vitro.theme.EdgeInsetsDp? = null
+        set(value) { if (field != value) { field = value; invalidate() } }
     var playerTop = 0f
     var playerBottom = 0f
 
     override fun onDraw(canvas: Canvas) {
-        val bmp = bitmap ?: return
+        val art = bitmap
+        val bmp = art ?: backdrop ?: return
         if (bmp.isRecycled) return
         val w = width.toFloat()
         val h = height.toFloat()
         if (w <= 0f || h <= 0f) return
-        clip.reset()
         rect.set(0f, 0f, w, h)
-        clip.addRoundRect(rect, radiusPx, radiusPx, Path.Direction.CW)
-        canvas.save()
-        canvas.clipPath(clip)
-        val contain = mode == "full-cover-fit"
+        val layer = if (opacity < 1f) canvas.saveLayerAlpha(rect, (opacity * 255).roundToInt()) else -1
+        val contain = art != null && mode == "full-cover-fit"
         if (contain) {
             fillPaint.shader = null
             fillPaint.color = Color.BLACK
-            canvas.drawRect(rect, fillPaint)
+            canvas.drawRoundRect(rect, radiusPx, radiusPx, fillPaint)
         }
         // `background-position: center center` with `cover` (the larger scale) or `contain` (the smaller).
         val sx = w / bmp.width
@@ -375,13 +401,19 @@ internal class MmpArtView(private val ctx: VitroCardContext) : View(ctx.context)
         val s = if (contain) minOf(sx, sy) else maxOf(sx, sy)
         matrix.setScale(s, s)
         matrix.postTranslate((w - bmp.width * s) / 2f, (h - bmp.height * s) / 2f)
-        canvas.drawBitmap(bmp, matrix, paint)
-        if (mode == "cover") {
+        if (contain) {
+            canvas.save()
+            canvas.clipPath(clip.apply { reset(); addRoundRect(rect, radiusPx, radiusPx, Path.Direction.CW) })
+            canvas.drawBitmap(bmp, matrix, paint)
+            canvas.restore()
+        } else canvas.drawPicture(bmp, matrix, rect, radiusPx, paint) // smooth corners, which a clip cuts in steps
+        if (art != null && mode == "cover") {
             fillPaint.shader = null
             fillPaint.color = overlay
-            canvas.drawRect(rect, fillPaint)
+            canvas.drawRoundRect(rect, radiusPx, radiusPx, fillPaint)
         }
-        if (mode == "full-cover" || mode == "full-cover-fit") {
+        if (layer >= 0) canvas.restoreToCount(layer)
+        if (art != null && (mode == "full-cover" || mode == "full-cover-fit")) {
             // The player's box has the card's radius too (style.ts:98-102).
             val ph = playerBottom - playerTop
             val stop = if (overlayStopCss.isNaN() || ph <= 0f) overlayStop else (overlayStopCss * ctx.dp / ph).coerceAtMost(1f)
@@ -394,11 +426,10 @@ internal class MmpArtView(private val ctx: VitroCardContext) : View(ctx.context)
                 val start = Color.argb(Math.round(Color.alpha(overlay) / (1f - stop)), Color.red(overlay), Color.green(overlay), Color.blue(overlay))
                 LinearGradient(0f, playerBottom, 0f, playerTop, start, Color.TRANSPARENT, Shader.TileMode.CLAMP)
             }
-            rect.set(0f, playerTop, w, playerBottom)
+            rect.set((playerPadding?.left ?: 0f) * ctx.dp, playerTop, w - (playerPadding?.right ?: 0f) * ctx.dp, playerBottom)
             if (ph > 0f) canvas.drawRoundRect(rect, radiusPx, radiusPx, fillPaint)
             fillPaint.shader = null
         }
-        canvas.restore()
     }
 
     private companion object {
@@ -454,18 +485,76 @@ internal class MmpThumbView(private val ctx: VitroCardContext) : View(ctx.contex
 }
 
 /**
- * An `ha-icon-button` in mini-media-player: its inner button is 48 px whatever the card's rows give the host, so a host
- * a flex row shrank (the powerstrip's power button, 40 px when the card is collapsed) keeps its icon where the 48 px
- * button centers it, `(48 - icon) / 2` from its left, as HA's page draws it (mini-media-probe: the 40 px power button's
- * 24 px icon 12 px in). Its child is that icon.
+ * An `ha-icon-button` in mini-media-player: its inner `ha-button` stays 48 px at the host's inline start, shifted down
+ * by [buttonTopCss] when a large `scale` grows the line strut past the inner button's baseline (#3371). A host shrunk
+ * below 48 px (the collapsed card's 40 px power button) keeps its icon centered in that 48 px inner box, and a wide
+ * host (`scale > 1.2`) pins the 48 px inner button to inline-start, as HA's page draws it. Its child is that icon.
  */
-internal class MmpIconButton(context: android.content.Context, private val dp: Float) : android.widget.FrameLayout(context) {
-    override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
-        val icon = getChildAt(0) ?: return
+internal class MmpIconButton(
+    context: android.content.Context,
+    private val dp: Float,
+    private val buttonTopCss: Float = 0f,
+) : android.widget.FrameLayout(context) {
+    init {
+        clipChildren = false
+    }
+
+    // A fresh state can rebind the button after drawing, or while the finger is still down.
+    private val glyph: MdiIconView get() = getChildAt(0) as MdiIconView
+    private var drawnIcon: String? = null
+    private var pressedIcon: String? = null
+    private val clearPress = Runnable { pressedIcon = null }
+
+    fun setIcon(name: String, color: Int) {
+        // Record the new glyph in this button's display list even when only the child would redraw.
+        if (name != glyph.icon) invalidate()
+        glyph.setIcon(name, color)
+    }
+
+    fun playback(player: MmpPlayer?): MmpPlayer.Call? = when (pressedIcon ?: glyph.icon) {
+        "mdi:pause" -> player?.pause()
+        "mdi:play" -> player?.play()
+        else -> null
+    }
+
+    override fun dispatchDraw(canvas: Canvas) {
+        super.dispatchDraw(canvas)
+        drawnIcon = glyph.icon
+    }
+
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        when (ev.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                removeCallbacks(clearPress)
+                pressedIcon = drawnIcon ?: glyph.icon
+            }
+            MotionEvent.ACTION_CANCEL -> pressedIcon = null
+        }
+        val handled = super.dispatchTouchEvent(ev)
+        // View can post the click after ACTION_UP. Clear it after that click, even for a drag off the button.
+        if (ev.actionMasked == MotionEvent.ACTION_UP && !post(clearPress)) pressedIcon = null
+        return handled
+    }
+
+    /** How far right and down of its whole px its exact box starts, device px. */
+    private var restX = 0f
+    private var restY = 0f
+
+    /** Once laid out: its card gives the rest its own rounding took ([restX], [restY]). */
+    fun placedAt(restX: Float, restY: Float) {
+        if (this.restX == restX && this.restY == restY) return
+        this.restX = restX
+        this.restY = restY
+        placeIcon()
+    }
+
+    override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) = placeIcon()
+
+    private fun placeIcon() {
+        val icon = getChildAt(0) as? MdiIconView ?: return
         val inner = 48f * dp
-        val x = ((inner - icon.measuredWidth) / 2f).roundToInt()
-        val y = ((minOf(inner, (bottom - top).toFloat()) - icon.measuredHeight) / 2f).roundToInt()
-        icon.layout(x, y, x + icon.measuredWidth, y + icon.measuredHeight)
+        val bx = if (pageRtl(this)) width - inner else 0f
+        icon.layoutGlyph(restX + bx + inner / 2f, restY + buttonTopCss * dp + inner / 2f)
     }
 }
 
@@ -500,5 +589,53 @@ internal class MmpSeparatorSpan : android.text.style.ReplacementSpan() {
             }
             return b
         }
+    }
+}
+
+/**
+ * Lays an icon out with the middle of its glyph ([MdiIconView.glyphPx]) at ([x], [y]), as GeckoView places one: its size
+ * stays a fraction of a px, its corner goes to a whole one.
+ */
+internal fun MdiIconView.layoutGlyph(x: Float, y: Float) {
+    val glyph = if (glyphPx > 0f) glyphPx else measuredWidth.toFloat()
+    val inset = kotlin.math.floor((measuredWidth - glyph) / 2f).toInt()
+    val left = (x - glyph / 2f).roundToInt() - inset
+    val top = (y - glyph / 2f).roundToInt() - inset
+    layout(left, top, left + measuredWidth, top + measuredHeight)
+}
+
+/** Draws [picture], placed by [at], in [box] with corners of [radius], smooth ones. [paint] keeps its shader for the next frame. */
+internal fun Canvas.drawPicture(picture: Bitmap, at: Matrix, box: RectF, radius: Float, paint: Paint) {
+    if (picture.isRecycled) return
+    val shader = (paint.shader as? PictureShader)?.takeIf { it.picture === picture } ?: PictureShader(picture).also { paint.shader = it }
+    shader.setLocalMatrix(at)
+    drawRoundRect(box, radius, radius, paint)
+}
+
+private class PictureShader(val picture: Bitmap) : BitmapShader(picture, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
+
+/** The long edge, px, at which a [w] by [h] picture covers a [boxW] by [boxH] box (`background-size: cover`). */
+internal fun coverLongEdge(w: Int, h: Int, boxW: Int, boxH: Int): Int =
+    kotlin.math.ceil(maxOf(w, h) * maxOf(boxW.toDouble() / w, boxH.toDouble() / h)).toInt()
+
+/** The most a picture is decoded at, as a view's background is. */
+private const val MAX_COVER_DIM = 2048
+
+/**
+ * Loads [url] for `background-size: cover` in [view], sharp at the view's size: [done] gets the picture, or null without
+ * one. A picture is decoded at a half, a quarter, ... of its size, so it's asked for at under twice the view's long edge.
+ * One of another shape than the view (a wide photo on a tall card) is drawn larger than that, and is loaded again for it.
+ */
+internal fun loadCover(ctx: VitroCardContext, view: View, url: String, done: (Bitmap?) -> Unit) {
+    val (w, h) = view.width to view.height
+    val first = minOf(2 * maxOf(w, h), MAX_COVER_DIM)
+    ctx.loadImage(url, view, fullColor = true, maxDim = first) { bmp ->
+        done(bmp)
+        if (bmp == null) return@loadImage
+        val (fullW, fullH) = VitroImageCache.naturalSize(bmp) ?: return@loadImage
+        val drawn = coverLongEdge(fullW, fullH, w, h)
+        val sharper = minOf(2 * drawn, MAX_COVER_DIM)
+        if (sharper <= first || maxOf(bmp.width, bmp.height) >= minOf(drawn, maxOf(fullW, fullH))) return@loadImage
+        ctx.loadImage(url, view, fullColor = true, maxDim = sharper) { if (it != null) done(it) }
     }
 }

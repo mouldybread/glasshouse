@@ -4,9 +4,13 @@
 
 package dev.glassworks.engine.vitro.model
 
+import dev.glassworks.i18n.Catalog
 import dev.glassworks.engine.vitro.cards.CardSpecs
+import dev.glassworks.engine.vitro.compat.VitroSupport
 import org.json.JSONArray
 import org.json.JSONObject
+
+private val T = Catalog("vitro")
 
 /**
  * The configs a card's own `setConfig` refuses, with the message it throws: HA then draws `hui-error-card` in the card's
@@ -15,9 +19,9 @@ import org.json.JSONObject
  * from the community cards' at the releases `tools/vitro-parity/cards.json` pins. JavaScript's truthiness is kept: an
  * empty string is unset, an empty list is set.
  *
- * Each card type's check is in its spec (CardSpec.configError), next to its view. Cards that check their own config
- * where they're built (tile, entity-button, statistic, date, alert, iframe, plant status, toggle group) keep doing so
- * in their spec's build. A Mushroom card without an entity isn't here: it doesn't throw, it renders nothing.
+ * Each card type's check is in its spec (CardSpec.configError), next to its view, so [HaCardSize], [HaGridSize], and
+ * `VitroCardBuilder` all size and render rejected configs as `hui-error-card`. A Mushroom card without an entity isn't
+ * here: it doesn't throw, it renders nothing.
  */
 object HaConfigErrors {
     /** `isValidEntityId`: `/^(\w+)\.(\w+)$/`, with JavaScript's ASCII `\w`. */
@@ -47,10 +51,13 @@ object HaConfigErrors {
     private val cache = java.util.WeakHashMap<JSONObject, Pair<String, String?>>()
 
     /** What [type]'s `setConfig` throws for [raw], or null: its spec's check (CardSpec.configError). */
-    fun of(type: String, raw: JSONObject): String? = CardSpecs[type]?.configError?.invoke(ConfigProbe(type, raw))
+    fun of(type: String, raw: JSONObject): String? =
+        if (VitroSupport.isUnknownBuiltIn(type)) T("vitro.error.unknown_type", "type" to type) else CardSpecs[type]?.configError?.invoke(ConfigProbe(type, raw))
 
     /** What a card spec's `configError` reads: [of]'s parameters, the checks every card's shares, and this object's helpers. */
     internal class ConfigProbe(val type: String, val raw: JSONObject) {
+        /** Trimmed non-empty `entity` string, matching `CardConfig.entity`. */
+        val entity: String? get() = (raw.opt("entity") as? String)?.trim()?.ifEmpty { null }
         fun truthy(key: String): Boolean = when (val v = raw.opt(key)) {
             null, JSONObject.NULL, false -> false
             is String -> v.isNotEmpty()
@@ -71,7 +78,7 @@ object HaConfigErrors {
         val BUBBLE_ENTITY_TYPES: Set<String> get() = HaConfigErrors.BUBBLE_ENTITY_TYPES
         fun hasImage(raw: JSONObject, truthy: (String) -> Boolean): Boolean = HaConfigErrors.hasImage(raw, truthy)
         fun lengthOf(v: Any?): Int? = HaConfigErrors.lengthOf(v)
-        fun conditionsError(raw: JSONObject): String? = HaConfigErrors.conditionsError(raw)
+        fun conditionsError(raw: JSONObject): String? = ConditionsError.of(raw)
         fun processConfigEntities(entities: JSONArray, checkEntityId: Boolean = true): String? =
             HaConfigErrors.processConfigEntities(entities, checkEntityId)
         fun entityFilterError(raw: JSONObject): String? = HaConfigErrors.entityFilterError(raw)
@@ -88,16 +95,6 @@ object HaConfigErrors {
         is JSONArray -> v.length()
         is String -> v.length
         else -> null
-    }
-
-    /** hui-conditional-base's validateConfig (`validateConditionalConfig` aside). */
-    internal fun conditionsError(raw: JSONObject): String? {
-        val c = raw.opt("conditions")
-        return when {
-            c == null || c == JSONObject.NULL || c == false || c == "" -> "No conditions configured"
-            c !is JSONArray -> "Conditions need to be an array"
-            else -> null
-        }
     }
 
     /** `processConfigEntities` (with its entity id check unless [checkEntityId] is off): what it throws for the first entry it refuses. */
@@ -150,7 +147,8 @@ object HaConfigErrors {
         if (entities != null && entities != false && entities != "") {
             return if (entities is JSONArray) processConfigEntities(entities) else "Entities need to be an array"
         }
-        if (target is JSONObject && target.has("entity_id")) {
+        // `config.target?.entity_id` when it's truthy: a null or empty one leaves the target to its other keys.
+        if (target is JSONObject && target.opt("entity_id").let { it != null && it != JSONObject.NULL && it != "" && it != false }) {
             val ids = when (val v = target.opt("entity_id")) {
                 is JSONArray -> v
                 else -> JSONArray().put(v)

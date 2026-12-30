@@ -10,12 +10,14 @@ network, no HA, no device. Shared by pr.yml's app-tests and the device parity wo
 
 A failing case is a regression (new, or an open case worse than open.json records), an error or a missing reference.
 The device run's summary also lists its stale known checks: device-known.json lists them and they pass by a clear margin
-now ("stale: remove from device-known.json"), and says which of them fail the run (a pull request's own cases).
+now ("stale: remove from device-known.json"), and says which of them fail the run (a pull request's own cases). It also
+lists the cards accepted with a part one device px from HA's place (`shifted`).
 GitHub's job summary doesn't render images it doesn't host (a `data:` image is stripped), so each case names its strip
 inside the uploaded report, which --artifact-url links to; an issue gets the strip itself through `gh issue create
 --attach '<strip>#<caption>'`.
 """
 import argparse
+import glob
 import json
 import os
 import sys
@@ -34,11 +36,10 @@ def failing(report):
 
 def strip(report_dir, want):
     """The HA | Vitro | diff strip of `frame/case` (the device run's `width/case`) in a report folder, or None."""
-    with open(os.path.join(report_dir, "report.json"), encoding="utf-8") as fh:
-        for r in json.load(fh)["results"]:
-            if key(r) == want and r.get("image"):
-                p = os.path.join(report_dir, r["image"])
-                return p if os.path.isfile(p) else None
+    for r in (load(report_dir) or {"results": []})["results"]:
+        if key(r) == want and r.get("image"):
+            p = os.path.join(report_dir, r["image"])
+            return p if os.path.isfile(p) else None
     return None
 
 
@@ -74,14 +75,32 @@ def stale_lines(report, limit=50):
     return lines + [""]
 
 
+def shifted_lines(report, limit=50):
+    """The device run's accepted cards: a part of each sits one device px from HA's place (PixelShift.kt), nothing else."""
+    sh = sorted((r for r in report["results"] if r["status"] == "shifted"), key=key)
+    if not sh:
+        return []
+    lines = ["### Accepted: one device px from HA's place", "",
+             f"{len(sh)} card-width(s) match HA once a part of them moves by one device px. They don't fail the run "
+             "(`PixelShift.MAX_PX`).", "", "| Card | Vitro's part |", "|---|---|"]
+    lines += [f"| `{key(r)}` | {(r.get('shift') or {}).get('text', '')} |" for r in sh[:limit]]
+    if len(sh) > limit:
+        lines.append(f"| … | {len(sh) - limit} more in the report (`report.md`) |")
+    return lines + [""]
+
+
 def markdown(report, artifact_url=None, limit=20):
     bad = failing(report)
     counts = {}
     for r in report["results"]:
         counts[r["status"]] = counts.get(r["status"], 0) + 1
     lines = ["## Vitro parity", "", ", ".join(f"{v} {k.replace('_', ' ')}" for k, v in sorted(counts.items())), ""]
+    if report.get("chartsNotJudged"):
+        lines += [f"{report['chartsNotJudged']} chart(s) off the screen whose texts weren't judged (their cards' notes say which).", ""]
+    if report.get("chartLabelsRebroken"):
+        lines += [f"{report['chartLabelsRebroken']} chart label(s) under 6 px broken a letter apart, not failed (their cards' notes say which).", ""]
     if not bad:
-        return "\n".join(lines + ["No case fails.", ""] + stale_lines(report)).rstrip("\n") + "\n"
+        return "\n".join(lines + ["No case fails.", ""] + stale_lines(report) + shifted_lines(report)).rstrip("\n") + "\n"
     where = f"[the report]({artifact_url})" if artifact_url else "the report artifact"
     lines += [f"**{len(bad)} case(s) fail.** Each one's HA | Vitro | diff strip is in {where}, at the path below "
               "(`index.html` shows them all side by side).", "",
@@ -91,13 +110,33 @@ def markdown(report, artifact_url=None, limit=20):
         lines.append(f"| `{key(r)}` | {r['status'].replace('_', ' ')} | {why} | `{r.get('image') or '-'}` |")
     if len(bad) > limit:
         lines.append(f"| … | | {len(bad) - limit} more in the report | |")
-    s = stale_lines(report)
+    s = stale_lines(report) + shifted_lines(report)
     return "\n".join(lines + ([""] + s if s else [])).rstrip("\n") + "\n"
+
+
+def load(report_dir):
+    """The report of a folder: its report.json, or its shards' (shard-<i>/report.json, the generated cases on CI) as one,
+    each strip's path from the folder. None without any."""
+    path = os.path.join(report_dir, "report.json")
+    paths = [path] if os.path.isfile(path) else sorted(glob.glob(os.path.join(report_dir, "shard-*", "report.json")))
+    whole = None
+    for p in paths:
+        with open(p, encoding="utf-8") as fh:
+            one = json.load(fh)
+        shard = os.path.relpath(os.path.dirname(p), report_dir)
+        for r in one["results"] if shard != "." else ():
+            if r.get("image"):
+                r["image"] = f"{shard}/{r['image']}"
+        if whole:
+            whole["results"] += one["results"]
+        else:
+            whole = one
+    return whole
 
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("report", help="the report folder (report.json, img/)")
+    ap.add_argument("report", help="the report folder (report.json, img/; or shard-<i>/ folders of them)")
     ap.add_argument("--artifact-url", help="where the uploaded report is")
     ap.add_argument("--max", type=int, default=20, help="cases listed at most (default 20)")
     ap.add_argument("--strip", metavar="FRAME/CASE or WIDTH/CASE", help="print the path of one case's strip instead")
@@ -109,12 +148,11 @@ def main(argv=None):
             return 1
         print(p)
         return 0
-    path = os.path.join(a.report, "report.json")
-    if not os.path.isfile(path):
+    report = load(a.report)
+    if report is None:
         print("## Vitro parity\n\nThe harness wrote no report (it failed before comparing).")
         return 0
-    with open(path, encoding="utf-8") as fh:
-        print(markdown(json.load(fh), a.artifact_url, a.max), end="")
+    print(markdown(report, a.artifact_url, a.max), end="")
     return 0
 
 

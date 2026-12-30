@@ -16,6 +16,7 @@ import android.text.SpannableString
 import android.text.Spanned
 import android.text.TextPaint
 import android.text.style.ForegroundColorSpan
+import android.view.View
 import android.view.View.MeasureSpec
 import dev.glassworks.engine.vitro.FakeHaServer
 import dev.glassworks.engine.vitro.cards.ChartScene
@@ -45,6 +46,22 @@ import org.robolectric.shadows.ShadowLooper
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], application = Application::class)
 class VitroDumpTest {
+    /** A card's box is its cell's when it runs out of it, as HA's element is, and its own else, a px of rounding included. */
+    @Test
+    fun aCardWiderThanItsCellReportsTheCellsWidth() {
+        val context = org.robolectric.RuntimeEnvironment.getApplication()
+        val grid = dev.glassworks.engine.vitro.ui.HaGridLayout(context, 2, 0, 0, stretch = false)
+        class Card(val over: Int) : android.view.View(context) {
+            override fun onMeasure(w: Int, h: Int) = setMeasuredDimension(MeasureSpec.getSize(w) + over, 40)
+        }
+        val cards = listOf(0, 1, 90).map { Card(it).also { c -> grid.addView(c, dev.glassworks.engine.vitro.ui.HaGridLayout.LayoutParams(1)) } }
+        grid.measure(MeasureSpec.makeMeasureSpec(400, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED))
+        grid.layout(0, 0, 400, grid.measuredHeight)
+        assertEquals(listOf(200, 201, 290), cards.map { it.width })
+        assertEquals(listOf(200, 201, 200), cards.map(VitroDump::slotWidth))
+        assertEquals("outside a grid, its own", 290, VitroDump.slotWidth(cards[2].also { it.layoutParams = android.view.ViewGroup.LayoutParams(290, 40) }))
+    }
+
     private fun markdownRuns(content: String) = markdownDump(content).map {
         assertMetrics(it, 14, 400)
         it.getString("visible") to it.getString("color")
@@ -487,6 +504,35 @@ class VitroDumpTest {
     @Test
     @GraphicsMode(GraphicsMode.Mode.NATIVE)
     @Config(qualifiers = "w960dp-h480dp-land-hdpi")
+    fun aStateBadgesNameIsReadAsDrawnEllipsisIncluded() {
+        // #3414's device run, picture-elements-state-badge at every width: "not in Vitro: Temperat…". The state badge
+        // draws its name on its canvas, so the dump read no text of it, and HA's cut "Temperat…" had nothing to match.
+        Robolectric.buildActivity(Activity::class.java).setup().use { activity ->
+            val store = EntityStore().apply {
+                putLocal(EntityState("sensor.temp", "21.4", mapOf("friendly_name" to "Temperature", "unit_of_measurement" to "°C")))
+            }
+            val view = VitroView(activity.get(), store, 0xFF000000.toInt())
+            view.useTestSession(accessToken = { FakeHaServer.TOKEN })
+            activity.get().setContentView(view)
+            view.holdFirstBuildForStatesMs = 0
+            view.setDashboard(LovelaceParser.parseDashboard(JSONObject("""{"views": [{"type": "panel", "cards": [{"type": "picture-elements",
+                "image": "/x.png", "elements": [{"type": "state-badge", "entity": "sensor.temp", "style": {"left": "50%", "top": "50%"}}]}]}]}""")), null)
+            ShadowLooper.idleMainLooper()
+            view.measure(MeasureSpec.makeMeasureSpec(960, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(480, MeasureSpec.EXACTLY))
+            view.layout(0, 0, 960, 480)
+            // Drawn once, as on the device before the dump: the card's outline, which clips the badge, takes the
+            // background's bounds as it draws, and is empty before.
+            view.draw(Canvas(Bitmap.createBitmap(960, 480, Bitmap.Config.ARGB_8888)))
+            val texts = VitroDump.dump(view, view.resources.displayMetrics.density).getJSONArray("texts")
+            val runs = (0 until texts.length()).map { texts.getJSONObject(it) }
+            // The name as drawn, cut where CSS cuts it ("Temperat…" in the 63 px title), as the web probe reads HA's.
+            assertTrue("the badge's name in the dump: $runs", runs.any { it.optString("visible") == "Temperat…" })
+        }
+    }
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @Config(qualifiers = "w960dp-h480dp-land-hdpi")
     fun rtlEllipsizedLineBoxIncludesLeftSideEllipsis() {
         val prev = dev.glassworks.engine.vitro.data.HaLocale.current
         dev.glassworks.engine.vitro.data.HaLocale.set(dev.glassworks.engine.vitro.data.FrontendLocale(language = "he"), notify = false)
@@ -595,6 +641,130 @@ class VitroDumpTest {
             }
         } finally {
             dev.glassworks.engine.vitro.data.HaLocale.set(prev, notify = false)
+        }
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "hdpi")
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun dumpReadsOnlyShownViewWhenHiddenPreparedSiblingsStandInFront() {
+        Robolectric.buildActivity(Activity::class.java).setup().use { activity ->
+            val store = EntityStore()
+            store.putLocal(EntityState("light.shown_1", "on", mapOf("friendly_name" to "Shown One")))
+            store.putLocal(EntityState("light.shown_2", "on", mapOf("friendly_name" to "Shown Two")))
+            store.putLocal(EntityState("light.hidden_sec", "on", mapOf("friendly_name" to "Hidden Section")))
+            val view = VitroView(activity.get(), store, Color.BLACK)
+            view.useTestSession(accessToken = { FakeHaServer.TOKEN })
+            view.resourcesList = emptyList()
+            view.idlePreparer.memoryInfo = {
+                dev.glassworks.engine.vitro.ui.IdleViewPreparer.MemorySnapshot(
+                    availMem = 2_048L shl 20,
+                    threshold = 256L shl 20,
+                    totalMem = 4_096L shl 20,
+                    lowMemory = false,
+                )
+            }
+            view.darkMode = true
+            view.holdFirstBuildForStatesMs = 0
+            activity.get().setContentView(view)
+            val dashboard = """{
+                "views": [
+                    {"title": "Empty Masonry", "path": "empty-masonry", "cards": []},
+                    {"title": "Hidden Sections", "path": "hidden-sec", "type": "sections", "sections": [{"type": "grid", "cards": [{"type": "tile", "entity": "light.hidden_sec"}]}]},
+                    {"title": "Shown Sections", "path": "shown-sec", "type": "sections", "sections": [{"type": "grid", "cards": [
+                        {"type": "tile", "entity": "light.shown_1",
+                         "tap_action": {"action": "navigate", "navigation_path": "/lovelace/hidden-sec"}},
+                        {"type": "tile", "entity": "light.shown_2"}
+                    ]}]}
+                ]
+            }"""
+            val cfg = LovelaceParser.parseDashboard(JSONObject(dashboard))
+            view.setDashboard(cfg, "empty-masonry")
+            view.navigateToView("shown-sec")
+            ShadowLooper.idleMainLooper()
+            view.measure(MeasureSpec.makeMeasureSpec(1080, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(800, MeasureSpec.EXACTLY))
+            view.layout(0, 0, 1080, 800)
+
+            // The visited masonry view and one prepared link are both attached and hidden.
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(dev.glassworks.engine.vitro.ui.IdleViewPreparer.IDLE_DELAY_MS + 1_000L))
+            val hiddenMasonry = view.viewCache[0]!!
+            val hiddenSections = view.viewCache[1]!!
+            val shownSections = view.viewCache[2]!!
+            assertEquals(View.GONE, hiddenMasonry.visibility)
+            assertEquals(View.GONE, hiddenSections.visibility)
+            assertEquals(setOf(1), view.viewCache.preparedViews)
+
+            // Put both hidden views before the shown view in contentHost to cover both sibling orders.
+            view.contentHost.removeView(hiddenMasonry)
+            view.contentHost.removeView(hiddenSections)
+            view.contentHost.addView(hiddenMasonry, 0)
+            view.contentHost.addView(hiddenSections, 1)
+            assertTrue(view.contentHost.indexOfChild(hiddenMasonry) < view.contentHost.indexOfChild(shownSections))
+            assertTrue(view.contentHost.indexOfChild(hiddenSections) < view.contentHost.indexOfChild(shownSections))
+
+            view.measure(MeasureSpec.makeMeasureSpec(1080, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(800, MeasureSpec.EXACTLY))
+            view.layout(0, 0, 1080, 800)
+            view.draw(Canvas(Bitmap.createBitmap(1080, 800, Bitmap.Config.ARGB_8888)))
+
+            val slots = VitroDump.slots(view)
+            assertEquals("VitroDump.slots must read the 2 shown cards, not hidden prepared views", 2, slots.size)
+            val dump = VitroDump.dump(view, view.resources.displayMetrics.density)
+            assertEquals(2, dump.getJSONArray("slots").length())
+            val texts = (0 until dump.getJSONArray("texts").length()).map { dump.getJSONArray("texts").getJSONObject(it).getString("visible") }
+            assertTrue("Expected Shown One in $texts", texts.any { "Shown One" in it })
+            assertTrue("Expected Shown Two in $texts", texts.any { "Shown Two" in it })
+            assertFalse("Hidden Section must not appear in $texts", texts.any { "Hidden Section" in it })
+        }
+    }
+
+    @Test
+    @Config(sdk = [34], application = Application::class, qualifiers = "hdpi")
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun vitroDumpReportsVerticalCutAmountAndClipsAndCoversEnergyStyleOverlays() {
+        // #4675 + #4767: a vertically clipped one-line TextView emits cut/cutTop; windowClip drops off-screen texts;
+        // overlayHost/overlayRect drops texts centered behind it and marks top-straddling lines as cutBottom.
+        Robolectric.buildActivity(Activity::class.java).setup().use { activity ->
+            val root = android.widget.FrameLayout(activity.get()).apply { clipChildren = true }
+            val scroller = android.widget.FrameLayout(activity.get()).apply { clipChildren = true }
+            val clipped = android.widget.TextView(activity.get()).apply {
+                text = "7"
+                textSize = 20f
+                includeFontPadding = false
+            }
+            val offScreen = android.widget.TextView(activity.get()).apply {
+                text = "Below"
+                textSize = 14f
+            }
+            val behind = android.widget.TextView(activity.get()).apply {
+                text = "Grid export"
+                textSize = 14f
+            }
+            val footer = android.widget.FrameLayout(activity.get())
+            val footerLabel = android.widget.TextView(activity.get()).apply {
+                text = "Today"
+                textSize = 14f
+            }
+            footer.addView(footerLabel)
+            scroller.addView(clipped, android.widget.FrameLayout.LayoutParams(100, 40).apply { topMargin = -8 })
+            root.addView(scroller, android.widget.FrameLayout.LayoutParams(200, 100).apply { topMargin = 20 })
+            root.addView(behind, android.widget.FrameLayout.LayoutParams(200, 30).apply { topMargin = 140 })
+            root.addView(footer, android.widget.FrameLayout.LayoutParams(200, 60).apply { topMargin = 130 })
+            root.addView(offScreen, android.widget.FrameLayout.LayoutParams(200, 30).apply { topMargin = 260 })
+            activity.get().setContentView(root)
+            root.measure(MeasureSpec.makeMeasureSpec(300, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(300, MeasureSpec.EXACTLY))
+            root.layout(0, 0, 300, 300)
+            val at = IntArray(2).also(root::getLocationOnScreen)
+            val fa = IntArray(2).also(footer::getLocationOnScreen)
+            val footerRect = android.graphics.Rect(fa[0], fa[1], fa[0] + footer.width, fa[1] + footer.height)
+            val viewport = android.graphics.Rect(at[0], at[1], at[0] + 300, at[1] + 220)
+            val texts = org.json.JSONArray()
+            val described = org.json.JSONArray()
+            VitroDump.appendTextsAndDescribed(root, 0, 1.5f, texts, described, footer, footerRect, windowClip = viewport)
+            val list = (0 until texts.length()).map { texts.getJSONObject(it) }
+            assertEquals(listOf("7", "Today"), list.map { it.getString("visible") })
+            val seven = list.first()
+            assertTrue("expected cut=true on $seven", seven.optBoolean("cut"))
+            assertTrue("expected positive cutTop on $seven", seven.optInt("cutTop", 0) >= 6)
         }
     }
 }

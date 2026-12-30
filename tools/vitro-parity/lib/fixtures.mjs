@@ -11,26 +11,31 @@ import { resolve, sep, extname } from 'node:path';
 export const FIXTURE_PREFIX = '/local/vitro-harness-fixtures/';
 
 /**
- * A masonry iframe needs an origin other than HA's (same-origin frames hand the view back to HA).
+ * An iframe straight in a view or in one of its sections needs an origin other than HA's (same-origin frames hand the view back to HA).
  * device.mjs reverses the fake HA port to the same port on the emulator's loopback interface.
  * Only the fake dashboard expands the literal localhost:0 fixture prefix.
  */
 export function fixtureFrames(view, port) {
   const origin = 'http://localhost:0';
-  if (!Array.isArray(view.cards)) return view;
   let changed = false;
-  const cards = view.cards.map((card) => {
+  const bind = (cards) => cards.map((card) => {
     if (card?.type !== 'iframe' || typeof card.url !== 'string' || !card.url.startsWith(origin + FIXTURE_PREFIX)) return card;
     const path = card.url.slice(origin.length);
     if (!staysInFixtures(path)) return card;
     changed = true;
     return { ...card, url: `http://localhost:${port}${path}` };
   });
-  return changed ? { ...view, cards } : view;
+  const bound = { ...view };
+  if (Array.isArray(view.cards)) bound.cards = bind(view.cards);
+  if (Array.isArray(view.sections)) {
+    bound.sections = view.sections.map((section) => (Array.isArray(section?.cards) ? { ...section, cards: bind(section.cards) } : section));
+  }
+  return changed ? bound : view;
 }
 
 const TYPES = {
   '.css': 'text/css; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
   '.ttf': 'font/ttf',
   '.otf': 'font/otf',
   '.woff': 'font/woff',
@@ -42,16 +47,20 @@ const TYPES = {
   '.webp': 'image/webp',
 };
 
-/** A case's `resources`, checked: only `type: css` files under FIXTURE_PREFIX. Throws otherwise. */
+/**
+ * A case's `resources`, checked: only `type: css` files, and on the device alone `type: module` ones (`.js`: an icon set,
+ * #3350), under FIXTURE_PREFIX. Throws otherwise.
+ */
 export function fixtureResources(c) {
   const list = c.resources ?? [];
   if (!Array.isArray(list)) throw new Error(`${c.id}: resources is a list`);
   return list.map((r) => {
     // Checked as the page will request it too: `${FIXTURE_PREFIX}../x.css` normalizes to a path HA serves.
-    if (r?.type !== 'css' || typeof r.url !== 'string' || !r.url.startsWith(FIXTURE_PREFIX) || !staysInFixtures(r.url)) {
-      throw new Error(`${c.id}: a resource is a type: css file under ${FIXTURE_PREFIX}, not ${JSON.stringify(r)}`);
+    const module = r?.type === 'module' && c.frames?.length === 0;
+    if ((r?.type !== 'css' && !module) || module !== /\.js$/.test(r.url) || typeof r.url !== 'string' || !r.url.startsWith(FIXTURE_PREFIX) || !staysInFixtures(r.url)) {
+      throw new Error(`${c.id}: a resource is a type: css file under ${FIXTURE_PREFIX}, or with "frames": [] a type: module .js file there, not ${JSON.stringify(r)}`);
     }
-    return { type: 'css', url: r.url };
+    return { type: r.type, url: r.url };
   });
 }
 

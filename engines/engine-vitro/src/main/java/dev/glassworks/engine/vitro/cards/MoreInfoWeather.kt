@@ -74,6 +74,7 @@ internal class MoreInfoWeatherView(private val ctx: VitroCardContext, private va
     private val stateIcon = MdiIconView(ctx.context)
     private val stateText = text(28f, theme.primaryTextColor, ellipsize = true)
     private val timeAgo = text(14f, theme.secondaryTextColor, ellipsize = true)
+    private val times = StateTimesTip(ctx, timeAgo)
     private val temp = text(28f, theme.primaryTextColor)
     private val tempUnit = text(24f, theme.primaryTextColor)
     private val attrIcon = MdiIconView(ctx.context)
@@ -83,7 +84,7 @@ internal class MoreInfoWeatherView(private val ctx: VitroCardContext, private va
     private val section = text(16.8f, theme.primaryTextColor).apply { text = "${HaText.ui("ui.card.weather.forecast")}:" }
     private val tabs = WeatherTabs()
     private val forecastRow = ForecastRow()
-    private val forecastBox = ForecastFadeBox(ctx.context)
+    private val forecastBox = ForecastFadeBox(ctx.context).apply(SliderAccess::lockSheet)
     private val attribution = text(14f, theme.secondaryTextColor).apply { gravity = Gravity.CENTER }
 
     private var state: EntityState? = null
@@ -148,12 +149,7 @@ internal class MoreInfoWeatherView(private val ctx: VitroCardContext, private va
             tv.gravity = tv.gravity or Gravity.CENTER_VERTICAL
             return
         }
-        val hebrew = hebrewLine(tv.text, tv.textSize)
-        val above = if (hebrew == null) robotoAbove else maxOf(robotoAbove, hebrew[0].toFloat())
-        val line = if (hebrew == null) roboto else above + maxOf(roboto - robotoAbove, hebrew[1].toFloat())
-        val text = android.text.SpannableString(tv.text)
-        text.setSpan(CssLineBoxSpan(emptyList(), CssLineBoxSpan.Run(0, 0, above, line - above)), 0, text.length, android.text.Spanned.SPAN_INCLUSIVE_INCLUSIVE)
-        tv.text = text
+        normalLines(tv, roboto, robotoAbove)
     }
 
     /**
@@ -285,6 +281,7 @@ internal class MoreInfoWeatherView(private val ctx: VitroCardContext, private va
             // `.time-ago`'s `line-height: normal`: a Hebrew one is taller, and centres `.info` higher (#3086).
             normalLineBox(timeAgo)
         }
+        times.bind(s)
         if (isAttachedToWindow) ctx.main.postDelayed(tick, 60_000L)
     }
 
@@ -401,7 +398,8 @@ internal class MoreInfoWeatherView(private val ctx: VitroCardContext, private va
             stateIcon.layout(sx, 0, sx + stateIcon.measuredWidth, stateIcon.measuredHeight)
             // .info, centred on the picture: the taller of its two columns.
             val leftH = stateText.measuredHeight + timeAgo.measuredHeight
-            val rightH = (if (temp.visibility == VISIBLE) temp.measuredHeight else 0) + attrText.measuredHeight
+            val attributeH = if (attrIcon.visibility == VISIBLE) attrText.measuredHeight else attrText.textSize.roundToInt()
+            val rightH = (if (temp.visibility == VISIBLE) temp.measuredHeight else 0) + attributeH
             val top = (h - max(leftH, rightH)) / 2
             // .name-state: its texts start 80 px in, so in RTL they end 80 px from the right.
             fun info(v: View, y: Int) {
@@ -425,13 +423,27 @@ internal class MoreInfoWeatherView(private val ctx: VitroCardContext, private va
             // in RTL the left one.
             val iconSlot = if (attrIcon.visibility == VISIBLE) ctx.px(32f) else 0
             val ax = if (rtl) iconSlot else w - attrText.measuredWidth
-            attrText.layout(ax, y, ax + attrText.measuredWidth, y + attrText.measuredHeight)
+            val ty = if (attrIcon.visibility == VISIBLE) y else attributeTop(h, max(leftH, rightH))
+            attrText.layout(ax, ty, ax + attrText.measuredWidth, ty + attrText.measuredHeight)
             if (attrIcon.visibility == VISIBLE) {
                 val ix = ax - ctx.px(24f)
                 val iy = y + (attrText.measuredHeight - attrIcon.measuredHeight) / 2
                 attrIcon.layout(ix, iy, ix + attrIcon.measuredWidth, iy + attrIcon.measuredHeight)
             }
         }
+    }
+
+    /**
+     * Where `.attribute` starts in a header of [h] px. Its line is as tall as its font (`line-height: 1`), less than its
+     * letters are: they stand past it at both ends, half each, and don't push it down. Placed from the exact lines above
+     * it, as GeckoView does, so [tallest], the taller column in whole px, only tells how much the state's line was rounded. A
+     * larger font (the theme's font scale) makes a line above it taller than its 33.6 px, and this one follows it.
+     */
+    private fun attributeTop(h: Int, tallest: Int): Int {
+        fun line(v: View) = max(33.6f * ctx.dp, v.measuredHeight.toFloat())
+        val column = tallest + line(stateText) - stateText.measuredHeight
+        val above = if (temp.visibility == VISIBLE) line(temp) else 0f
+        return ((h - column) / 2 + above - (attrText.measuredHeight - attrText.textSize) / 2).roundToInt()
     }
 
     // ---- ha-tab-group: one tab per forecast type, the shown one under its indicator ----
@@ -530,16 +542,16 @@ internal class MoreInfoWeatherView(private val ctx: VitroCardContext, private va
                 val ms = EntityStore.parseIsoEpochSeconds(day.datetime)?.let { (it * 1000).toLong() }
                 label.text = when {
                     ms == null -> ""
-                    // Replace ICU's narrow no-break space (U+202F) with a normal space so "1:00 PM" breaks between time and meridiem as HA does.
-                    hourly -> HaFormat.formatTime(ms).replace('\u202F', ' ')
+                    hourly -> HaFormat.formatTime(ms)
                     dayNight -> HaText.ui(if (day.isDaytime != false) "ui.card.weather.day" else "ui.card.weather.night")
                     else -> HaFormat.formatDateWeekdayShort(ms)
                 }
                 picture?.setCondition(day.condition.orEmpty(), !(day.isDaytime ?: true))
                 temp.text = day.temperature?.let { "${HaFormat.formatNumber(it, HaLocale.current)}°" } ?: "—"
                 low?.text = "${HaFormat.formatNumber(day.templow!!, HaLocale.current)}°"
-                normalLineBox(label)
-                listOfNotNull(temp, low).forEach(::normalLine)
+                // [normalLine] would leave the temperatures at their line's top: centered across, they already have a vertical
+                // gravity, and TOP with CENTER_VERTICAL is TOP (#4455).
+                listOfNotNull(label, temp, low).forEach(::normalLineBox)
                 listOfNotNull(label, picture, temp, low).forEach { addView(it) }
             }
 

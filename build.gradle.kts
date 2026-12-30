@@ -203,6 +203,16 @@ subprojects {
             packaging.resources.excludes += "/META-INF/dev.glassworks/**"
             // As before: any other dependency's META-INF/LICENSE-* stays out of the APK too.
             packaging.resources.excludes += "/META-INF/LICENSE-*"
+            // Bouncy Castle's bcprov JAR bundles unused post-quantum Picnic lookup tables (~1.21 MB) and X.509
+            // CertPathReviewer message bundles (~13 kB) as Java resources; R8 strips the unused classes from DEX,
+            // but AGP copies JAR resources into every app unless excluded here.
+            packaging.resources.excludes += "/org/bouncycastle/pqc/crypto/picnic/**"
+            packaging.resources.excludes += "/org/bouncycastle/x509/CertPathReviewerMessages*.properties"
+            // Kotlin compiler metadata (.kotlin_builtins) is only read by kotlin-reflect, which no app ships.
+            packaging.resources.excludes += "/kotlin/*.kotlin_builtins"
+            packaging.resources.excludes += "/kotlin/**/*.kotlin_builtins"
+            // Duplicate AndroidX Apache-2.0 text (already shipped in assets/licenses/texts/Apache-2.0.txt).
+            packaging.resources.excludes += "/META-INF/androidx/**/LICENSE.txt"
         }
     }
 }
@@ -273,5 +283,20 @@ abstract class LicenceResources : DefaultTask() {
             File(own, "LICENSE-${id.uppercase()}").writeText(body)
         }
         if (notice.isPresent) notice.get().asFile.copyTo(File(own, "NOTICE"))
+    }
+}
+
+// Upstream's Vitro is copied unmodified (docs/vitro-sync.md). One of its unit tests drives upstream's MainActivity
+// OAuth sign-in, which Glasshouse replaced with a long-lived token, so it can't compile here. Leave it out, here
+// rather than in Vitro.
+project(":engine-vitro") {
+    tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>().configureEach {
+        if (name.contains("UnitTest")) exclude("**/engine/vitro/MainActivitySignInTest.kt")
+    }
+    // Vitro's build runs up to 3 test JVMs of 2 GB each. `-PtestForks=1` caps that on a small machine.
+    afterEvaluate {
+        findProperty("testForks")?.toString()?.toIntOrNull()?.let { forks ->
+            tasks.withType<Test>().configureEach { maxParallelForks = forks }
+        }
     }
 }

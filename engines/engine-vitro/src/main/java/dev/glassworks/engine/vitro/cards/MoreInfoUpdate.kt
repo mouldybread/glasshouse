@@ -7,8 +7,6 @@ package dev.glassworks.engine.vitro.cards
 import dev.glassworks.engine.vitro.data.HaLocale
 import dev.glassworks.engine.vitro.data.HaChange
 import dev.glassworks.engine.vitro.data.HaRelease
-import android.graphics.Bitmap
-import android.graphics.BitmapShader
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.LinearGradient
@@ -17,6 +15,7 @@ import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.drawable.GradientDrawable
 import android.os.SystemClock
+import android.text.TextDirectionHeuristics
 import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
@@ -29,13 +28,16 @@ import dev.glassworks.engine.vitro.data.EntityState
 import dev.glassworks.engine.vitro.data.HaDisplay
 import dev.glassworks.engine.vitro.data.HaFormat
 import dev.glassworks.engine.vitro.data.HaText
+import dev.glassworks.engine.vitro.data.ServiceCallFailure
+import dev.glassworks.engine.vitro.ui.Attention
 import dev.glassworks.engine.vitro.ui.CardSurface
-import dev.glassworks.engine.vitro.ui.MdiIconView
-import dev.glassworks.engine.vitro.ui.MdiIcons
+import dev.glassworks.engine.vitro.ui.GeckoCutText
+import dev.glassworks.engine.vitro.ui.MirrorLinearLayout
+import dev.glassworks.engine.vitro.ui.UnderlinedCutText
 import dev.glassworks.engine.vitro.ui.VitroCardContext
-import dev.glassworks.ui.Inter
+import dev.glassworks.engine.vitro.ui.pageRtl
+import org.json.JSONArray
 import org.json.JSONObject
-import kotlin.math.roundToInt
 
 /**
  * The update's dialog ([MoreInfoUpdateView]): its state row and notes in the body, Skip and Update in the sheet's
@@ -58,7 +60,7 @@ internal object MoreInfoUpdatePresenter : MoreInfoPresenter {
     }
 
     override fun mount(host: MoreInfoHost, entityId: String, initial: EntityState?): MoreInfoBinding {
-        val view = MoreInfoUpdateView(host.ctx, entityId) { url ->
+        val view = MoreInfoUpdateView(host.ctx, entityId, wide = !host.bottomSheet) { url ->
             // The release announcement: HA opens it in a new tab; the page goes there, as a `url` action does.
             host.dismiss()
             host.ctx.navigate(url)
@@ -81,6 +83,7 @@ internal object MoreInfoUpdatePresenter : MoreInfoPresenter {
 internal class MoreInfoUpdateView(
     private val ctx: VitroCardContext,
     private val entityId: String,
+    wide: Boolean,
     private val onLink: (String) -> Unit,
 ) : LinearLayout(ctx.context) {
     private val row = MoreInfoStateRow(ctx, entityId)
@@ -91,8 +94,7 @@ internal class MoreInfoUpdateView(
     private val installedValue = cssText(ctx, 14f, ctx.theme.primaryTextColor)
     private val latestKey = cssText(ctx, 14f, ctx.theme.primaryTextColor)
     private val latestValue = cssText(ctx, 14f, ctx.theme.primaryTextColor)
-    private val link = cssText(ctx, 14f, ctx.theme.primaryColor).apply {
-        paintFlags = paintFlags or android.graphics.Paint.UNDERLINE_TEXT_FLAG
+    private val link = cssText(ctx, 14f, ctx.theme.primaryColor, view = UnderlinedCutText(ctx.context)).apply {
         isClickable = true
         isFocusable = true
     }
@@ -109,7 +111,7 @@ internal class MoreInfoUpdateView(
     val footer = LinearLayout(ctx.context).apply {
         orientation = VERTICAL
         gravity = Gravity.CENTER_HORIZONTAL
-        background = GradientDrawable().apply { setColor(dialogSurface(ctx.theme)) }
+        background = GradientDrawable().apply { setColor(dialogSurface(ctx.theme, wide)) }
     }
     private val installError = HaAlert(ctx)
     private val skip = HaButton(ctx, accent = false)
@@ -135,13 +137,14 @@ internal class MoreInfoUpdateView(
         // .summary: the progress bar, the h3 (16.38 px bold, 1em above and below), the alert, the version rows.
         content.addView(progress, LayoutParams(MATCH_PARENT, ctx.px(12f)))
         content.addView(title, LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply {
+            // The two together are rounded once, or all that follows stands a pixel low.
             topMargin = Math.round(16.38f * ctx.dp)
-            bottomMargin = Math.round(16.38f * ctx.dp)
+            bottomMargin = Math.round(2 * 16.38f * ctx.dp) - topMargin
         })
         content.addView(error, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         content.addView(keyValue(installedKey, installedValue), LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         content.addView(keyValue(latestKey, latestValue), LayoutParams(MATCH_PARENT, WRAP_CONTENT))
-        content.addView(link, LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
+        content.addView(link, LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { gravity = if (pageRtl(link)) Gravity.RIGHT else Gravity.LEFT })
         link.text = HaText.ui("ui.dialogs.more_info_control.update.release_announcement")
         // The summary's 16 px, then the hr (1 px, 16 px below it), then the notes with their 16 px bottom padding.
         content.addView(rule, LayoutParams(MATCH_PARENT, ctx.px(1f).coerceAtLeast(1)).apply {
@@ -155,7 +158,7 @@ internal class MoreInfoUpdateView(
         // The h3, the version rows and the link are on `line-height: normal` lines (the dialog sets none): GeckoView's
         // for the font, 28 px for 14 px Roboto at 1.5x, where the text's own line is 24 (device parity run
         // `more-info-update-notes`: each row 4 px short, the dialog 13 px).
-        listOf(title, installedKey, installedValue, latestKey, latestValue, link).forEach(::normalLine)
+        normalLines()
         // Without notes, the summary's own 16 px margin ends the content.
         content.addView(View(ctx.context), LayoutParams(MATCH_PARENT, 0))
         addView(content, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
@@ -168,7 +171,7 @@ internal class MoreInfoUpdateView(
             setPadding(ctx.px(16f), ctx.px(8f), ctx.px(16f), 0)
             addView(installError, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         }, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
-        val actions = LinearLayout(ctx.context).apply {
+        val actions = MirrorLinearLayout(ctx.context).apply {
             orientation = HORIZONTAL
             gravity = Gravity.END or Gravity.CENTER_VERTICAL
             setPadding(ctx.px(16f), ctx.px(16f), ctx.px(16f), ctx.px(16f))
@@ -188,18 +191,13 @@ internal class MoreInfoUpdateView(
         super.onDetachedFromWindow()
     }
 
-    /**
-     * [tv] at least one `line-height: normal` line tall, as GeckoView lays that line out for its font
-     * ([CssLineBoxSpan.normalLine]), its text centered in it: half the leading above, half below.
-     */
-    private fun normalLine(tv: TextView) {
-        val fm = tv.paint.fontMetrics
-        tv.minHeight = CssLineBoxSpan.normalLine(-fm.ascent, fm.descent, tv.textSize)[0].toInt()
-        tv.gravity = (tv.gravity and Gravity.RELATIVE_HORIZONTAL_GRAVITY_MASK) or Gravity.CENTER_VERTICAL
-    }
+    /** Again with each text: one with Hebrew in it stands on a taller line. */
+    internal fun normalLines() = listOf(title, installedKey, installedValue, latestKey, latestValue, link).forEach(::normalLineBox)
 
-    private fun keyValue(key: TextView, value: TextView) = LinearLayout(ctx.context).apply {
-        orientation = HORIZONTAL
+    private fun keyValue(key: TextView, value: TextView) = MirrorLinearLayout(ctx.context).apply {
+        orientation = LinearLayout.HORIZONTAL
+        // `.row` is a flex box: each at the row's top, however much taller the other's line is.
+        isBaselineAligned = false
         addView(key, LayoutParams(0, WRAP_CONTENT, 1f))
         addView(value, LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
         value.gravity = Gravity.END
@@ -231,6 +229,7 @@ internal class MoreInfoUpdateView(
         latestKey.text = HaDisplay.attributeName(s, "latest_version")
         latestValue.text = attrs["latest_version"]?.toString() ?: HaText.ui("state.default.unavailable")
         link.visibility = if (releaseUrl(s) != null) VISIBLE else GONE
+        normalLines()
         bindNotes(s)
         bindFooter(s)
     }
@@ -260,6 +259,8 @@ internal class MoreInfoUpdateView(
                 lineHeight = -1f
                 lineHeightFactor = -1f
             }
+            // `ha-markdown { direction: ltr }`: release notes are, on any page.
+            renderer.ownRtl = false
             renderer.render(markdown, notes, root, MdSheet.EMPTY, breaks = false)
         }
         // The content's last margin: the summary's 16 px when nothing follows it.
@@ -271,8 +272,8 @@ internal class MoreInfoUpdateView(
     private fun bindFooter(s: EntityState) {
         val attrs = s.attributes
         val installing = attrs["in_progress"] == true
-        val latest = attrs["latest_version"]?.toString()
-        val skipped = attrs["skipped_version"]?.toString()
+        val latest = attrs["latest_version"]?.toString()?.ifEmpty { null }
+        val skipped = attrs["skipped_version"]?.toString()?.ifEmpty { null }
         val latestSkipped = latest != null && skipped == latest
         if (s.state == "off" && skipped != null) {
             skip.setLabel(HaText.ui("ui.dialogs.more_info_control.update.clear_skipped"))
@@ -291,7 +292,7 @@ internal class MoreInfoUpdateView(
 
     private fun skipOrClear() {
         val s = ctx.store[entityId] ?: return
-        val service = if (s.state == "off" && s.attributes["skipped_version"] != null) "clear_skipped" else "skip"
+        val service = if (s.state == "off" && !s.attributes["skipped_version"]?.toString().isNullOrEmpty()) "clear_skipped" else "skip"
         ctx.callService("update", service, JSONObject().put("entity_id", entityId), null)
     }
 
@@ -299,29 +300,44 @@ internal class MoreInfoUpdateView(
     private fun startInstall() {
         val s = ctx.store[entityId] ?: return
         val data = JSONObject().put("entity_id", entityId)
-        val latest = s.attributes["latest_version"]?.toString()
+        val latest = s.attributes["latest_version"]?.toString()?.ifEmpty { null }
         if (s.supports(UpdateFeatures.SPECIFIC_VERSION) && latest != null) data.put("version", latest)
         installErrorText = null
         bindFooter(s)
         val msg = JSONObject().put("type", "call_service").put("domain", "update").put("service", "install").put("service_data", data)
         ctx.callWs(msg) { ok, _, err ->
+            if (!ok) ctx.main.post { installFailed(err) }
+        }
+    }
+
+    /** HA's _localizeInstallError uses the integration's exception before its raw message. */
+    private fun installFailed(msg: JSONObject?) {
+        val fallback = msg?.optString("message", "").orEmpty().ifEmpty { msg?.optString("code", "").orEmpty() }
+        val integration = msg?.optString("translation_domain", "").orEmpty()
+        val key = msg?.optString("translation_key", "").orEmpty()
+        if (integration.isEmpty() || key.isEmpty()) return showInstallFailure(fallback)
+        val request = JSONObject().put("type", "frontend/get_translations").put("category", "exceptions")
+            .put("integration", JSONArray().put(integration)).put("language", HaLocale.current.language)
+        ctx.callWs(request) { ok, result, _ ->
             ctx.main.post {
-                if (ok) return@post
-                val message = err?.optString("message")?.takeIf { it.isNotEmpty() } ?: err?.optString("code").orEmpty()
-                if (!shownInSheet()) {
-                    // `_isShown()` is false: the dialog closed, is closing, or shows its History tab. HA tells it in a
-                    // toast over the page, for 10 s. (Its Supervisor logs action is for a Supervisor update, which
-                    // HA's own dialog shows: MoreInfoRoute.)
-                    ctx.showToast(dev.glassworks.engine.vitro.ui.HaToast(
-                        HaText.ui("ui.dialogs.more_info_control.update.install_failed", "error" to message),
-                        durationMs = INSTALL_FAILED_TOAST_MS,
-                    ))
-                    return@post
-                }
-                installErrorText = message
-                ctx.store[entityId]?.let(::bindFooter)
+                val resources = (result as? JSONObject)?.takeIf { ok }?.optJSONObject("resources")
+                val translated = resources?.optString(ServiceCallFailure.exceptionKey(integration, key), "")
+                showInstallFailure(if (translated.isNullOrEmpty()) fallback else ServiceCallFailure.message("update", "install", msg, translated))
             }
         }
+    }
+
+    private fun showInstallFailure(message: String) {
+        // The dialog can close or switch to History while the translation is loading.
+        if (!shownInSheet()) {
+            ctx.showToast(dev.glassworks.engine.vitro.ui.HaToast(
+                HaText.ui("ui.dialogs.more_info_control.update.install_failed", "error" to message),
+                durationMs = INSTALL_FAILED_TOAST_MS,
+            ))
+            return
+        }
+        installErrorText = message
+        ctx.store[entityId]?.let(::bindFooter)
     }
 
     /** Each message as HA's `ha-alert` of its severity, with its Markdown. */
@@ -332,6 +348,8 @@ internal class MoreInfoUpdateView(
         messages.removeAllViews()
         for (m in list) {
             val alert = HaAlert(ctx, m.severity)
+            // A message's own first letter decides (`estimateDirection`).
+            renderer.ownRtl = TextDirectionHeuristics.FIRSTSTRONG_LTR.isRtl(m.message, 0, m.message.length)
             alert.bindMarkdown(m.message, renderer)
             // `.release-notes-message`: 16 px under each.
             messages.addView(alert, LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = ctx.px(16f) })
@@ -341,9 +359,8 @@ internal class MoreInfoUpdateView(
     private fun fetchReleaseNotes() {
         val msg = JSONObject().put("type", "update/release_notes").put("entity_id", entityId)
         // HA 2026.12 translates the messages into the user's language; an older HA refuses a key it doesn't know, so
-        // it goes only to an HA known to be 2026.12 or later (not to one whose config hasn't come yet).
-        val version = ctx.haConfig().optString("version", "")
-        if (version.isNotEmpty() && HaRelease.has(HaChange.RELEASE_NOTES_LANGUAGE, version)) msg.put("language", HaLocale.current.language)
+        // it goes only to an HA known to be 2026.12 or later (not to one that hasn't said).
+        if (HaRelease.hasReported(HaChange.RELEASE_NOTES_LANGUAGE, ctx.haConfig())) msg.put("language", HaLocale.current.language)
         ctx.callWs(msg) { ok, result, err ->
             ctx.main.post {
                 if (detached) return@post
@@ -418,7 +435,7 @@ internal class MoreInfoUpdateView(
                 }
                 return HaText.ui("ui.card.update.installing")
             }
-            val latest = attrs["latest_version"]?.toString()
+            val latest = attrs["latest_version"]?.toString()?.ifEmpty { null }
             if (s.state == "off" && latest != null && attrs["skipped_version"]?.toString() == latest) return latest
             return s.formattedState()
         }
@@ -426,13 +443,12 @@ internal class MoreInfoUpdateView(
 }
 
 /**
- * The dialog's `state-card-content` row for a plain entity (`state-info` and its state): the 40 px `state-badge` (the
- * entity's picture in a circle, else its icon in its state color), the name over when it last changed, and the state
+ * The dialog's `state-card-content` row for a plain entity (`state-info` and its state): the 40 px `state-badge` ([MoreInfoBadge]:
+ * the entity's picture, else its icon in its state color), the name over when it last changed, and the state
  * at the end. Its sides are the dialog's 24 px.
  */
-internal class MoreInfoStateRow(private val ctx: VitroCardContext, private val entityId: String) : LinearLayout(ctx.context) {
-    private val icon = MdiIconView(ctx.context)
-    private val picture = CirclePicture(ctx)
+internal class MoreInfoStateRow(private val ctx: VitroCardContext, private val entityId: String) : MirrorLinearLayout(ctx.context) {
+    private val badge = MoreInfoBadge(ctx, entityId)
     private val name = cssText(ctx, 14f, ctx.theme.primaryTextColor).apply {
         maxLines = 1
         ellipsize = TextUtils.TruncateAt.END
@@ -444,19 +460,17 @@ internal class MoreInfoStateRow(private val ctx: VitroCardContext, private val e
         ellipsize = TextUtils.TruncateAt.END
         gravity = Gravity.CENTER_VERTICAL
     }
+    private val times = StateTimesTip(ctx, time)
     private val value = cssText(ctx, 14f, ctx.theme.primaryTextColor).apply {
         maxLines = 1
         gravity = Gravity.CENTER_VERTICAL or Gravity.END
     }
-    private var pictureUrl: String? = null
 
     init {
         orientation = HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
         setPadding(ctx.px(24f), 0, ctx.px(24f), 0)
-        val badge = FrameLayout(ctx.context)
-        badge.addView(icon, FrameLayout.LayoutParams(ctx.px(24f), ctx.px(24f), Gravity.CENTER))
-        badge.addView(picture, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+        for (line in listOf(name, time, value)) (line as? GeckoCutText)?.pageParagraph = true
         addView(badge, LayoutParams(ctx.px(40f), ctx.px(40f)))
         val labels = LinearLayout(ctx.context).apply { orientation = VERTICAL }
         labels.addView(name, LayoutParams(MATCH_PARENT, Math.round(16.8f * ctx.dp)))
@@ -467,47 +481,12 @@ internal class MoreInfoStateRow(private val ctx: VitroCardContext, private val e
 
     /** Shows [s] with [state] at the end. */
     fun bind(s: EntityState?, state: String) {
-        val url = s?.entityPicture
-        if (url != pictureUrl) {
-            pictureUrl = url
-            picture.setBitmap(null)
-            if (url != null) ctx.loadImage(url, owner = picture) { bmp -> if (pictureUrl == url) picture.setBitmap(bmp) }
-        }
-        picture.visibility = if (url != null) VISIBLE else GONE
-        icon.visibility = if (url != null) INVISIBLE else VISIBLE
-        // state-badge: the state's color where HA colors it (an update available is orange), else the icon color. Its
-        // `--state-inactive-color: initial` keeps an inactive state (a skipped update is off) in the icon color.
-        icon.setIcon(MdiIcons.resolveIconName(null, s), s?.let { HaStateColor.of(ctx, it, inactiveDefault = false) } ?: ctx.theme.stateIconColor)
+        badge.bind(s)
         val parts = HaDisplay.nameParts(entityId, s?.friendlyName ?: entityId)
         name.text = parts.entity ?: parts.device ?: s?.friendlyName ?: entityId
         time.text = s?.takeIf { it.lastChanged > 0.0 }?.let { HaFormat.capitalize(HaFormat.relativeTime((it.lastChanged * 1000).toLong(), ctx.now())) }.orEmpty()
+        times.bind(s)
         value.text = state
-    }
-
-    /** `state-badge`'s picture: `background-size: cover` in a circle. */
-    private class CirclePicture(ctx: VitroCardContext) : View(ctx.context) {
-        private val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
-        private var bitmap: Bitmap? = null
-
-        fun setBitmap(b: Bitmap?) {
-            bitmap = b
-            paint.shader = null
-            invalidate()
-        }
-
-        override fun onDraw(canvas: Canvas) {
-            val b = bitmap ?: return
-            if (paint.shader == null || width == 0) {
-                val shader = BitmapShader(b, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
-                val scale = maxOf(width / b.width.toFloat(), height / b.height.toFloat())
-                shader.setLocalMatrix(android.graphics.Matrix().apply {
-                    setScale(scale, scale)
-                    postTranslate((width - b.width * scale) / 2f, (height - b.height * scale) / 2f)
-                })
-                paint.shader = shader
-            }
-            canvas.drawCircle(width / 2f, height / 2f, minOf(width, height) / 2f, paint)
-        }
     }
 }
 
@@ -617,7 +596,9 @@ internal object VacuumEase {
  * `ha-spinner` / webawesome's spinner: a [sizeDp] ring, its track in `--divider-color` (a button's: its label color at
  * 10 %), the indicator arc in `--primary-color` (a button's: its label color) turning once every [periodMs].
  */
-internal class HaSpinner(private val ctx: VitroCardContext, private val sizeDp: Float, private val small: Boolean = false) : View(ctx.context) {
+internal class HaSpinner(
+    private val ctx: VitroCardContext, private val sizeDp: Float, private val small: Boolean = false, internal val strokeDp: Float = if (small) 2f else 4f,
+) : View(ctx.context) {
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeCap = Paint.Cap.ROUND
@@ -626,14 +607,17 @@ internal class HaSpinner(private val ctx: VitroCardContext, private val sizeDp: 
         set(v) { field = v; invalidate() }
     private val start = SystemClock.uptimeMillis()
     private val periodMs = if (small) 2000L else 3500L
-    internal val strokeDp = if (small) 2f else 4f
     private val oval = RectF()
+
+    /** Stands still once nobody is there ([Attention]) and turns again with the next touch: for one that may show all day. */
+    var restsWhenAway = false
 
     /** True while the spinner asks for its own next frame: the animator scale was read as the loop started. */
     private var looping = false
 
     override fun onDetachedFromWindow() {
         looping = false
+        Attention.forget(this)
         super.onDetachedFromWindow()
     }
 
@@ -658,7 +642,9 @@ internal class HaSpinner(private val ctx: VitroCardContext, private val sizeDp: 
             // (device parity run, `more-info-update-installing`'s Update button).
             canvas.drawArc(oval, REST_START_DEG, REST_SWEEP_DEG, false, paint)
         }
-        looping = anim && isAttachedToWindow && visibility == VISIBLE
+        val rests = restsWhenAway && anim && Attention.away()
+        if (rests) Attention.onBack(this) { invalidate() }
+        looping = anim && !rests && isAttachedToWindow && visibility == VISIBLE
         if (looping) postInvalidateOnAnimation()
     }
 

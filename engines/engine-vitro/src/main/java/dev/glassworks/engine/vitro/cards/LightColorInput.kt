@@ -9,17 +9,19 @@ import android.graphics.Color
 import android.text.Editable
 import android.text.TextWatcher
 import android.view.Gravity
-import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
+import dev.glassworks.engine.TypingField
+import dev.glassworks.engine.showForPanel
 import dev.glassworks.engine.vitro.data.HaText
+import dev.glassworks.engine.vitro.ui.OpenWindows
 import dev.glassworks.engine.vitro.ui.VitroCardContext
 import java.util.Locale
 
 /** The Android chooser behind light-color-rgb-picker's input[type=color]. Keep edits local until OK. */
 internal fun showLightColorInput(ctx: VitroCardContext, initial: Int, apply: (Int) -> Unit): AlertDialog {
     val title = HaText.ui("ui.dialogs.more_info_control.light.color")
-    val field = EditText(ctx.context).apply {
+    val field = TypingField(ctx.context).apply {
         setSingleLine()
         setSelectAllOnFocus(true)
         hint = "#RRGGBB"
@@ -36,7 +38,10 @@ internal fun showLightColorInput(ctx: VitroCardContext, initial: Int, apply: (In
         orientation = LinearLayout.VERTICAL
         gravity = Gravity.CENTER_HORIZONTAL
         val pad = ctx.px(20f)
-        setPadding(pad, 0, pad, 0)
+        // A dragged marker is over the finger, past the wheel's top: the scroller would cut it off there without room.
+        clipChildren = false
+        clipToPadding = false
+        setPadding(pad, ctx.px(200f * RgbColorWheelView.MARKER_OVER), pad, 0)
         addView(wheel, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, ctx.px(200f)))
         addView(field)
     }
@@ -44,8 +49,9 @@ internal fun showLightColorInput(ctx: VitroCardContext, initial: Int, apply: (In
         .setTitle(title)
         .setView(ScrollView(ctx.context).apply { addView(body) })
         .setNegativeButton(android.R.string.cancel, null)
-        .setPositiveButton(android.R.string.ok) { _, _ -> selected()?.let(apply) }
-        .show()
+        .setPositiveButton(android.R.string.ok) { d, _ -> if ((d as AlertDialog).isShowing) selected()?.let(apply) }
+        .showForPanel(ctx.context)
+    dialog.window?.asksForInput(ctx.context)
     field.addTextChangedListener(object : TextWatcher {
         override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
         override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
@@ -56,5 +62,6 @@ internal fun showLightColorInput(ctx: VitroCardContext, initial: Int, apply: (In
         }
     })
     display(initial)
+    OpenWindows.add(OpenWindows.Window(ctx.context, input = true, dialog = dialog, close = {}))
     return dialog
 }

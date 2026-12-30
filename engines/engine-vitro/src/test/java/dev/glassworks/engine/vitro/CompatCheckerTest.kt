@@ -79,7 +79,7 @@ class CompatCheckerTest {
         // its entities out, so HA's frontend draws the view.
         val all = card(
             """{"type": "custom:auto-entities", "filter": {"include": [{"area": "kitchen", "domain": "light"},
-                {"or": [{"device": "Lamp"}, {"domain": "switch"}]}], "exclude": [{"integration": "hue"}]}}""",
+                {"or": [{"device": "Lamp"}, {"domain": "switch"}]}], "exclude": [{"integration": "hue*"}]}}""",
         ).unsupportedOptions
         assertTrue(all.toString(), listOf("include[0].area", "include[1].or[0].device", "exclude[0].integration").all { k -> all.any { k in it } })
         assertFalse(all.toString(), all.any { ".domain" in it })
@@ -91,11 +91,11 @@ class CompatCheckerTest {
     @Test
     fun anInteractionStateInsideNotStillMatchesAtRest() {
         // `:not(:hover)` matches the card at rest: the rule isn't harmless, even if every alternative mentions :hover.
-        val css = "ha-card:is(:hover, :not(:hover)) .x { opacity: .2 }"
+        val css = "ha-card:is(:hover, :not(:hover)) .content { opacity: .2 }"
         val v = verdict("""{"type": "custom:mushroom-template-card", "card_mod": {"style": ${style(css)}}}""")
         assertTrue(v.reasons.toString(), v.reasons.isNotEmpty())
         // `:is(:hover, :focus)` still only matches while touched.
-        assertNative("""{"type": "custom:mushroom-template-card", "card_mod": {"style": ${style("ha-card:is(:hover, :focus) .x { opacity: .2 }")}}}""")
+        assertNative("""{"type": "custom:mushroom-template-card", "card_mod": {"style": ${style("ha-card:is(:hover, :focus) .content { opacity: .2 }")}}}""")
     }
 
     @Test
@@ -191,6 +191,48 @@ class CompatCheckerTest {
         assertTrue(first.reasons.isNotEmpty() || first.notes.isNotEmpty())
     }
 
+    /** The same cases as vitroCompat.test.ts. */
+    @Test
+    fun aVariableIsNotedOnACardThatDoesntReadIt() {
+        val cases = listOf(
+            Triple("""{"type": "heading", "heading": "Hall"}""", "--ha-heading-card-title-font-size: 20px", false),
+            Triple("""{"type": "heading", "heading": "Hall", "heading_style": "subtitle"}""", "--ha-heading-card-title-font-size: 20px", true),
+            Triple("""{"type": "heading", "heading": "Hall"}""", "--ha-heading-card-subtitle-color: red", true),
+            Triple("""{"type": "heading", "heading": "Hall", "heading_style": "subtitle"}""", "--ha-heading-card-subtitle-color: red; --ha-heading-card-subtitle-line-height: 2", false),
+            Triple("""{"type": "picture-glance", "image": "/local/a.png", "entities": ["light.a"]}""", "--ha-picture-card-text-color: red; --ha-picture-icon-button-on-color: red", false),
+            Triple("""{"type": "picture-entity", "entity": "light.a", "image": "/local/a.png"}""", "--ha-picture-card-background-color: red", false),
+            Triple("""{"type": "picture-entity", "entity": "light.a", "image": "/local/a.png"}""", "--ha-picture-icon-button-color: red", true),
+            Triple("""{"type": "tile", "entity": "light.a"}""", "--ha-tile-info-primary-color: red", false),
+            Triple("""{"type": "button", "entity": "light.a"}""", "--ha-tile-info-primary-color: red", true),
+            Triple("""{"type": "entities", "entities": ["light.a"]}""", "--ha-switch-thumb-border-color: red; --ha-slider-thumb-color: red; --ha-card-header-font-family: serif", false),
+            Triple("""{"type": "tile", "entity": "light.a"}""", "--ha-switch-thumb-border-color: red", true),
+            Triple("""{"type": "tile", "entity": "light.a"}""", "--ha-card-header-font-family: serif", true),
+            Triple("""{"type": "tile", "entity": "light.a"}""", "color: red; /* --ha-slider-thumb-color: red; */", false),
+            Triple("""{"type": "markdown", "title": "A", "content": "x"}""", "--ha-card-header-font-family: serif", false),
+            Triple("""{"type": "vertical-stack", "cards": [{"type": "tile", "entity": "light.a"}]}""", "--ha-tile-info-primary-color: red", false),
+            Triple("""{"type": "custom:stack-in-card", "cards": [{"type": "tile", "entity": "light.a"}]}""", "--ha-tile-info-primary-color: red", false),
+            Triple("""{"type": "entity-filter", "entities": ["light.a"], "state_filter": ["on"]}""", "--ha-switch-thumb-border-color: red", false),
+            Triple("""{"type": "tile", "entity": "light.a"}""", "--ha-card-background: #223344; --ha-card-border-radius: 28px; --ha-card-border-width: 0; --ha-card-border-color: red; --ha-card-box-shadow: none", false),
+            Triple("""{"type": "tile", "entity": "light.a"}""", "--ha-card-border-radius: calc(12px * 2); --ha-card-border-width: 1.5em; --ha-card-background: linear-gradient(red, blue)", false),
+            Triple("""{"type": "tile", "entity": "light.a"}""", "--ha-card-border-radius: 50%", false),
+            Triple("""{"type": "tile", "entity": "light.a"}""", "--ha-card-border-radius: 20px / 10px", false),
+            Triple("""{"type": "tile", "entity": "light.a"}""", "--ha-card-border-radius: calc(20px / 2)", false),
+            Triple("""{"type": "tile", "entity": "light.a"}""", "--ha-card-border-radius: calc(50% + 4px)", true),
+            Triple("""{"type": "tile", "entity": "light.a"}""", "--ha-card-border-radius: 12px 0 0 12px", false),
+            Triple("""{"type": "tile", "entity": "light.a"}""", "--ha-card-border-radius: 20pt 1cm 3pc 1mm / 1in 2q", false),
+            Triple("""{"type": "tile", "entity": "light.a"}""", "--ha-card-border-radius: calc(25% + 2pt)", true),
+            Triple("""{"type": "tile", "entity": "light.a"}""", "--ha-card-border-radius: 2vw", true),
+            Triple("""{"type": "tile", "entity": "light.a"}""", "--ha-card-background: url(/local/a.png)", true),
+            Triple("""{"type": "tile", "entity": "light.a"}""", "--ha-card-box-shadow: inset 0 0 4px red", false),
+            Triple("""{"type": "tile", "entity": "light.a"}""", "--ha-card-box-shadow: 0 0 calc(2px + 1em) red, inset 0 0 1vw red", true),
+        )
+        for ((json, css, noted) in cases) {
+            val card = JSONObject(json).put("card_mod", JSONObject().put("style", "ha-card { $css }"))
+            val notes = CardCompat.check(LovelaceParser.parseCard(card)).notes.filter { "`--ha-" in it }
+            assertEquals("$json with $css: $notes", noted, notes.isNotEmpty())
+        }
+    }
+
     @Test
     fun mirrorTextOnlyMarkdownWithTypographySheetIsNative() {
         val v = assertNative(
@@ -202,6 +244,15 @@ class CompatCheckerTest {
                 }}}""",
         )
         assertTrue(v.notes.isEmpty())
+    }
+
+    @Test
+    fun theOldNameOfTimeFormatIsNativeWhereHomeAssistantTakesIt() {
+        // migrate-card-config.ts: every row but a custom one, a conditional row's, and a glance card's entities (#3908).
+        assertNative("""{"type": "entities", "entities": [{"entity": "sensor.a", "format": "datetime"},
+            {"type": "simple-entity", "entity": "scene.a", "format": "date"},
+            {"type": "conditional", "conditions": [{"entity": "sensor.a", "state": "on"}], "row": {"entity": "sensor.a", "format": "time", "time_format": "date"}}]}""")
+        assertNative("""{"type": "glance", "entities": [{"entity": "sensor.a", "format": "time"}]}""")
     }
 
     @Test
@@ -319,11 +370,11 @@ class CompatCheckerTest {
         assertNull(dev.glassworks.engine.vitro.compat.WebFallback.cardReason(card("""{"type": "tile", "entity": "input_select.a", "features": [{"type": "select-options"}]}""")))
         // fan-speed draws HA's slider or its speed buttons, as the fan's step decides (tile-fan, tile-fan-speeds).
         assertNull(dev.glassworks.engine.vitro.compat.WebFallback.cardReason(card("""{"type": "tile", "entity": "fan.a", "features": [{"type": "fan-speed"}, {"type": "toggle"}]}""")))
-        // Inline features, alarm-modes, lock-commands and the slice-4 styles are native; light-effect isn't drawn yet.
+        // Inline features, alarm-modes, lock-commands and the slice-4 styles are native; a custom one isn't.
         assertNull(dev.glassworks.engine.vitro.compat.WebFallback.cardReason(card("""{"type": "tile", "entity": "light.desk", "features_position": "inline", "features": [{"type": "light-brightness"}]}""")))
         assertNull(dev.glassworks.engine.vitro.compat.WebFallback.cardReason(card("""{"type": "tile", "entity": "alarm_control_panel.a", "features": [{"type": "alarm-modes"}, {"type": "toggle"}]}""")))
         assertNull(dev.glassworks.engine.vitro.compat.WebFallback.cardReason(card("""{"type": "tile", "entity": "lock.front", "features": [{"type": "lock-commands"}]}""")))
-        assertFrontend("""{"type": "tile", "entity": "light.desk", "features": [{"type": "light-effect"}]}""", "`features[0].type: light-effect`")
+        assertFrontend("""{"type": "tile", "entity": "light.desk", "features": [{"type": "custom:clock-feature"}]}""", "`features[0].type: custom:clock-feature`")
     }
 
     @Test
@@ -365,8 +416,8 @@ class CompatCheckerTest {
     @Test
     fun unmodeledShadowPathsFallBack() {
         assertIsland(
-            """{"type": "custom:mushroom-template-card", "card_mod": {"style": {"mushroom-shape-icon$": ${style(".shape { --icon-size: 64px }")}}}}""",
-            "card_mod path `mushroom-shape-icon$`",
+            """{"type": "custom:mushroom-template-card", "card_mod": {"style": {"ha-tile-icon$": ${style(".shape { --icon-size: 64px }")}}}}""",
+            "card_mod path `ha-tile-icon$`",
         )
         assertIsland(
             """{"type": "markdown", "content": "x", "card_mod": {"style": {"ha-markdown$": {"ha-markdown-element$": "p { color: red }"}}}}""",
@@ -407,14 +458,14 @@ class CompatCheckerTest {
         fun mushroom(css: String) = """{"type": "custom:mushroom-template-card", "primary": "x", "card_mod": {"style": ${style(css)}}}"""
         // The browser reads `"/*"` as a string, so the `@media` after it applies; read as a comment up to the real one,
         // it hid the at-rule and the card stayed native.
-        assertIsland(mushroom("""ha-card { --label: "/*"; } @media (max-width: 1px) { ha-card { padding: 0 } } /* note */"""), "`@media`")
-        assertIsland(mushroom("""ha-card { --label: '/*'; } ha-card .primary { font-size: 20px } /* note */"""), "reaches inside the card")
+        assertIsland(mushroom("""ha-card { --label: "/*"; } @media (hover: none) { ha-card { padding: 0 } } /* note */"""), "`@media`")
+        assertIsland(mushroom("""ha-card { --label: '/*'; } ha-card .content { font-size: 20px } /* note */"""), "reaches inside the card")
         // A real comment still goes, the at-rule in it included.
         assertNative(mushroom("/* @media (max-width: 1px) { } */ ha-card { opacity: 0.5 }"))
         // Nor does a brace or a `;` in a string open a block or end a selector.
         assertNative(mushroom("""ha-card { --label: "/* { */"; opacity: 0.5 }"""))
         assertNative(mushroom("""ha-card[data-label="a;b{"] { opacity: 0.5 }"""))
-        assertIsland(mushroom("""ha-card { --label: "{"; } ha-card .primary { font-size: 20px }"""), "reaches inside the card")
+        assertIsland(mushroom("""ha-card { --label: "{"; } ha-card .content { font-size: 20px }"""), "reaches inside the card")
     }
 
     @Test
@@ -427,7 +478,7 @@ class CompatCheckerTest {
         // A bare declaration at the top (card-mod's `<style>` drops it) with an address in `url()`.
         assertNative(mushroom("--art: url(/local/a@home.png); ha-card { opacity: 0.5 }"))
         // At the start of the sheet, or after a rule or a `;`, it is.
-        assertIsland(mushroom("@media (max-width: 1px) { ha-card { padding: 0 } }"), "`@media`")
+        assertIsland(mushroom("@media (hover: none) { ha-card { padding: 0 } }"), "`@media`")
         assertIsland(mushroom("ha-card { opacity: 0.5 }\n  @supports (display: grid) { ha-card { padding: 0 } }"), "`@supports`")
         assertIsland(mushroom("@charset \"utf-8\"; @layer base { ha-card { padding: 0 } }"), "`@layer`")
         assertNative(mushroom("@charset \"utf-8\"; ha-card { opacity: 0.5 }"))
@@ -440,12 +491,23 @@ class CompatCheckerTest {
         assertIsland(tileWith("ha-card { background: radial-gradient(circle, #fff, #000) }"), "only linear gradients")
         assertIsland(tileWith("ha-card { transform: scale(0.9) }"), "transform")
         assertIsland(tileWith("ha-card { animation: pulse 2s infinite } @keyframes pulse { 50% { opacity: 0.5 } }"), "animation")
-        assertIsland(tileWith("@media (max-width: 600px) { ha-card { padding: 0 } }"), "`@media`")
+        // The rules of a query Vitro reads are checked as any other (#4016); it can't tell whether another one holds.
+        assertNative(tileWith("@media (max-width: 600px) { ha-card { padding: 0 } }"))
+        assertIsland(tileWith("@media (max-width: 600px) { ha-card { filter: grayscale(1) } }"), "filter")
+        assertIsland(tileWith("@media (pointer: coarse) { ha-card { padding: 0 } }"), "`@media`")
+        assertIsland(tileWith("@media (max-width: 40em) { ha-card { padding: 0 } }"), "`@media`")
         assertIsland(tileWith("ha-card { filter: grayscale(1) }"), "filter")
         assertIsland(tileWith("ha-card { border: 2px dashed #fff }"), "only solid borders")
         assertIsland(tileWith("ha-card { height: 120px }"), "height")
         assertIsland(tileWith("ha-card { width: 50% }"), "only applies to pinned")
-        assertIsland(tileWith("ha-card { box-shadow: inset 0 0 4px #000 }"), "inset")
+        assertNative(tileWith("ha-card { box-shadow: 0 2px 4px #000, inset 0 0 4px #000 }"))
+        assertNative(tileWith("ha-card { box-shadow: inset 0 0 calc(2 * 1em) color-mix(in srgb, rgb(255, 0, 0) 50%, #000), 0 .2em 1rem }"))
+        // One layer it can't read, and a browser draws the others too.
+        for (css in listOf("0 0 1vh red", "0 2px 4px #000, inset 0 0 calc(1vw + 2px) red", "inset 0 0 min(4px, 1em) red", "0 0 4px oklch(0.5 0.1 200)")) {
+            assertIsland(tileWith("ha-card { box-shadow: $css }"), "only a browser reads")
+        }
+        // One no browser takes is dropped: it costs nobody a native card.
+        for (css in listOf("0 2 4px red", "0 0 4px nocolor", "0 0 -4px red")) assertNative(tileWith("ha-card { box-shadow: $css }"))
         assertIsland(tileWith("ha-card { color: red }"), "`color: red` isn't supported here")
         // The same `color` on a Markdown card flows into its text through the cascade.
         assertNative("""{"type": "markdown", "content": "x", "card_mod": {"style": ${style("ha-card { color: red; font-size: 18px }")}}}""")
@@ -482,29 +544,79 @@ class CompatCheckerTest {
         // A dashed side isn't drawn natively, as a dashed border isn't.
         assertIsland("""{"type": "entities", "entities": ["light.a"], "card_mod": {"style": ${style("ha-card { border-left: 4px dashed red }")}}}""", "only solid borders")
         assertIsland("""{"type": "entities", "entities": ["light.a"], "card_mod": {"style": ${style("ha-card { border-left-style: dotted }")}}}""", "only solid borders")
-        // A card laid out from its outer edge doesn't draw them: the tile stays native with a note, and a Mushroom
-        // card with a stripe keeps its island (the census's `-horizontal-stripe` cases).
-        assertIsland("""{"type": "tile", "entity": "light.a", "card_mod": {"style": ${style(stripe)}}}""", "`border-left: 4px solid")
-        assertIsland(
-            """{"type": "custom:mushroom-entity-card", "entity": "light.a", "card_mod": {"style": ${style(stripe)}}}""",
-            "`border-left: 4px solid",
-        )
+        // Nor is a width or a color Vitro can't read: it would draw another one than the browser.
+        assertIsland("""{"type": "entities", "entities": ["light.a"], "card_mod": {"style": ${style("ha-card { border-left: calc(2px + 2px) solid red }")}}}""", "a width or a color Vitro can't read")
+        // Mushroom's cards draw them too (#4013), but its title and chips cards have no card of their own.
+        for (type in listOf("entity", "template", "light")) {
+            assertNative("""{"type": "custom:mushroom-$type-card", "entity": "light.a", "card_mod": {"style": ${style(stripe)}}}""")
+        }
+        // So do HA's tile and the cards built like it.
+        for (body in listOf(
+            """"type": "tile", "entity": "light.a"""", """"type": "toggle-group", "entities": ["light.a"]""", """"type": "shortcut", "label": "A"""",
+            """"type": "alert", "entity": "lock.a"""", """"type": "home-summary", "summary": "light"""", """"type": "updates"""", """"type": "repairs"""", """"type": "discovered-devices"""",
+        )) {
+            val drawn = assertNative("""{$body, "card_mod": {"style": ${style(stripe)}}}""")
+            assertTrue("$body: ${drawn.notes}", drawn.notes.none { "border-left" in it })
+        }
+        assertIsland("""{"type": "custom:mushroom-title-card", "title": "Hi", "card_mod": {"style": ${style("ha-card { border-left: 4px solid red !important; }")}}}""", "`border-left: 4px solid")
     }
 
     @Test
     fun cardOptionsVitroCannotDrawFallBack() {
-        assertFrontend("""{"type": "tile", "entity": "light.a", "features": [{"type": "light-color-favorites"}]}""", "`features[0].type: light-color-favorites`")
-        assertFrontend("""{"type": "entities", "entities": [{"type": "custom:slider-entity-row", "entity": "light.a"}]}""", "`entities[0].type: custom:slider-entity-row`")
-        assertFrontend("""{"type": "entities", "entities": [{"type": "cast", "dashboard": "lovelace"}]}""", "`entities[0].type: cast`")
+        assertFrontend("""{"type": "tile", "entity": "light.a", "features": [{"type": "custom:clock-feature"}]}""", "`features[0].type: custom:clock-feature`")
+        assertFrontend("""{"type": "entities", "entities": [{"type": "custom:template-entity-row", "entity": "light.a"}]}""", "`entities[0].type: custom:template-entity-row`")
         assertFrontend("""{"type": "entities", "entities": ["light.a"], "footer": {"type": "custom:banner"}}""", "`footer.type: custom:banner`")
-        assertFrontend("""{"type": "picture-elements", "image": "/local/p.png", "elements": [{"type": "image", "image": "/local/q.png"}]}""", "image elements aren't drawn")
-        assertIsland("""{"type": "custom:mushroom-chips-card", "chips": [{"type": "alarm-control-panel", "entity": "alarm_control_panel.a"}]}""", "`chips[0].type: alarm-control-panel`")
-        assertIsland("""{"type": "custom:bubble-card", "card_type": "pop-up", "hash": "#k"}""", "`card_type: pop-up`")
+        assertFrontend("""{"type": "picture-elements", "image": "/local/p.png", "elements": [{"type": "image", "image": "/local/q.png", "filter": "blur(4px)"}]}""", "`elements[0].filter`")
+        assertIsland("""{"type": "custom:mushroom-chips-card", "chips": [{"type": "quickbar"}]}""", "`chips[0].type: quickbar`")
+        assertIsland("""{"type": "custom:bubble-card", "card_type": "climate"}""", "`card_type: climate`")
         assertIsland("""{"type": "custom:layout-card", "layout_type": "custom:foo-layout", "cards": []}""", "`layout_type: custom:foo-layout`")
-        assertFrontend("""{"type": "markdown", "content": "<ha-alert alert-type=\"warning\">Door open</ha-alert>"}""", "`<ha-alert>`")
+        assertFrontend("""{"type": "markdown", "content": "<ha-alert><video></video></ha-alert>"}""", "`<video>`")
         assertFrontend("""{"type": "markdown", "content": "<details><summary>More</summary>x</details>"}""", "`<details>`")
         // Tags HA's sanitizer escapes show as text there too, so they don't count.
         assertNull(dev.glassworks.engine.vitro.compat.WebFallback.cardReason(card("""{"type": "markdown", "content": "<script>x</script> <iframe src=\"x\"></iframe>"}""")))
+    }
+
+    /** The same texts as `vitroCompat.test.ts` and `test_audit_vitro_dashboard.py`. */
+    @Test
+    fun markdownAlertsAndTaskListsStayNative() {
+        fun reason(content: String) = dev.glassworks.engine.vitro.compat.WebFallback.cardReason(
+            dev.glassworks.engine.vitro.model.CardConfig("markdown", JSONObject().put("type", "markdown").put("content", content)))
+        for (type in listOf("NOTE", "TIP", "IMPORTANT", "WARNING", "CAUTION", "note", "Warning")) {
+            for (text in listOf("> [!$type]\n> Door open", "Hi\n\n>[!$type] Door open", "- a\n    > [!$type]\n    > b", "1. > [!$type]")) {
+                assertNull(text, reason(text))
+            }
+        }
+        // The first line of a quote, wherever it says so. The same texts in vitroCompat.test.ts and test_audit_vitro_dashboard.py.
+        for (text in listOf("> hi [!NOTE]", "> **[!NOTE]**", ">\n> [!NOTE]", "> # [!TIP]", "> > [!NOTE]", "- a\n\n  > [!NOTE]")) {
+            assertNull(text, reason(text))
+        }
+        for (text in listOf("- [ ] Filters", "* [x] Filters", "1. [X] Filters", "- a\n    - [ ] b", "> - [ ] b",
+            "- ```\n  literal\n  ```\n\n- [ ] real", "> ```\n> a\n\n- [ ] b", "1) [x] b", "a\n- [ ] b", "> a\n2) [ ] b")) {
+            assertNull(text, reason(text))
+        }
+        for (text in listOf(
+            "```\n> [!NOTE]\n- [ ] a\n```", "~~~ md\n> [!NOTE]\n~~~", "````\n```\n> [!NOTE]\n````", "    > [!NOTE]\n    - [ ] a", "[!NOTE] no quote",
+            "> [!HINT]", "> a quote", "- [link](/a)", "- []", "a - [ ] b", "[ ] a",
+            "```\n    ```\n- [ ] a\n```", "> ```\n> - [ ] a\n> ```", "- ```\n  - [ ] a\n  ```", "> a\n>\n> [!NOTE]", "> a\n> [!NOTE]",
+            "> - [!NOTE]", "- [ ]", "a\n2. [ ] b", "- - -", "* a\n\n      - [ ] code",
+        )) assertNull(text, reason(text))
+    }
+
+    @Test
+    fun aCardModThatNamesHomeAssistantsOwnVariablesStays() {
+        // The same styles in vitroCompat.test.ts and test_audit_vitro_dashboard.py (#3984).
+        for (style in listOf(
+            "ha-card { --ha-tile-info-primary-font-size: var(--ha-font-size-l); }", "ha-card { --ha-heading-card-title-font-size: var(--ha-font-size-xl); }",
+            "ha-card { padding: var(--ha-space-4); border-radius: var(--ha-border-radius-pill, 9px); }", "ha-card { --grid-card-gap: var(--stack-card-gap); --stack-card-gap: var(--grid-card-gap); }",
+        )) for (type in listOf("tile", "heading", "entities")) {
+            val raw = JSONObject().put("type", type).put("card_mod", JSONObject().put("style", style))
+            when (type) {
+                "tile" -> raw.put("entity", "light.a")
+                "heading" -> raw.put("heading", "A")
+                else -> raw.put("entities", org.json.JSONArray().put("light.a"))
+            }
+            assertNull("$type: $style", dev.glassworks.engine.vitro.compat.WebFallback.cardReason(dev.glassworks.engine.vitro.model.LovelaceParser.parseCard(raw)))
+        }
     }
 
     // ---- Routing ----
@@ -546,7 +658,7 @@ class CompatCheckerTest {
 
     @Test
     fun aNativeTypeOutsideTheSetIsTierThree() {
-        val c = card("""{"type": "custom:mushroom-template-card", "card_mod": {"style": {"mushroom-shape-icon$": ".shape { color: red }"}}}""")
+        val c = card("""{"type": "custom:mushroom-template-card", "card_mod": {"style": {"ha-tile-icon$": ".shape { color: red }"}}}""")
         assertEquals(CardTier.WEB_ISLAND, CardRouter.tier(c))
         assertEquals(CardTier.NATIVE_HACS, CardRouter.tier(card("""{"type": "custom:mushroom-template-card"}""")))
         // A built-in card stays native: the island has no HA frontend to draw it.
@@ -562,7 +674,7 @@ class CompatCheckerTest {
             JSONObject(
                 """{"cards": [
                   {"type": "vertical-stack", "cards": [{"type": "tile", "entity": "light.a"}, {"type": "custom:acme-card"}]},
-                  {"type": "custom:vertical-stack-in-card", "card_mod": {"style": "@media (min-width: 1px) { :host { margin: 0 } }"},
+                  {"type": "custom:vertical-stack-in-card", "card_mod": {"style": "@media (hover: none) { :host { margin: 0 } }"},
                    "cards": [{"type": "custom:mushroom-entity-card", "entity": "light.b"}, {"type": "custom:mushroom-entity-card", "entity": "light.c"}]}
                 ]}""",
             ),
@@ -579,7 +691,7 @@ class CompatCheckerTest {
         assertTrue(text, "ISLAND View 1 › card 2 (custom:vertical-stack-in-card)\n" in text && "  - card_mod `@media` rules aren't evaluated natively" in text)
         // stack-in-card builds a built-in stack around its cards, which the island would draw as a summary: native.
         val sic = verdict(
-            """{"type": "custom:stack-in-card", "card_mod": {"style": "@media (min-width: 1px) { :host { margin: 0 } }"},
+            """{"type": "custom:stack-in-card", "card_mod": {"style": "@media (hover: none) { :host { margin: 0 } }"},
                 "cards": [{"type": "custom:mushroom-entity-card", "entity": "light.b"}]}""",
         )
         assertEquals(CardRoute.NATIVE, sic.route)
@@ -589,7 +701,7 @@ class CompatCheckerTest {
     @Test
     fun aCustomContainerWithBuiltInCardsInsideStaysNative() {
         // In the island, stack-in-card would draw its tiles as summaries: further from HA than Vitro's native stack.
-        val media = "@media (min-width: 1px) { :host { margin: 0 } }"
+        val media = "@media (hover: none) { :host { margin: 0 } }"
         val v = verdict(
             """{"type": "custom:stack-in-card", "card_mod": {"style": ${style(media)}},
                 "cards": [{"type": "custom:mushroom-entity-card", "entity": "light.a"}, {"type": "tile", "entity": "light.b"}]}""",
@@ -622,7 +734,7 @@ class CompatCheckerTest {
     @Test
     fun cardModClassPlacementUsesTheMatchingRuleWithHighestSpecificity() {
         fun config(name: String) = """{"type":"custom:button-card","card_mod":{"class":"$name",
-            "style":":host(.hero) ha-card { position: fixed; left: 10px; right: 10px } :host { position: static }"}}"""
+            "style":":host(.hero) ha-card { position: fixed; top: 10px; bottom: 10px } :host { position: static }"}}"""
         assertIsland(config("hero"), "stretch it between them")
         assertNative(config("plain"))
     }
@@ -654,7 +766,7 @@ class CompatCheckerTest {
         assertFalse(ThemeResolver.isHostSelector("ha-card.active>div"))
         assertFalse(ThemeResolver.isHostSelector("ha-card#x + ha-card"))
         assertIsland(
-            """{"type": "custom:mushroom-template-card", "card_mod": {"style": ${style("ha-card.big .primary { font-size: 20px }")}}}""",
+            """{"type": "custom:mushroom-template-card", "card_mod": {"class": "big", "style": ${style("ha-card.big .content { font-size: 20px }")}}}""",
             "reaches inside the card",
         )
     }
@@ -663,10 +775,10 @@ class CompatCheckerTest {
     fun anInteractionStateInsideNotMatchesAtRest() {
         // `:not(:hover)` is true at rest, so its rule applies; a plain `:hover` rule never does on a touch panel.
         assertIsland(
-            """{"type": "custom:mushroom-template-card", "card_mod": {"style": ${style("ha-card:not(:hover) .shape { opacity: 0.5 }")}}}""",
+            """{"type": "custom:mushroom-template-card", "card_mod": {"style": ${style("ha-card:not(:hover) .content { opacity: 0.5 }")}}}""",
             "reaches inside the card",
         )
-        assertNative("""{"type": "custom:mushroom-template-card", "card_mod": {"style": ${style("ha-card:hover .shape { opacity: 0.5 }")}}}""")
+        assertNative("""{"type": "custom:mushroom-template-card", "card_mod": {"style": ${style("ha-card:hover .content { opacity: 0.5 }")}}}""")
     }
 
     @Test
@@ -884,14 +996,14 @@ class CompatCheckerTest {
         assertTrue(ThemeResolver.isHostSelector("ha-card.warning"))
         assertEquals(null, ThemeResolver.parseCardMod("ha-card.warning::before { opacity: 0 }").opacity)
         assertIsland(
-            """{"type": "custom:mushroom-template-card", "card_mod": {"style": ${style("ha-card.warning::before { opacity: 0 }")}}}""",
+            """{"type": "custom:mushroom-template-card", "card_mod": {"style": ${style("ha-card::before { opacity: 0 }")}}}""",
             "pseudo-element `::before`",
         )
     }
 
     @Test
     fun autoEntitiesBuildingBuiltInCardsStaysNative() {
-        val media = style("@media (min-width: 1px) { :host { margin: 0 } }")
+        val media = style("@media (hover: none) { :host { margin: 0 } }")
         // Its default `entities` card, and with `card_param: cards` a tile per entity, would be summaries in the island.
         val v = verdict("""{"type": "custom:auto-entities", "filter": {"include": [{"domain": "light"}]}, "card_mod": {"style": $media}}""")
         assertEquals(CardRoute.NATIVE, v.route)
@@ -994,7 +1106,7 @@ class CompatCheckerTest {
         val mushroom = "/hacsfiles/lovelace-mushroom/mushroom.js?hacstag=1"
         val cardMod = "/hacsfiles/lovelace-card-mod/card-mod.js?hacstag=1"
         // A native Mushroom card with an unsupported selector: the island needs Mushroom's script.
-        val styled = card("""{"type": "custom:mushroom-template-card", "card_mod": {"style": ${style("ha-card .shape { color: red }")}}}""")
+        val styled = card("""{"type": "custom:mushroom-template-card", "card_mod": {"style": ${style("ha-card .content { color: red }")}}}""")
         assertTrue("a card_mod selector is a card_mod reason", styled.compat.cardModOnly)
         assertTrue(styled.compat.inIsland(res(mushroom, cardMod)))
         assertFalse(styled.compat.inIsland(res(cardMod)))
@@ -1007,7 +1119,7 @@ class CompatCheckerTest {
         assertEquals(1, CompatChecker.check(view).islands.size)
 
         // A card_mod-only fallback also needs card-mod: without it, HA ignores card_mod and draws the card plain.
-        val pathOnly = card("""{"type": "custom:mushroom-template-card", "card_mod": {"style": {"mushroom-shape-icon$": ".shape { color: red }"}}}""")
+        val pathOnly = card("""{"type": "custom:mushroom-template-card", "card_mod": {"style": {"ha-tile-icon$": ".shape { color: red }"}}}""")
         assertTrue(pathOnly.compat.cardModOnly)
         assertTrue(pathOnly.compat.inIsland(res(mushroom, cardMod)))
         assertFalse(pathOnly.compat.inIsland(res(mushroom)))
@@ -1016,7 +1128,7 @@ class CompatCheckerTest {
         // A plain style too, though the island page could apply it itself (cardModFallback): HA wouldn't show it, and
         // an island costs a browser page per card (the census's Mushroom title card restyled inside).
         assertFalse(styled.compat.inIsland(res(mushroom)))
-        val title = card("""{"type": "custom:mushroom-title-card", "title": "Today", "card_mod": {"style": ${style(".header { padding: 0 !important; } .title { font-size: clamp(30px, 6vw, 44px) !important; }")}}}""")
+        val title = card("""{"type": "custom:mushroom-title-card", "title": "Today", "card_mod": {"style": ${style(".header { padding: 0 !important; } .title { text-transform: uppercase; }")}}}""")
         assertTrue(title.compat.cardModOnly)
         assertFalse(title.compat.inIsland(res(mushroom)))
         assertTrue(title.compat.inIsland(res(mushroom, cardMod)))
@@ -1035,7 +1147,7 @@ class CompatCheckerTest {
         val stack = "/hacsfiles/vertical-stack-in-card/vertical-stack-in-card.js"
         val mushroom = "/hacsfiles/lovelace-mushroom/mushroom.js"
         val c = card(
-            """{"type": "custom:vertical-stack-in-card", "card_mod": {"style": ${style("@media (min-width: 1px) { :host { margin: 0 } }")}},
+            """{"type": "custom:vertical-stack-in-card", "card_mod": {"style": ${style("@media (hover: none) { :host { margin: 0 } }")}},
                 "cards": [{"type": "custom:mushroom-entity-card", "entity": "light.a"}]}""",
         )
         assertTrue(c.compat.inIsland(res(cardMod, stack, mushroom)))
@@ -1048,7 +1160,7 @@ class CompatCheckerTest {
         val auto = card(
             """{"type": "custom:auto-entities", "card": {"type": "custom:layout-card"}, "card_param": "cards",
                 "filter": {"include": [{"domain": "light", "options": {"type": "custom:mushroom-light-card"}}]},
-                "card_mod": {"style": ${style("@media (min-width: 1px) { :host { margin: 0 } }")}}}""",
+                "card_mod": {"style": ${style("@media (hover: none) { :host { margin: 0 } }")}}}""",
         )
         assertFalse(auto.compat.inIsland(res(cardMod, "/hacsfiles/auto-entities/auto-entities.js", "/hacsfiles/layout-card/layout-card.js")))
         assertTrue(auto.compat.inIsland(res(cardMod, "/hacsfiles/auto-entities/auto-entities.js", "/hacsfiles/layout-card/layout-card.js", mushroom)))
@@ -1082,8 +1194,8 @@ class CompatCheckerTest {
             "right: 20px; top: 50%; transform: translateY(-50%)" to true,
             "left: 50%; bottom: 0; transform: translateX(-50%)" to true,
             "top: unset; bottom: 0; left: initial; right: 0" to true,
-            "left: 24px; right: 24px" to false,
-            "left: 24px; right: 24px; width: auto" to false,
+            "left: 24px; right: 24px" to true,
+            "left: 24px; right: 24px; width: auto" to true,
             "top: 0; bottom: 0" to false,
             "top: calc(50% - 24px); left: 0" to false,
             "left: 50%; right: 0; transform: translateX(-50%)" to false,
@@ -1095,7 +1207,7 @@ class CompatCheckerTest {
             assertEquals("`$geometry`: ${v.reasons}", native, v.isNative)
         }
         // A built-in card keeps its native renderer and notes it.
-        assertIsland("""{"type": "markdown", "content": "x", "card_mod": {"style": ${style("ha-card { position: fixed; left: 24px; right: 24px }")}}}""", "pinned card")
+        assertIsland("""{"type": "markdown", "content": "x", "card_mod": {"style": ${style("ha-card { position: fixed; top: 24px; bottom: 24px }")}}}""", "pinned card")
     }
 
     @Test
@@ -1124,9 +1236,11 @@ class CompatCheckerTest {
             report.entries.map { it.path },
         )
         assertEquals(0, CardRouter.tierCounts(view)[CardTier.WEB_ISLAND])
-        // In other layouts the marker isn't consumed, so it stays a card.
+        // In other layouts the marker isn't consumed, so it stays a card, which draws nothing (#3814).
         val masonry = LovelaceParser.parseView(0, JSONObject("""{"cards": [{"type": "custom:layout-card", "cards": [{"type": "custom:layout-break"}]}]}"""))
-        assertEquals(1, CompatChecker.check(masonry).islands.size)
+        val inMasonry = CompatChecker.check(masonry)
+        assertEquals(2, inMasonry.entries.size)
+        assertTrue(inMasonry.format(), inMasonry.islands.isEmpty())
     }
 
     @Test
@@ -1156,6 +1270,27 @@ class CompatCheckerTest {
         assertTrue(VitroSupport.BENIGN_PROPERTIES.keys.none { it in VitroSupport.CASCADE_PROPERTIES })
         assertFalse(VitroSupport.UNDRAWN_MARKDOWN_TAGS.keys.any { it !in dev.glassworks.engine.vitro.cards.MdHtml.WHITELIST })
     }
+
+    @Test
+    fun miniMediaPlayerPrimitiveIdleViewStaysNativeAndArrayOrAfterFallsBack() {
+        for (raw in listOf("true", "false", "null", "\"on\"", "5")) {
+            assertNative("""{"type": "custom:mini-media-player", "entity": "media_player.kitchen", "idle_view": $raw}""")
+        }
+        assertIsland("""{"type": "custom:mini-media-player", "entity": "media_player.kitchen", "idle_view": []}""", "`idle_view`")
+        assertIsland("""{"type": "custom:mini-media-player", "entity": "media_player.kitchen", "idle_view": {"after": 5}}""", "`idle_view.after`")
+    }
+
+    @Test
+    fun mushroomTemplateCardIgnoresHaCardFontWeightOnlyWithoutFeatures() {
+        val css = style("ha-card { font-weight: 600; }")
+        assertNative("""{"type": "custom:mushroom-template-card", "primary": "Alert", "secondary": "Check", "card_mod": {"style": $css}}""")
+        assertNative("""{"type": "custom:mushroom-template-card", "primary": "Alert", "secondary": "A\nB", "vertical": true, "multiline_secondary": true, "icon": "mdi:alert", "badge_text": "1", "card_mod": {"style": ${style("ha-card { font-weight: bold; }")}}}""")
+        assertNative("""{"type": "custom:mushroom-template-card", "primary": "Empty", "features": [], "card_mod": {"style": $css}}""")
+        // Same sheet with features must NOT hit the cached no-features entry.
+        assertIsland("""{"type": "custom:mushroom-template-card", "entity": "light.a", "primary": "Lamp", "features": [{"type": "toggle"}], "card_mod": {"style": $css}}""", "font-weight")
+        // Other cards still don't ignore ha-card font-weight.
+        assertIsland("""{"type": "custom:mushroom-entity-card", "entity": "light.a", "card_mod": {"style": $css}}""", "font-weight")
+    }
 }
 
 /**
@@ -1164,6 +1299,7 @@ class CompatCheckerTest {
  * configs never need to be in the repo.
  */
 class CompatCheckerLocalDashboardsTest {
+
     @Test
     fun realDashboardsRenderFullyNative() {
         val env = System.getenv("VITRO_PARITY_DIR")

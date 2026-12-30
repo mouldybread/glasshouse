@@ -9,11 +9,20 @@ import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Rect
 import android.view.View
+import dev.glassworks.engine.vitro.model.actionOf
 import dev.glassworks.engine.vitro.ui.A11yRole
+import dev.glassworks.engine.vitro.ui.BigPictures
+import dev.glassworks.engine.vitro.ui.PictureBox
+import dev.glassworks.engine.vitro.ui.SizedPicture
 import dev.glassworks.engine.vitro.ui.VitroAccess
 import dev.glassworks.engine.vitro.ui.VitroCardContext
+import dev.glassworks.engine.vitro.ui.VitroImageCache
 import dev.glassworks.engine.vitro.ui.bindHaActions
+import dev.glassworks.engine.vitro.ui.displayHeightPx
+import dev.glassworks.engine.vitro.ui.displayWidthPx
+import dev.glassworks.engine.vitro.ui.hasConfiguredAction
 import org.json.JSONObject
+import kotlin.math.max
 import kotlin.math.roundToInt
 
 /**
@@ -26,13 +35,20 @@ class PictureHeaderFooterView(private val ctx: VitroCardContext, config: JSONObj
     private var bitmap: Bitmap? = null
     private val paint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG)
     private val dst = Rect()
+    private val sized = SizedPicture(ctx, this) {
+        if (width <= 0) null
+        else PictureBox(width, 0, fills = false, most = max(resources.displayWidthPx, resources.displayHeightPx), across = width.toFloat(), maxPixels = BigPictures.MAX_CARD_PIXELS)
+    }
+
+    /** Currently shown bitmap (tests). */
+    internal val shownBitmapForTests: Bitmap? get() = bitmap
 
     init {
         bindHaActions(ctx, config, null, defaultTap = "more-info", defaultHold = "none")
         // HA's `hasAnyAction` (no `tap_action`, or any `tap_action`, `hold_action` or `double_tap_action` but `none`,
         // `{}` included) gives the img its `tabindex`; without one it takes no press and no focus. An image either way.
-        fun has(k: String) = config.optJSONObject(k)?.let { it.optString("action") != "none" } ?: false
-        val clickable = config.optJSONObject("tap_action") == null || has("tap_action") || has("hold_action") || has("double_tap_action")
+        fun has(k: String) = hasConfiguredAction(config, k)
+        val clickable = config.actionOf("tap_action") == null || has("tap_action") || has("hold_action") || has("double_tap_action")
         VitroAccess.role(this, A11yRole.IMAGE)
         // The img's `alt`: `alt_text`, and an empty one is decorative and names nothing. With no `alt_text` the img has
         // no name of its own and a screen reader reads its file's name: one that takes a press is named that way.
@@ -47,10 +63,13 @@ class PictureHeaderFooterView(private val ctx: VitroCardContext, config: JSONObj
             isLongClickable = false
             isFocusable = false
         }
-        ctx.loadImage(config.optString("image"), this, fullColor = true) { bmp ->
-            if (bmp != null) {
+        sized.load(config.optString("image")) { bmp ->
+            if (bmp != null && !bmp.isRecycled) {
+                val had = bitmap != null
                 bitmap = bmp
-                requestLayout()
+                val ratio = VitroImageCache.ratioOf(bmp)
+                val wantH = if (ratio > 0f && ratio.isFinite() && width > 0) (width / ratio).roundToInt() else -1
+                if (!had || (wantH >= 0 && wantH != height)) requestLayout()
                 invalidate()
             }
         }
@@ -65,13 +84,14 @@ class PictureHeaderFooterView(private val ctx: VitroCardContext, config: JSONObj
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val width = MeasureSpec.getSize(widthMeasureSpec)
-        val bmp = bitmap
-        val height = if (bmp == null || bmp.width <= 0) 0 else (width.toFloat() * bmp.height / bmp.width).roundToInt()
+        val bmp = bitmap?.takeIf { !it.isRecycled }
+        val ratio = bmp?.let { VitroImageCache.ratioOf(it) }?.takeIf { it > 0f && it.isFinite() }
+        val height = if (ratio == null) 0 else (width / ratio).roundToInt()
         setMeasuredDimension(width, height)
     }
 
     override fun onDraw(canvas: Canvas) {
-        val bmp = bitmap ?: return
+        val bmp = bitmap?.takeIf { !it.isRecycled } ?: return
         dst.set(0, 0, width, height)
         canvas.drawBitmap(bmp, null, dst, paint)
     }

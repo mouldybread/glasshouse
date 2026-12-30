@@ -24,6 +24,9 @@ import dev.glassworks.engine.vitro.island.VitroIslandServer
 import dev.glassworks.engine.vitro.ui.CardSurface
 import dev.glassworks.engine.vitro.ui.SpillsPastEdges
 import dev.glassworks.engine.vitro.ui.VitroView
+import dev.glassworks.engine.vitro.ui.paintsPastEdges
+import dev.glassworks.engine.vitro.ui.displayHeightPx
+import dev.glassworks.engine.vitro.ui.displayWidthPx
 
 /**
  * What a card that runs past its edges paints onto an island, handed to the island's page to paint under its card.
@@ -148,7 +151,7 @@ internal class IslandSpill(private val island: WebIslandCardView) {
 
     /** The most pixels this island's spill may hold: its screen's ([maxSpillPixels]), read when a render needs it. */
     private val maxPixels: Long
-        get() = island.resources.displayMetrics.let { maxSpillPixels(it.widthPixels, it.heightPixels) }
+        get() = island.resources.let { maxSpillPixels(it.displayWidthPx, it.displayHeightPx) }
 
     /** The page was told it has a spill, which a [render] with nothing to draw takes away. */
     private var pageHasSpill = false
@@ -186,6 +189,7 @@ internal class IslandSpill(private val island: WebIslandCardView) {
      * how its card is drawn ([setCover]), its card is taken as letting everything through. Main thread.
      */
     fun pageConnected() {
+        signature = 0
         forget()
         cover = null
         schedule()
@@ -260,11 +264,14 @@ internal class IslandSpill(private val island: WebIslandCardView) {
         if (off) return
         try {
             var h = 0
-            if (!island.isShown || !island.spillWanted()) {
+            if (!island.spillWanted() || !island.isShown) {
                 // Nothing to give a page: no cards held, none watched.
                 if (count != 0 || cards.isNotEmpty()) drop()
             } else {
                 refresh()
+            }
+            // Refresh even an empty list: a newly attached card can spill. Zero clears the last spill once.
+            if (count != 0) {
                 h = 17 + island.width * 3 + island.height * 5 + (cover?.contentHashCode() ?: 0) * 19
                 island.getLocationInWindow(here)
                 for (i in 0 until count) {
@@ -309,7 +316,11 @@ internal class IslandSpill(private val island: WebIslandCardView) {
         lastRender = SystemClock.uptimeMillis()
         if (off) return
         val bitmap = try {
-            if (island.isShown && island.spillWanted()) paint() else null
+            if (island.isShown && island.spillWanted()) paint() else {
+                // A redraw can clear the spill while pre-draw is asleep. Recheck even unchanged cards on wake.
+                signature = 0
+                null
+            }
         } catch (e: Exception) {
             fail(e)
             null
@@ -596,6 +607,7 @@ internal class IslandSpill(private val island: WebIslandCardView) {
     /** Each card's extent: its box and every view's under it, as each one's own transform draws it. */
     private fun measure() {
         extentsStale = false
+        if (count == 0) return
         val box = RectF()
         val m = Matrix()
         for (i in 0 until count) {
@@ -622,7 +634,7 @@ internal class IslandSpill(private val island: WebIslandCardView) {
                 if (walk(c as ViewGroup, ancestors, spills, out)) return true
                 continue
             }
-            if (c is CardSurface && (spills || c.contentSpills)) {
+            if (c is CardSurface && (spills || c.paintsPastEdges)) {
                 if (!hasSurface(c)) out += c
                 continue
             }

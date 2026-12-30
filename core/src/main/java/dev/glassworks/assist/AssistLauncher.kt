@@ -5,8 +5,10 @@
 package dev.glassworks.assist
 
 import android.app.Activity
+import dev.glassworks.i18n.Catalog
 import dev.glassworks.pane.CantRun
 import dev.glassworks.pane.PaneDefinition
+import android.widget.Toast
 
 /** Optional capability of the frame's Assist pane. False requests HA's own dialog. */
 interface AssistLauncher {
@@ -21,6 +23,15 @@ interface AssistLauncher {
     fun acquireCameraMicrophone(revoked: (() -> Unit)? = null, ready: (Boolean) -> Unit): () -> Unit
 
     companion object {
+        private val panelText = Catalog("panel")
+        val mutedText: String get() = panelText("assist.muted")
+
+        /**
+         * Vitro can reject a muted request before a pane is running. Glasshouse has no Assist pane, so the mic is never
+         * muted and this is a fallback only: a Toast rather than upstream's panel message overlay.
+         */
+        fun showMuted(activity: Activity) = Toast.makeText(activity, mutedText, Toast.LENGTH_SHORT).show()
+
         internal fun acquireForCamera(
             acquire: ((Boolean) -> Unit) -> () -> Unit, valid: () -> Boolean, ready: (Boolean) -> Unit,
         ): () -> Unit {

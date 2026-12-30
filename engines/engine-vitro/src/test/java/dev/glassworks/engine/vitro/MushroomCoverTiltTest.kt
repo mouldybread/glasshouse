@@ -15,6 +15,8 @@ import android.view.View
 import android.view.ViewGroup
 import dev.glassworks.engine.vitro.cards.HaHorizontalSliderView
 import dev.glassworks.engine.vitro.cards.MushroomCoverCardView
+import dev.glassworks.engine.vitro.cards.MushroomFanCardView
+import dev.glassworks.engine.vitro.cards.MushroomLightCardView
 import dev.glassworks.engine.vitro.compat.NativeOptions
 import dev.glassworks.engine.vitro.data.EntityState
 import dev.glassworks.engine.vitro.data.EntityStore
@@ -85,6 +87,21 @@ class MushroomCoverTiltTest {
         assertTrue(NativeOptions.cardReasons("custom:mushroom-cover-card", vertical).joinToString().contains("show_tilt_position_control"))
     }
 
+    /** cover-card.ts draws its controls whatever the state: `collapsible_controls` is other cards' (#3726). */
+    @Test
+    fun aClosedCoverKeepsItsControls() {
+        for (state in listOf("closed", "closing", "open")) {
+            val st = EntityStore().apply { putLocal(cover(state, 15, "current_position" to 0)) }
+            val card = MushroomCoverCardView(context(st), LovelaceParser.parseCard(JSONObject(all3).put("collapsible_controls", true)))
+            idle()
+            var v: View? = card.all().single { it.contentDescription == "Open" }
+            while (v != null && v !== card) {
+                assertEquals("$state: ${v.javaClass.simpleName}", View.VISIBLE, v.visibility)
+                v = v.parent as? View
+            }
+        }
+    }
+
     @Test
     fun oneButtonMovesThroughTheControlsInMushroomsOrder() {
         // SET_TILT_POSITION 128 with open, close, stop and set position (15).
@@ -120,6 +137,60 @@ class MushroomCoverTiltTest {
         idle()
         assertTrue(card.shownSliders().single().tiltStripes)
         assertTrue(card.shownSwitches().isEmpty())
+    }
+
+    /** shared/card.ts: a horizontal card's `--control-height` is the icon's size and its `--control-spacing` is `--spacing`. */
+    @Test
+    fun aHorizontalCardsSwitchButtonsAreAsBigAsItsIcon() {
+        val st = EntityStore().apply {
+            putLocal(cover("open", 143, "current_position" to 40, "current_tilt_position" to 30))
+            putLocal(EntityState("light.a", "on", mapOf("supported_color_modes" to listOf("color_temp"), "color_mode" to "color_temp", "brightness" to 90)))
+            putLocal(EntityState("fan.a", "on", mapOf("percentage" to 40, "supported_features" to 3)))
+        }
+        val c = context(st)
+        for (layout in listOf("default", "horizontal")) {
+            fun config(options: String) = LovelaceParser.parseCard(JSONObject("""{"layout": "$layout", $options}"""))
+            val cards = listOf(
+                "cover" to MushroomCoverCardView(c, LovelaceParser.parseCard(JSONObject(all3).put("layout", layout))) to "position_control",
+                "light" to MushroomLightCardView(c, config(""""type": "custom:mushroom-light-card", "entity": "light.a", "show_brightness_control": true, "show_color_temp_control": true""")) to dev.glassworks.engine.vitro.data.HaText.ui("ui.dialogs.more_info_control.light.color_temp"),
+                "fan" to MushroomFanCardView(c, config(""""type": "custom:mushroom-fan-card", "entity": "fan.a", "show_percentage_control": true, "show_oscillate_control": true""")) to dev.glassworks.engine.vitro.data.HaText.ui("ui.card.fan.oscillate"),
+            )
+            idle()
+            for ((card, button) in cards) {
+                card.second.measure(View.MeasureSpec.makeMeasureSpec(400, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED))
+                card.second.layout(0, 0, 400, card.second.measuredHeight)
+                val b = card.second.all().single { it.contentDescription == button && it.visibility == View.VISIBLE }
+                val row = b.parent as ViewGroup
+                val prev = (0 until row.indexOfChild(b)).map(row::getChildAt).last { it.visibility == View.VISIBLE }
+                val (size, gap) = if (layout == "horizontal") 36f to 10f else 42f to 12f
+                assertEquals("${card.first}, $layout", listOf(c.px(size), c.px(size), c.px(gap)), listOf(b.width, b.height, b.left - prev.right))
+            }
+        }
+    }
+
+    /**
+     * shared/button-group.ts: in a 150 px card the open, stop and close buttons shrink to slivers and their icons show all the
+     * same, over the room between them. `.actions` scrolls, so what passes its start is cut (device run, w150).
+     */
+    @Test
+    fun aSqueezedButtonsIconShowsWhole() {
+        val st = EntityStore().apply { putLocal(cover("open", 143, "current_position" to 40, "current_tilt_position" to 30)) }
+        val card = MushroomCoverCardView(context(st), LovelaceParser.parseCard(JSONObject(all3).put("layout", "horizontal")))
+        idle()
+        card.measure(View.MeasureSpec.makeMeasureSpec(150, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED))
+        card.layout(0, 0, 150, card.measuredHeight)
+        val picture = Bitmap.createBitmap(150, card.measuredHeight, Bitmap.Config.ARGB_8888).also { card.draw(Canvas(it)) }
+        fun leftOf(v: View) = generateSequence(v) { it.parent as? View }.takeWhile { it !== card }.sumOf { it.left }
+        fun button(name: String) = card.all().single { it.contentDescription == name && it.visibility == View.VISIBLE }
+        val stop = button("Stop")
+        assertTrue("squeezed: ${stop.width} px", stop.width in 1..6)
+        val y = generateSequence<View>(stop) { it.parent as? View }.takeWhile { it !== card }.sumOf { it.top } + stop.height / 2
+        fun bright(x: Int) = Color.luminance(picture.getPixel(x, y)) > 0.5f
+        // `mdi:stop` is half its 18 px wide; the arrows' tips come close to it.
+        val middle = leftOf(stop) + stop.width / 2
+        assertTrue("the square is as wide as ever", (middle - 3..middle + 3).all(::bright))
+        val start = leftOf(button("Open").parent as View)
+        assertTrue("nothing before the buttons' row", (start - 6 until start).none(::bright))
     }
 
     private fun nextIcon(card: View) = (card.all().single {

@@ -22,6 +22,7 @@ import android.widget.TextView
 import dev.glassworks.engine.vitro.R
 import dev.glassworks.engine.vitro.fonts.CssFontFaces
 import dev.glassworks.engine.vitro.fonts.WebFonts
+import dev.glassworks.engine.vitro.theme.CssVarCalls
 import dev.glassworks.engine.vitro.theme.ResolvedTheme
 import dev.glassworks.platform.Platform
 import dev.glassworks.ui.Inter
@@ -54,7 +55,8 @@ object VitroFonts {
     )
     private val INTER_FAMILIES = setOf("inter", "inter var", "inter variable", "inter display")
     private val SERIF_FAMILIES = setOf("serif", "ui-serif", "noto serif", "droid serif")
-    private val MONO_FAMILIES = setOf("monospace", "ui-monospace", "droid sans mono", "courier", "courier new")
+    /** Not Courier: no Android has it, and GeckoView draws a name the device doesn't have in the page's own font (#3993). */
+    private val MONO_FAMILIES = setOf("monospace", "ui-monospace", "droid sans mono")
 
     /** The view theme's body font list. Set from the view's theme before its cards are built. */
     var family: String = HA_DEFAULT
@@ -88,8 +90,8 @@ object VitroFonts {
 
     /** The body font list [theme] sets itself, or null when it sets none (a theme of colors only). */
     fun declaredFamily(theme: ResolvedTheme): String? =
-        theme.vars["ha-font-family-body"]?.takeIf { "var(" !in it && it.isNotBlank() }
-            ?: theme.vars["primary-font-family"]?.takeIf { "var(" !in it && it.isNotBlank() }
+        theme.vars["ha-font-family-body"]?.takeIf { !CssVarCalls.contains(it) && it.isNotBlank() }
+            ?: theme.vars["primary-font-family"]?.takeIf { !CssVarCalls.contains(it) && it.isNotBlank() }
 
     /** The built-in face [theme]'s body text draws in, web fonts aside. */
     fun faceFor(theme: ResolvedTheme): Face = faceFor(familyFor(theme))
@@ -132,12 +134,19 @@ object VitroFonts {
             when (val web = WebFonts.lookup(f.name, weight, italic, generic, sizeSp)) {
                 is WebFonts.Lookup.Ready -> return web.typeface
                 // A family Vitro has draws its own face while the sheets are read, in case one declares it too.
-                WebFonts.Lookup.Loading -> if (f.own != null) return builtIn(context, f.own, weight, sizeSp, italic)
+                WebFonts.Lookup.Loading -> {
+                    loadingAskCount++
+                    if (f.own != null) return builtIn(context, f.own, weight, sizeSp, italic)
+                }
                 WebFonts.Lookup.Absent -> if (f.own != null) return builtIn(context, f.own, weight, sizeSp, italic)
             }
         }
         return builtIn(context, Face.SYSTEM, weight, sizeSp, italic)
     }
+
+    /** Count of `WebFonts.Lookup.Loading` answers on the main thread; lets views tell if only prepared views asked. */
+    internal var loadingAskCount: Long = 0L
+        private set
 
     /**
      * One family of a list, read once: its name, whether it's a bare generic keyword, the face Vitro has by that name,
@@ -230,10 +239,10 @@ object VitroFonts {
                 else -> Typeface.NORMAL
             }
             when (face) {
-                Face.SERIF -> Typeface.create(Typeface.SERIF, style)
+                Face.SERIF -> Typeface.create(Typeface.SERIF, style).also { dev.glassworks.engine.vitro.cards.CssLineBoxSpan.registerBuiltInFace(it, monospace = false) }
                 // Android's fonts.xml has a "cursive" family on every version Glassworks runs on.
                 Face.CURSIVE -> Typeface.create("cursive", style)
-                else -> Typeface.create(Typeface.MONOSPACE, style)
+                else -> Typeface.create(Typeface.MONOSPACE, style).also { dev.glassworks.engine.vitro.cards.CssLineBoxSpan.registerBuiltInFace(it, monospace = true) }
             }
         }
     }
@@ -417,6 +426,8 @@ var TextView.cssTypeface: Typeface?
     get() = typeface
     set(value) {
         setCssText()
+        // A view that deliberately sets its own face (e.g. YAML) leaves the page family.
+        if (getTag(R.id.vitro_page_font) != null) setTag(R.id.vitro_page_font, null)
         typeface = value
         // Whether the text's ligatures matter depends on the face ([optionalLigaturesMatter]).
         (this as? PicksLigatures)?.ligatureRule?.pick()
@@ -446,16 +457,20 @@ fun TextView.setCssLetterSpacing(em: Float) {
     setCssText()
     letterSpacing = em
     val own = cssOwnFeatures(fontFeatureSettings)
+    if (em == 0f && (this as? PicksLigatures)?.ligatureRule?.apart == true) return cssNoOptionalLigatures()
     cssLigatures(own, cssFontFeatures(own, em))
 }
 
 /**
  * Optional ligatures off ([NO_OPTIONAL_LIGATURES]) where they could join a pair in this text, as a text that isn't
- * spaced but is set like one that is (a glance card's lines): [cssFontFeatures] with no spacing to go by.
+ * spaced but is set like one that is (a glance card's lines): [cssFontFeatures] with no spacing to go by. GeckoView sets
+ * every text so (#3509). Vitro does it where a line breaks by it: every text that wraps as CSS does (`cssWrap`,
+ * [GeckoWrapText]). A one-line label is a px or two narrower than there, and only its "…" can stand elsewhere.
  */
 fun TextView.cssNoOptionalLigatures() {
     val own = cssOwnFeatures(fontFeatureSettings)
     cssLigatures(own, if (own == null) NO_OPTIONAL_LIGATURES else "$NO_OPTIONAL_LIGATURES, $own")
+    (this as? PicksLigatures)?.ligatureRule?.apart = true
 }
 
 /**
@@ -485,10 +500,24 @@ interface PicksLigatures {
     var ligatureRule: CssLigatureRule?
 }
 
+/** A plain text that can wrap as CSS does (`cssWrap`), its ligatures picked by its text. */
+internal open class CssWrapText(context: Context) : TextView(context), PicksLigatures {
+    override var ligatureRule: CssLigatureRule? = null
+
+    override fun onTextChanged(text: CharSequence?, start: Int, lengthBefore: Int, lengthAfter: Int) {
+        super.onTextChanged(text, start, lengthBefore, lengthAfter)
+        // (TextView's constructor sets its text before [ligatureRule] exists.)
+        ligatureRule?.pick(text)
+    }
+}
+
 /** A text's [own] font features and the ones with its optional ligatures off, for [PicksLigatures]. */
 class CssLigatureRule(private val view: TextView) {
     private var own: String? = null
     private var off: String? = null
+
+    /** Its letters stay apart with no spacing too ([cssNoOptionalLigatures]). */
+    internal var apart = false
 
     fun set(own: String?, off: String?) {
         this.own = own
@@ -497,7 +526,7 @@ class CssLigatureRule(private val view: TextView) {
     }
 
     /** The features for [text] ([optionalLigaturesMatter]); a change lays the text out again, as TextView does. */
-    fun pick(text: CharSequence? = view.text) {
+    fun pick(text: CharSequence? = (view as? GeckoWrapText)?.wholeText ?: view.text) {
         val want = if (off != own && optionalLigaturesMatter(text, view.typeface)) off else own
         // TextView compares the settings by reference, and lays the text out again on any new string.
         if (want != view.fontFeatureSettings) view.fontFeatureSettings = want
@@ -544,8 +573,8 @@ const val NO_OPTIONAL_LIGATURES = "'liga' 0, 'clig' 0"
  * `disableOptionalLigatures`), as CSS Text asks. Minikin turns them off only past 0.03 em (Android 10's
  * LayoutCore.cpp), so HA's `letter-spacing: 0.1px` on a 16 px heading title (0.006 em), on a tile's or Mushroom's
  * 14 px name and the card header's -0.012em all kept Roboto's "ffi": "Office" drew 1.3 CSS px narrower in Vitro than
- * HA's 43.5 px, its "fi" 0.6 px narrower. Roboto's ligatures are `liga` only, so HA's text without spacing ligates on
- * both engines alike.
+ * HA's 43.5 px, its "fi" 0.6 px narrower. HA's text without spacing isn't ligated in GeckoView either, though Firefox and
+ * Chromium on a desktop do it (#3509): [cssNoOptionalLigatures].
  */
 fun cssFontFeatures(settings: String?, em: Float): String? {
     val own = cssOwnFeatures(settings)

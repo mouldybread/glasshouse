@@ -64,20 +64,16 @@ internal fun mushroomRgbColor(ctx: VitroCardContext, value: String): Int? {
 }
 
 /** `--mush-rgb-<name>` from the card scope or the theme when it's three channels, else [default]. */
-private fun mushroomRgbVar(ctx: VitroCardContext, name: String, default: Int): Int {
-    for (raw in listOf(ctx.cardVars[name], ctx.theme.vars[name])) {
-        val parts = raw?.split(',')?.map { it.trim().toIntOrNull() }
-        if (parts != null && parts.size == 3 && parts.all { it != null && it in 0..255 }) return Color.rgb(parts[0]!!, parts[1]!!, parts[2]!!)
-    }
-    return default
-}
+private fun mushroomRgbVar(ctx: VitroCardContext, name: String, default: Int): Int = mushroomRgb(ctx, listOf(name), default)
 
 /**
  * Native `custom:mushroom-select-card` for `select` and `input_select`, after Mushroom 5.3.0's `select-card.ts`: the
  * current option in a dropdown pill (`ha-control-select-menu`); picking another calls `select_option` on the entity's
  * own domain. Every option the card reads is drawn: the layouts (default, `horizontal` with the dropdown taking the
  * row's other half, `vertical`), the infos and the icon type ([MushroomAppearance]), `icon_color` (the shape, as
- * `computeRgbColor` gives it) and `fill_container`, which only fills a slot taller than the card, as Vitro's cards do.
+ * `computeRgbColor` gives it) and `fill_container` (`MushroomShellCardView` keeps its own height beside a taller
+ * card in stacks and grids, including stacks inside a section, unless `fill_container: true`, directly inside a
+ * sections grid, or given a non-`auto` `card_mod` `height`).
  */
 class MushroomSelectCardView(ctx: VitroCardContext, config: CardConfig) : MushroomShellCardView(ctx, config) {
     /**
@@ -97,8 +93,7 @@ class MushroomSelectCardView(ctx: VitroCardContext, config: CardConfig) : Mushro
         gravity = Gravity.LEFT or Gravity.CENTER_VERTICAL
     }
     private val arrow = MdiIconView(ctx.context).apply { setIcon("mdi:menu-down", ctx.theme.primaryTextColor) }
-    private val dropdown = object : HaSelectMenuBox(ctx.context, GradientDrawable().apply {
-        cornerRadius = ctx.px(12f).toFloat()
+    private val dropdown = object : HaSelectMenuBox(ctx.context, CornerShape(ctx.dp) { sizes.controlCorners }.apply {
         val menuColor = ctx.theme.color("disabled-color")
         setColor(CardSurface.withAlpha(menuColor, 0.2f))
     }) {
@@ -130,7 +125,7 @@ class MushroomSelectCardView(ctx: VitroCardContext, config: CardConfig) : Mushro
         // 746.7 + 0.5, which snaps to 747, one short of rounding the track first.
         val track = (layoutParams as? HaGridLayout.LayoutParams)?.exactWidthCss?.times(ctx.dp)
         val fraction = if (track != null && track.isFinite() && Math.round(track) == width) track - width else 0f
-        val overhang = ctx.theme.cardBorderWidthDp * ctx.dp - drawnBorderPx
+        val overhang = cardTheme.cardBorderWidthDp * ctx.dp - laidBorderPx
         val shift = Math.round(fraction + overhang) - Math.round(overhang)
         // The dropdown fills to the host's end, so its box (and the fill, and its touch target) ends there too
         // (#2786: [18, 729) in GeckoView at 497.8 CSS px, not 730). From its measured width, so a card laid out again
@@ -161,7 +156,7 @@ class MushroomSelectCardView(ctx: VitroCardContext, config: CardConfig) : Mushro
      */
     fun choose(option: String) {
         val id = eid ?: return
-        if (option == ctx.store[id]?.state) return
+        if (option.isEmpty() || option == ctx.store[id]?.state) return
         val domain = if (id.substringBefore('.') == "input_select") "input_select" else "select"
         call(domain, "select_option") { it.put("option", option) }
     }
@@ -174,11 +169,11 @@ class MushroomSelectCardView(ctx: VitroCardContext, config: CardConfig) : Mushro
     }
 
     override fun render(s: EntityState?) {
-        // `--rgb-state-entity`: Mushroom's blue. The state shows under the name as well as in the dropdown.
+        // `--rgb-state-entity`. The state shows under the name as well as in the dropdown.
         val icon = MdiIcons.resolveIconName(null, s).takeIf { s != null } ?: "mdi:format-list-bulleted"
         // select-card.ts `renderIcon`: `.disabled=${!isActive(stateObj)}` (unavailable, unknown or off).
         val active = s != null && !s.isUnavailable && s.state != "off"
-        setShape(icon, BLUE, active)
+        setShape(icon, mushroomEntityColor(ctx), active)
         // `icon_color` styles mushroom-shape-icon inline (`--icon-color`, `--shape-color`): the icon in the color, its
         // disc at 20 %. A color `rgb(...)` can't read drops both: the icon inherits the text color, and the disc is
         // clear. `.shape.disabled` reads `--icon-color-disabled` and `--shape-color-disabled`, which it doesn't set.
@@ -199,7 +194,6 @@ class MushroomSelectCardView(ctx: VitroCardContext, config: CardConfig) : Mushro
 
     private companion object {
         const val VALUE_INSET_DP = 20f
-        val BLUE = 0xFF2196F3.toInt()
     }
 }
 

@@ -5,9 +5,11 @@
 package dev.glassworks.engine.vitro.ui
 
 import android.view.View
+import dev.glassworks.engine.vitro.cards.CardStates
 import dev.glassworks.engine.vitro.model.CardConfig
 import dev.glassworks.engine.vitro.model.HaCardSize
 import dev.glassworks.engine.vitro.model.ViewConfig
+import dev.glassworks.engine.vitro.model.truthy
 import dev.glassworks.engine.vitro.theme.ThemeResolver
 import dev.glassworks.engine.vitro.ui.VitroView.Companion.FIRST_SCREEN_SHARE
 import dev.glassworks.engine.vitro.ui.VitroView.Companion.playsLiveVideo
@@ -31,7 +33,18 @@ internal class SectionSlices(
     val queueAt: IntArray,
     val pinned: BooleanArray,
     val autoHeightPx: (Int) -> Int,
-)
+    val earlyCamera: BooleanArray = BooleanArray(later.size) { !later[it] },
+) {
+    /** Each card's place down the whole page, for its layer ([LayerPool.CardLayerBudget]). */
+    var places: IntArray? = null
+}
+
+/** Numbers the cards of all sections as they come down the page: by their planned tops, side by side ones by the config. */
+private fun List<SectionSlices>.numberPlaces(): List<SectionSlices> = also {
+    val order = flatMapIndexed { i, slices -> slices.queueAt.indices.map { k -> i to k } }.sortedBy { (i, k) -> this[i].queueAt[k] }
+    for (slices in this) slices.places = IntArray(slices.queueAt.size)
+    order.forEachIndexed { place, (i, k) -> this[i].places?.set(k, place) }
+}
 
 /**
  * Which cards of a sections view wait for a chunk ([SectionSlices]), as [buildMasonryLayout] decides it for a masonry
@@ -73,20 +86,23 @@ internal fun VitroView.sectionSlices(
     fun dim(name: String, def: Float) = ThemeResolver.parseDimensionDp(vars[name], def)
     val gapDp = dim("ha-section-grid-row-gap", 8f)
     val rowHeightDp = dim("ha-section-grid-row-height", 56f)
+    val sectionPadPx = px(dim("ha-space-2", 8f))
     val sections = view.sections
     val shownCards = sections.map { s -> BooleanArray(s.cards.size) { shownNow(s.cards[it], ctx) } }
     // As the build will find them: a section's conditions, then whether it shows a card ([sectionContentHidden]).
     val sectionShown = sections.mapIndexed { i, s ->
-        i !in gone && conditionsHoldNow(s.visibility, ctx) && !(s.title == null && s.cards.isNotEmpty() && shownCards[i].none { it })
+        i !in gone && ctx.holds(s.visibility) && !(s.title == null && s.cards.isNotEmpty() && shownCards[i].none { it })
     }
-    val cols = columnsFor(sections.indices.sumOf { if (sectionShown[it]) sections[it].columnSpan else 0 })
+    val cols = columnsFor(sections.indices.sumOf { if (sectionShown[it]) sections[it].columnSpan.toLong() else 0L }.coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
+    val alignedSections = sectionsNeedingBackgroundAlignment(sections, BooleanArray(sections.size) { !sectionShown[it] }, cols)
     val pinned = sections.map { s ->
         BooleanArray(s.cards.size) { layoutStyle(s.cards[it], ctx).positionFixed }
     }
     // Only for the cards with `rows: auto` (a placeholder's height, the plan's row), once.
+    val states = CardStates(store, haConfig = ctx.haConfig(), weighsColumns = false)
     val autoHeights = sections.map { s -> IntArray(s.cards.size) { -1 } }
     fun autoHeight(i: Int, k: Int): Int = autoHeights[i][k].takeIf { it >= 0 }
-        ?: px((HaCardSize.of(sections[i].cards[k], { shownNow(it, ctx) }, ::peekState) * 50.0).toFloat()).also { autoHeights[i][k] = it }
+        ?: px((HaCardSize.of(sections[i].cards[k], { shownNow(it, ctx) }, states) * 50.0).toFloat()).also { autoHeights[i][k] = it }
 
     // Each shown section's grid as planned: its rows' tops, its height, and each card's first and last row.
     class Planned(val rowTops: IntArray, val height: Int, val firstRow: IntArray, val lastRow: IntArray)
@@ -118,7 +134,8 @@ internal fun VitroView.sectionSlices(
         val rowCount = cells.withIndex().maxOfOrNull { (n, c) -> c.first + spans[n].second } ?: 0
         val rows = HaCssGrid.rows(rowCount, cells.indices.map { HaCssGrid.Item(cells[it].first, spans[it].second, heights[it]) }, px(gapDp))
         val tops = IntArray(rowCount)
-        var y = 0
+        val padY = if (sec.background != null || i in alignedSections) sectionPadPx else 0
+        var y = padY
         for (r in 0 until rowCount) {
             tops[r] = y
             y += rows[r] + if (r < rowCount - 1) px(gapDp) else 0
@@ -130,12 +147,12 @@ internal fun VitroView.sectionSlices(
             first[k] = cells[n].first
             last[k] = cells[n].first + spans[n].second - 1
         }
-        Planned(tops, y, first, last)
+        Planned(tops, y + padY, first, last)
     }
 
     // The sections grid as planned: each section's top in the view.
     val shown = sections.indices.filter { sectionShown[it] }
-    val outerCells = HaCssGrid.place(cols, shown.map { sections[it].columnSpan.coerceIn(1, cols) to 1 })
+    val outerCells = HaCssGrid.place(cols, shown.map { sections[it].columnSpan.coerceIn(1, cols) to 1 }, view.denseSections)
     val outerCount = outerCells.maxOfOrNull { it.first + 1 } ?: 0
     val outerRows = HaCssGrid.rows(outerCount, shown.indices.map { HaCssGrid.Item(outerCells[it].first, 1, planned[shown[it]]!!.height) }, px(viewRowGapDp))
     val outerTops = IntArray(outerCount)
@@ -151,13 +168,14 @@ internal fun VitroView.sectionSlices(
     val sectionTop = IntArray(sections.size)
     shown.forEachIndexed { n, i -> sectionTop[i] = outerTops[outerCells[n].first] }
 
-    val viewportPx = if (height > 0) height else resources.displayMetrics.heightPixels
+    val viewportPx = viewport.heightPx
     val cut = viewportPx * FIRST_SCREEN_SHARE
     return sections.mapIndexed { i, sec ->
         val n = sec.cards.size
         val plan = planned[i]
         val band = IntArray(n)
         val later = BooleanArray(n)
+        val earlyCamera = BooleanArray(n)
         // Hidden now: queued after every card that has a place.
         val queueAt = IntArray(n) { Int.MAX_VALUE }
         if (plan == null) {
@@ -196,6 +214,7 @@ internal fun VitroView.sectionSlices(
                 val ownTop = plan.firstRow[k].takeIf { it >= 0 }?.let { sectionTop[i] + plan.rowTops[it] }
                 val cutInside = bandBottoms[b] > cut + viewportPx && ownTop != null && ownTop >= cut
                 later[k] = (bandTops[b] >= cut || cutInside) && !live[b]
+                earlyCamera[k] = (ownTop ?: bandTops[b]) < viewportPx
                 queueAt[k] = bandTops[b]
             }
         }
@@ -206,7 +225,7 @@ internal fun VitroView.sectionSlices(
             val next = (k + 1 until n).firstOrNull { !pinned[i][it] } ?: continue
             joinsNext[k] = later[next] && band[next] == band[k]
         }
-        SectionSlices(plan != null, later, joinsNext, queueAt, pinned[i]) { k -> autoHeight(i, k) }
+        SectionSlices(plan != null, later, joinsNext, queueAt, pinned[i], { k -> autoHeight(i, k) }, earlyCamera)
     }
 }
 
@@ -249,24 +268,108 @@ internal fun VitroView.settleHiddenSections(
                 queued.set(plan[i].queueAt[k] to CardStep(step.card, step.make, step.place, plan[i].joinsNext[k]))
             }
         }
-        for (step in now) step.place(step.make())
+        for (step in now) step.make().let { card -> step.place(card); waitAsPageDoes(card) }
     }
 }
 
 /**
  * Whether [card] can hide itself as it's built or later, which no condition of its own says ([buildSection]):
- * auto-entities and entity-filter with `show_empty: false` (nothing to show), button-card with `hidden`, or a
- * conditional holding one of those. A stack stays, whatever its cards do.
+ * auto-entities and entity-filter with `show_empty: false` (nothing to show), button-card with `hidden`, the energy
+ * compare card, or a conditional holding one of those. A stack stays, whatever its cards do.
  */
 internal fun mayHideItself(card: CardConfig): Boolean = when (card.type) {
     "custom:auto-entities" -> !card.raw.optBoolean("show_empty", true)
     "entity-filter" -> card.raw.opt("show_empty") == false
     "custom:button-card" -> card.raw.has("hidden")
+    // Until its period is compared with another.
+    "energy-compare" -> true
     // HA's administrator tiles hide for anyone else, and with `hide_empty` while they count none.
     "updates", "repairs", "discovered-devices" -> true
+    "home-summary" -> card.raw.optBoolean("hide_empty", false)
     "conditional" -> card.childCards.any(::mayHideItself)
     else -> false
 }
 
 /** A section's title as the plan counts it ([sectionSlices]): one line of 15 px text. */
 private const val SECTION_TITLE_DP = 20f
+
+/** `dense_section_placement`, as hui-sections-view reads it (`Boolean(…)`). */
+internal val ViewConfig.denseSections: Boolean get() = truthy(raw.opt("dense_section_placement"))
+
+internal fun VitroView.sectionGrid(ctx: VitroCardContext, span: Int): HaGridLayout {
+    val vars = ctx.theme.vars
+    val rowGap = ThemeResolver.parseDimensionDp(vars["ha-section-grid-row-gap"], 8f)
+    val colGap = ThemeResolver.parseDimensionDp(vars["ha-section-grid-column-gap"], 8f)
+    return HaGridLayout(context, 12 * span, colGap * dp, px(rowGap), stretch = true).apply { cullsChildren = true }
+}
+
+/**
+ * Both builds use the same grid and column rules. A foreground build fills each section immediately.
+ * An idle build inserts empty grids now and schedules planning, each section and final placement separately.
+ */
+internal fun VitroView.populateSections(
+    view: ViewConfig,
+    ctx: VitroCardContext,
+    grid: HaGridLayout,
+    sectionViews: MutableList<HaGridLayout>,
+    builtSpans: IntArray,
+    rowGap: Float,
+    columnsFor: (Int) -> Int,
+    prep: ArrayDeque<() -> Unit>?,
+    extraSteps: List<Pair<Int, CardStep>>,
+    onReady: () -> Unit,
+) {
+    fun step(action: () -> Unit) {
+        if (prep == null) action() else prep.addLast(action)
+    }
+    val steps = ArrayList<Pair<Int, CardStep>>()
+    var slices: List<SectionSlices>? = null
+    // The sidebar's cards come with the frame, in slots already.
+    val inputs = viewCache.preparedNative[scheduler.buildingIndex].takeIf { scheduler.sliceAll && prep != null }
+    val ahead = if (inputs != null) cardsAhead(view) else emptySet()
+    val mixed = inputs != null && ahead.size < view.sections.sumOf { it.cards.size }
+    if (mixed) inputs?.partial = PreparedSections(ahead)
+    if (scheduler.pendingSteps != null && scheduler.sliceSections) {
+        step { slices = sectionSlices(view, ctx, columnsFor, rowGap).numberPlaces() }
+        if (scheduler.sliceAll) {
+            scheduler.pendingScreen = {
+                val latest = sectionSlices(view, ctx, columnsFor, rowGap)
+                val first = IdentityHashMap<CardConfig, Boolean>()
+                view.sections.forEachIndexed { i, section ->
+                    val plan = latest[i]
+                    slices?.get(i)?.let { plan.earlyCamera.copyInto(it.earlyCamera) }
+                    section.cards.forEachIndexed { k, card -> first[card] = !plan.later[k] }
+                }
+                first
+            }
+        }
+    }
+    // Clarity follows CardRouter.viewRoots order even when chunks from adjacent sections interleave.
+    val sectionCtx = VitroCardContext(ctx.session, ctx.scope.inGridSection())
+    var cardOffset = 0
+    for ((i, sec) in view.sections.withIndex()) {
+        val offset = cardOffset
+        cardOffset += sec.cards.size
+        val span = builtSpans[i]
+        val inner = sectionGrid(ctx, span)
+        step {
+            buildSection(sec, sectionCtx, span, offset, slices?.get(i), steps, existingGrid = inner)
+            var recheck: ((Boolean) -> Unit)? = null
+            wrapConditions(
+                sec.visibility, inner, ctx,
+                contentShown = { !sectionContentHidden(sec, inner) },
+                onRecheck = { recheck = it },
+            )
+            inner.onChildVisibilityChanged = { snap -> recheck?.invoke(snap) }
+            waitAsPageDoes(inner)
+        }
+        sectionViews += inner
+        grid.addView(inner, HaGridLayout.LayoutParams(span))
+    }
+    step {
+        onReady()
+        slices?.let { settleHiddenSections(view, ctx, columnsFor, rowGap, sectionViews, it, steps) }
+        // Merge the sidebar and main grid in vertical order, keeping each band together.
+        scheduler.pendingSteps?.addAll((steps + extraSteps).sortedBy { it.first }.map { it.second })
+    }
+}

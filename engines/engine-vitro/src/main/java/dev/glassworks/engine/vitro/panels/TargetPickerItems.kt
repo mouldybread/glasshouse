@@ -4,6 +4,7 @@
 
 package dev.glassworks.engine.vitro.panels
 
+import dev.glassworks.engine.vitro.cards.HaBrandPictures
 import dev.glassworks.engine.vitro.cards.HaLogbook
 import dev.glassworks.engine.vitro.data.EntityStore
 import dev.glassworks.engine.vitro.model.HaStringCompare
@@ -26,14 +27,15 @@ import org.json.JSONObject
  * domains by entry id (`configEntryLookup`).
  */
 object TargetPickerItems {
-    internal val INTEGRATION_DOMAIN = Regex("[a-z0-9_]+")
-
     /** `TargetType` without floors, as the section chips have them. */
     enum class Type(val key: String) { ENTITY("entity"), DEVICE("device"), AREA("area"), FLOOR("floor"), LABEL("label") }
 
     /** A row: a section's title, or a target. */
     sealed class Row {
         data class Title(val text: String) : Row()
+
+        /** Nothing to pick (`NO_ITEMS_AVAILABLE_ID`): of what was searched for ([term]), or with an empty one nothing at all. */
+        data class Nothing(val term: String) : Row()
         data class Item(
             val type: Type,
             /** The target's own id (entity id, device id, area id, floor id, label id). */
@@ -140,6 +142,7 @@ object TargetPickerItems {
             if (term.isNotEmpty()) items = filter(items, term, LABEL_KEYS, sorted = true)
             group(Type.LABEL, "ui.components.target-picker.type.labels", items)
         }
+        if (out.isEmpty()) out += Row.Nothing(term)
         return out
     }
 
@@ -277,7 +280,7 @@ object TargetPickerItems {
             val primary = name.ifEmpty { inputs.localize("ui.components.device-picker.unnamed_device", emptyMap()) }
             itemById[id] = Row.Item(
                 type = Type.DEVICE, target = id, primary = primary, secondary = areaName, domainName = domainName,
-                brandDomain = domain?.takeIf(INTEGRATION_DOMAIN::matches),
+                brandDomain = domain?.takeIf(HaBrandPictures.INTEGRATION_DOMAIN::matches),
                 sortingLabel = listOfNotNull(primary, areaName, domainName).filter { it.isNotEmpty() }.joinToString("_"),
                 searchLabels = mapOf("deviceName" to name, "areaName" to areaName?.ifEmpty { null }, "domain" to domain?.ifEmpty { null },
                     "domainName" to domainName?.ifEmpty { null }, "viaDeviceName" to viaName?.ifEmpty { null },

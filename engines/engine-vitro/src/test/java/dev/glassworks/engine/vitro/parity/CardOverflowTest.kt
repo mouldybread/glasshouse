@@ -26,6 +26,55 @@ class CardOverflowTest {
     private val pill = 0xFFFF9800.toInt()
     private val half = 0xFF885511.toInt()
 
+    // Run 52396354697, b320. At the rounded corner a single pixel connects the cap to the upright.
+    // The two engines draw it 32 and 35 levels off the same background.
+    private fun outline(corner: Int, shift: Int = 0): CardOverflow.Screen {
+        val right = owner[0] + owner[2] + 26 + shift
+        val px = IntArray(w * h) { i ->
+            val x = i % w
+            val y = i / w
+            val contrast = when {
+                y == 60 && x in owner[0] + 20..right - 3 -> 43
+                y == 61 && x == right - 2 -> corner
+                y == 62 && x == right - 1 -> 33
+                y in 63..98 && x == right -> 46
+                else -> 0
+            }
+            bg + contrast * 0x010101
+        }
+        return CardOverflow.Screen(px, w, h, owner, listOf(victim))
+    }
+
+    @Test fun aFaintCornerDoesNotCutOffTheRestOfTheOutline() {
+        for ((a, b) in listOf(32 to 35, 35 to 32)) {
+            val (web, vitro) = CardOverflow.measurePair(outline(a), outline(b))
+            assertEquals(27.0, web.extents[2], 0.001)
+            assertEquals(27.0, vitro.extents[2], 0.001)
+            assertEquals(0.0, CardOverflow.worst(web, vitro, m).first, 0.001)
+        }
+    }
+
+    @Test fun aRealShiftOfTheOutlineStillFailsInEitherDirection() {
+        for (shift in listOf(-3, -2, 2, 3)) {
+            val (web, vitro) = CardOverflow.measurePair(outline(32), outline(35, shift))
+            val (delta, side) = CardOverflow.worst(web, vitro, m)
+            assertEquals("right", side)
+            assertTrue("shift $shift measured $delta", delta > ParityGates.MAX_OVERFLOW_PX)
+            assertEquals(kotlin.math.abs(shift).toDouble(), delta, 0.001)
+        }
+    }
+
+    @Test fun aGapAtTheCornerDoesNotPickUpASeparateStroke() {
+        val right = owner[0] + owner[2] + 26
+        val twoFaint = outline(32).apply { px[62 * w + right - 1] = bg + 0x202020 }
+        val otherColor = outline(32).apply { px[62 * w + right - 1] = pill }
+        for (broken in listOf(outline(0), twoFaint, otherColor)) {
+            val (web, vitro) = CardOverflow.measurePair(broken, outline(35))
+            assertFalse(web.owns(right, 80))
+            assertTrue(CardOverflow.worst(web, vitro, m).first > ParityGates.MAX_OVERFLOW_PX)
+        }
+    }
+
     /** The screen, with the owner's pill ending [reach] px past its cell, and a half-covered pixel after it with [rim]. */
     private fun screen(reach: Int, rim: Boolean = false) = IntArray(w * h) { i ->
         val x = i % w; val y = i / w
@@ -265,6 +314,30 @@ class CardOverflowTest {
         assertEquals("right", side)
         assertTrue(DeviceParityReportTest.Gates(0.0, 0.0, 0.0, 1.0, null, null, null, null, emptyList(), 0.0, overflow = d, overflowSide = side)
             .checks().contains("overflow"))
+    }
+
+    /**
+     * A card wider than its cell (the energy distribution's 210 px in a 150 px column): measured from the cell on both
+     * sides, it passes when HA's runs out as far, and fails when only Vitro's does. From the card's own edge on Vitro's side,
+     * as the dump had it, the first failed too ([dev.glassworks.engine.vitro.device.VitroDump.slotWidth]).
+     */
+    @Test
+    fun aCardWiderThanItsCellIsMeasuredFromTheCellOnBothSides() {
+        fun outlined(right: Int) = IntArray(w * h) { i ->
+            val x = i % w; val y = i / w
+            val inside = x in owner[0]..right && y in owner[1] until owner[1] + owner[3]
+            val edge = inside && (x == owner[0] || x == right || y == owner[1] || y == owner[1] + owner[3] - 1)
+            if (edge) 0xFF343434.toInt() else if (inside) card else bg
+        }
+        val cellEnd = owner[0] + owner[2] - 1
+        val wide = outlined(cellEnd + 30)
+        fun at(px: IntArray, cell: IntArray) = CardOverflow.extents(px, w, h, cell, emptyList())
+        val own = intArrayOf(owner[0], owner[1], owner[2] + 30, owner[3])
+        fun fails(web: DoubleArray, vitro: DoubleArray) = CardOverflow.worst(web, vitro, m).first > ParityGates.MAX_OVERFLOW_PX
+        assertFalse("both run out as far", fails(at(wide, owner), at(wide, owner)))
+        assertTrue("only Vitro's does", fails(at(outlined(cellEnd), owner), at(wide, owner)))
+        assertTrue("only HA's does", fails(at(wide, owner), at(outlined(cellEnd), owner)))
+        assertTrue("from the card's own edge, the same card fails", fails(at(wide, owner), at(wide, own)))
     }
 
     @Test

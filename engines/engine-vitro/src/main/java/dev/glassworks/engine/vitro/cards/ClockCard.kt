@@ -6,9 +6,11 @@ package dev.glassworks.engine.vitro.cards
 
 import dev.glassworks.engine.vitro.VitroClock
 import dev.glassworks.engine.vitro.data.FrontendLocale
+import dev.glassworks.engine.vitro.data.HaChange
 import dev.glassworks.engine.vitro.data.HaIntl
 import dev.glassworks.engine.vitro.data.HaLocale
 import dev.glassworks.engine.vitro.data.HaFormat
+import dev.glassworks.engine.vitro.data.HaRelease
 import android.content.Context
 import android.text.SpannableStringBuilder
 import android.text.Spanned
@@ -19,6 +21,7 @@ import android.view.ViewGroup
 import android.widget.LinearLayout
 import android.widget.TextView
 import dev.glassworks.engine.vitro.model.CardConfig
+import dev.glassworks.engine.vitro.model.text
 import dev.glassworks.engine.vitro.model.truthyText
 import dev.glassworks.engine.vitro.theme.ThemeResolver
 import dev.glassworks.engine.vitro.ui.CardSurface
@@ -35,7 +38,7 @@ import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.roundToInt
 import dev.glassworks.engine.vitro.ui.HaGridSize
-import dev.glassworks.engine.vitro.ui.guardedRunnable
+import dev.glassworks.engine.vitro.ui.pageRtl
 
 /**
  * HA's `clock` card (digital style), built from the same DOM and styles as `hui-clock-card` and
@@ -65,7 +68,7 @@ class ClockCardView(ctx: VitroCardContext, private val config: CardConfig) : Car
     private var ampmView: TextView? = null
 
     /** HA's `date_format`: a preset, or the parts of the date line ([ClockDate]); null when the card shows no date. */
-    private val dateFormat: ClockDate? = ClockDate.of(raw.opt("date_format"))
+    private val dateFormat: ClockDate? = ClockDate.of(raw.opt("date_format"), HaRelease.has(HaChange.CLOCK_DATE_PRESETS, ctx.haConfig()))
     private val dateLines = ArrayList<DateLine>()
     private var appliedZone: String? = null
     /**
@@ -105,15 +108,19 @@ class ClockCardView(ctx: VitroCardContext, private val config: CardConfig) : Car
         override fun run() {
             // Attached but hidden (a cached tab behind another, the screen off) or culled: no ticking; resuming catches up.
             if (!running || !isShown || paused) return
-            renderNow()
-            ctx.main.postDelayed(this, if (showSeconds) 1_000L else 5_000L)
+            renderAndSchedule()
         }
     }
 
     /** Only the digits and the date change here. */
-    private fun renderNow() {
+    private fun renderAndSchedule() {
+        val now = VitroClock.now()
         val l = local
-        if (l != null) l.run { render(Date(VitroClock.now())) } else render(Date(VitroClock.now()))
+        if (l != null) l.run { render(Date(now)) } else render(Date(now))
+        if (!isShown) return
+        // Check for clock and zone changes as before, but never sleep past the next displayed minute.
+        val delay = if (showSeconds) 1_000L else minOf(5_000L, 60_000L - now % 60_000L)
+        ctx.main.postDelayed(tick, delay)
     }
 
     init {
@@ -156,7 +163,6 @@ class ClockCardView(ctx: VitroCardContext, private val config: CardConfig) : Car
         val title = raw.optString("title", "").takeIf { raw.has("title") }?.let { timeWrapper.add(MdNode("div", mapOf("class" to "time-title"))) }
         val digital = timeWrapper.add(MdNode("hui-clock-card-digital"))
         val cardSheet = MdSheet.parse(cardCss)
-        MdCascade.apply(card, MarkdownRenderer(ctx).defaultRootStyle(), listOf(HOST to 1, cardSheet to 2, CARD_STYLES to 3), vars)
         // The digital clock's own shadow root.
         val shadow = MdNode("shadow-root")
         val container = shadow.add(MdNode("div", mapOf("class" to "clock-container")))
@@ -170,7 +176,11 @@ class ClockCardView(ctx: VitroCardContext, private val config: CardConfig) : Car
             shadow.add(MdNode("div", mapOf("class" to "date-container"))).add(MdNode("div", mapOf("class" to "date$sizeClass")))
         }
         val digitalSheet = MdSheet.parse(ThemeResolver.cardModSheet(raw.optJSONObject("card_mod"), "hui-clock-card-digital$"))
-        MdCascade.apply(shadow, digital.style!!, listOf(digitalSheet to 2, DIGITAL_STYLES to 3), vars)
+        fun cascade() {
+            MdCascade.apply(card, MarkdownRenderer(ctx).defaultRootStyle(), listOf(HOST to 1, cardSheet to 2, CARD_STYLES to 3), vars)
+            MdCascade.apply(shadow, digital.style!!, listOf(digitalSheet to 2, DIGITAL_STYLES to 3), vars)
+        }
+        cascade()
 
         val dp = ctx.dp
         val ws = timeWrapper.style!!
@@ -184,9 +194,10 @@ class ClockCardView(ctx: VitroCardContext, private val config: CardConfig) : Car
         clipChildren = false
         val rowGap = ((if (size != null) 12f else 6f) * dp).roundToInt()
 
+        var titleView: TextView? = null
         title?.let { t ->
             // A title left empty in YAML (JSON null) is an empty `.time-title`, as Lit draws a null (#1659).
-            val text = if (raw.isNull("title")) "" else raw.optString("title")
+            val text = if (raw.isNull("title")) "" else raw.optString("title").orNoLine()
             wrapper.gap = rowGap
             if (text.isEmpty()) {
                 // An empty `.time-title` is an empty div: no line box, so no height, but still a flex item that takes
@@ -194,6 +205,7 @@ class ClockCardView(ctx: VitroCardContext, private val config: CardConfig) : Car
                 wrapper.addView(View(ctx.context))
             } else {
                 val tv = MarkdownRenderer.cssLine(ctx.context, dp, text, t.style!!)
+                titleView = tv
                 tv.gravity = Gravity.CENTER_HORIZONTAL
                 wrapper.addView(tv)
             }
@@ -252,6 +264,17 @@ class ClockCardView(ctx: VitroCardContext, private val config: CardConfig) : Car
         }
         wrapper.block = if (digitsStyle.lineHeight < 0f) null else block
         wrapper.addView(block)
+        // Reuse the same CSS rules and text views without touching the clock's tick or date scroll.
+        ctx.onColors(wrapper) {
+            cascade()
+            titleView?.setTextColor(title!!.style!!.color)
+            hourView.setTextColor(hour.style!!.color)
+            colon.setTextColor(hour.style!!.color)
+            minuteView.setTextColor(minute.style!!.color)
+            secondView?.setTextColor(second!!.style!!.color)
+            ampmView?.setTextColor(ampm!!.style!!.color)
+            dateLines.forEach { it.text.setTextColor(date!!.style!!.color) }
+        }
         appliedZone = null
         render(Date(VitroClock.now()))
     }
@@ -342,18 +365,14 @@ class ClockCardView(ctx: VitroCardContext, private val config: CardConfig) : Car
 
         /** What the text's whole-px x leaves of where GeckoView centers it: a translation the marquee's scroll adds to. */
         private var baseX = 0f
+        private var rtl = false
 
-        /** How far the text has moved left, in device px (the marquee's `-_position`), and where it's heading. */
-        private var offset = 0f
-        private var maxOffset = 0
-        private var leftward = true
-        private var lastFrame = 0L
-        private var pausedUntil = 0L
-
-        /** The marquee held at its start ([holdStill]): no frame moves it, and none is asked for. */
-        private var held = false
-
-        private val frame = guardedRunnable("frame") { step() }
+        private val marquee = ClockMarquee(
+            host = this,
+            speedDp = SPEED,
+            pauseMs = PAUSE_MS,
+            onOffset = { off -> text.translationX = baseX + if (rtl) off else -off },
+        )
 
         init {
             addView(text)
@@ -377,96 +396,27 @@ class ClockCardView(ctx: VitroCardContext, private val config: CardConfig) : Car
             geckoBaseline = above - blockAbove + line.above
         }
 
-        /**
-         * True while its card waits ([CardSurface.paused]: culled, its view hidden, the screen off): no frames, as a
-         * hidden page's `requestAnimationFrame` runs none; resumed, it carries on from where it was.
-         */
-        private var waiting = false
-
-        fun setWaiting(waiting: Boolean) {
-            if (this.waiting == waiting) return
-            this.waiting = waiting
-            followShown()
-        }
-
-        /** Whether the scroll's next frame is asked for (tests). */
-        internal var framePosted = false
-            private set
-
-        private fun postFrame() {
-            framePosted = true
-            postOnAnimationDelayed(frame, FRAME_DELAY_MS)
-        }
-
-        private fun followShown() {
-            removeCallbacks(frame)
-            framePosted = false
-            lastFrame = 0L
-            if (!held && !waiting && isAttachedToWindow && isShown && maxOffset > 0) postFrame()
-        }
-
-        /** HA's `_animate`: one frame of the scroll, at the marquee's 10 px a second, pausing at either end. */
-        private fun step() {
-            framePosted = false
-            // Hidden (a cached tab behind another) or waiting: no frames; shown again, it carries on from where it was.
-            if (held || waiting || !isAttachedToWindow || !isShown || maxOffset <= 0) return
-            val now = android.os.SystemClock.uptimeMillis()
-            if (now < pausedUntil) {
-                lastFrame = 0L
-                postFrame()
-                return
-            }
-            val dt = if (lastFrame == 0L) 1f / 60f else ((now - lastFrame) / 1000f).coerceAtMost(0.1f)
-            lastFrame = now
-            val px = SPEED * dp * dt
-            var reachedEnd = false
-            if (leftward) {
-                offset += px
-                if (offset >= maxOffset) { offset = maxOffset.toFloat(); leftward = false; reachedEnd = true }
-            } else {
-                offset -= px
-                if (offset <= 0f) { offset = 0f; leftward = true; reachedEnd = true }
-            }
-            text.translationX = baseX - offset
-            if (reachedEnd) pausedUntil = now + PAUSE_MS
-            postFrame()
-        }
-
-        /** HA's `_setupAnimation`: back to the start, and scrolling when the text is wider than its box. */
-        private fun restart() {
-            removeCallbacks(frame)
-            framePosted = false
-            offset = 0f
-            leftward = true
-            lastFrame = 0L
-            pausedUntil = 0L
-            text.translationX = baseX
-            if (!held && !waiting && isAttachedToWindow && maxOffset > 0) postFrame()
-        }
+        fun setWaiting(waiting: Boolean) = marquee.setWaiting(waiting)
 
         /**
          * HA's marquee scrolls by `requestAnimationFrame`, which the device parity run's web probe stops at its start
          * (`freeze`, `lib/devicepage.mjs`): the text back at the box's start, and kept there.
          */
-        override fun holdStill() {
-            held = true
-            restart()
-        }
+        override fun holdStill() = marquee.holdStill()
 
         override fun onAttachedToWindow() {
             super.onAttachedToWindow()
-            restart()
+            marquee.onAttached()
         }
 
         override fun onDetachedFromWindow() {
-            removeCallbacks(frame)
-            framePosted = false
+            marquee.onDetached()
             super.onDetachedFromWindow()
         }
 
         override fun onVisibilityChanged(changedView: View, visibility: Int) {
             super.onVisibilityChanged(changedView, visibility)
-            followShown()
+            marquee.onVisibilityChanged()
         }
 
         /**
@@ -492,10 +442,7 @@ class ClockCardView(ctx: VitroCardContext, private val config: CardConfig) : Car
         override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
             val max = placeText()
             // The marquee measures again when its text changes (once a minute at most, the date's own pace).
-            if (max != maxOffset || changed) {
-                maxOffset = max
-                restart()
-            }
+            marquee.configure(max, changed)
         }
 
         /**
@@ -510,33 +457,32 @@ class ClockCardView(ctx: VitroCardContext, private val config: CardConfig) : Car
             val f = fraction
             val gw = if (f != null) geckoWidthOf(text) else tw.toFloat()
             val fits = gw <= w
+            rtl = pageRtl(this)
             val x: Int
             if (f != null && fits) {
                 val xf = (w - gw) / 2f
                 x = floor(xf).toInt()
                 baseX = xf - x
             } else {
-                x = if (fits) (w - tw) / 2 else 0
+                x = when {
+                    fits -> (w - tw) / 2
+                    rtl -> w - tw
+                    else -> 0
+                }
                 baseX = 0f
             }
             val y = if (f != null) geckoSnap(f + geckoBaseline, dp) - text.baseline else height - text.measuredHeight
             text.layout(x, y, x + tw, y + text.measuredHeight)
-            text.translationX = baseX - offset
+            text.translationX = baseX + if (rtl) marquee.offset else -marquee.offset
             return if (fits) 0 else (tw - w).coerceAtLeast(0)
         }
 
-        private companion object {
+        internal companion object {
             /** `speed="10"`: CSS px a second. */
             const val SPEED = 10f
 
             /** `pause-duration="1500"`. */
             const val PAUSE_MS = 1500L
-
-            /**
-             * Each frame asks for the next with a short delay: still one step per frame on a 60 Hz panel, and never a
-             * frame already due, so code that runs the main looper until it's idle (a screenshot's settle) finishes.
-             */
-            const val FRAME_DELAY_MS = 10L
         }
     }
 
@@ -572,8 +518,7 @@ class ClockCardView(ctx: VitroCardContext, private val config: CardConfig) : Car
         if (paused) return
         // The current time at once, also while the window's decor is still invisible (the activity starting again):
         // the timer runs once it's shown ([onVisibilityChanged]).
-        renderNow()
-        if (isShown) ctx.main.postDelayed(tick, if (showSeconds) 1_000L else 5_000L)
+        renderAndSchedule()
     }
 
     internal val renderedTime: String get() = "${hourView.text}:${minuteView.text}"
@@ -954,9 +899,9 @@ class ClockCardView(ctx: VitroCardContext, private val config: CardConfig) : Car
         }
     }
 
-    private companion object {
+    internal companion object {
         /** A one-line text view's width as GeckoView lays its text out, device px ([GeckoTextCut.advances]). */
-        fun geckoWidthOf(v: View): Float {
+        private fun geckoWidthOf(v: View): Float {
             val tv = v as? TextView ?: return v.measuredWidth.toFloat()
             val text = tv.text
             if (text.isNullOrEmpty()) return 0f
@@ -970,13 +915,13 @@ class ClockCardView(ctx: VitroCardContext, private val config: CardConfig) : Car
          * nsLayoutUtils::GetSnappedBaselineY). Taken in app units first, as GeckoView lays out in them, so a float's
          * 114.49999 is the 114.5 it stands for (HA's medium clock's digits, drawn on 115).
          */
-        fun geckoSnap(v: Float, density: Float): Int {
+        private fun geckoSnap(v: Float, density: Float): Int {
             val au = GeckoTextCut.appUnitsPerDevPx(density)
             return Math.floorDiv(Math.round(v * au) + au / 2, au)
         }
 
         /** Lays [c] out at its measured size from the whole px at or left of ([x], [y]), moved right the fraction left. */
-        fun placeAt(c: View, x: Float, y: Float) {
+        private fun placeAt(c: View, x: Float, y: Float) {
             val ix = floor(x).toInt()
             val iy = y.toInt()
             c.layout(ix, iy, ix + c.measuredWidth, iy + c.measuredHeight)
@@ -984,13 +929,13 @@ class ClockCardView(ctx: VitroCardContext, private val config: CardConfig) : Car
             if (c.translationX != fx) c.translationX = fx
         }
 
-        val START_KEYWORDS = setOf("start", "flex-start", "self-start", "left", "baseline", "first baseline")
-        val END_KEYWORDS = setOf("end", "flex-end", "self-end", "right", "last baseline")
+        internal val START_KEYWORDS = setOf("start", "flex-start", "self-start", "left", "baseline", "first baseline")
+        internal val END_KEYWORDS = setOf("end", "flex-end", "self-end", "right", "last baseline")
 
-        val HOST = MdSheet.parse("ha-card { color: var(--primary-text-color); display: block }")
+        internal val HOST = MdSheet.parse("ha-card { color: var(--primary-text-color); display: block }")
 
         /** `hui-clock-card`'s styles. */
-        val CARD_STYLES = MdSheet.parse(
+        internal val CARD_STYLES = MdSheet.parse(
             """
             .no-background { background: none; border: none }
             .time-wrapper { display: flex; align-items: center; justify-content: center; padding: 6px 8px }
@@ -1003,7 +948,7 @@ class ClockCardView(ctx: VitroCardContext, private val config: CardConfig) : Car
         )
 
         /** `hui-clock-card-digital`'s styles. */
-        val DIGITAL_STYLES = MdSheet.parse(
+        private val DIGITAL_STYLES = MdSheet.parse(
             """
             .clock-container { display: flex; justify-content: center }
             .time-parts { align-items: center; font-size: var(--ha-clock-card-digital-font-size-small, var(--ha-font-size-2xl)); font-weight: var(--ha-font-weight-medium); line-height: 0.8 }
@@ -1023,107 +968,31 @@ class ClockCardView(ctx: VitroCardContext, private val config: CardConfig) : Car
     }
 }
 
-/**
- * HA's clock `date_format` (`clock-date-format.ts`): a preset (`short`, `medium`, `long`, `full`: the locale's date
- * styles; `iso`: YYYY-MM-DD), or a list of parts. Value parts are the locale's field forms, separator parts are written
- * as they are (`separator-new-line` starts a line), and adjacent values get one space between them.
- */
-internal class ClockDate private constructor(private val preset: String?, private val parts: List<String>) {
-    /** How many lines the date has (one per `separator-new-line`, plus one). */
-    val lineCount: Int get() = if (preset != null) 1 else parts.count { it == "separator-new-line" } + 1
-
-    // Formatters for the last locale and zone, and the last minute's text: the clock ticks every few seconds and the
-    // date only changes with the minute (HA formats it once per minute too).
-    private var formatsFor: Pair<String, TimeZone>? = null
-    private var formats: List<((Date) -> String)?> = emptyList()
-    private var lastMinute = Long.MIN_VALUE
-    private var last = ""
-
-    /** The date line for [date] in [language]'s forms, in [zone]. */
-    fun format(date: Date, language: String, zone: TimeZone): String {
-        val locale = language
-        val minute = date.time / 60_000L
-        if (formatsFor == locale to zone && minute == lastMinute) return last
-        if (formatsFor != locale to zone) {
-            formatsFor = locale to zone
-            formats = if (preset != null) listOf(presetFormat(preset, locale, zone)) else parts.map { p ->
-                PATTERNS[p]?.let { name ->
-                    val t = HaIntl.of(locale).dateFormat(name) ?: HaIntl.of("en").dateFormat(name)
-                    t?.let { f -> { d: Date -> f.format(d.time, zone) } }
-                }
-            }
-        }
-        lastMinute = minute
-        last = if (preset != null) formats[0]!!(date) else buildString {
-            var lastWasValue = false
-            parts.forEachIndexed { i, part ->
-                val separator = SEPARATORS[part]
-                if (separator != null) {
-                    append(separator)
-                    lastWasValue = false
-                } else {
-                    val value = formats[i]?.invoke(date).orEmpty()
-                    if (value.isNotEmpty()) {
-                        if (lastWasValue) append(' ')
-                        append(value)
-                        lastWasValue = true
-                    }
-                }
-            }
-        }
-        return last
-    }
-
-    /**
-     * A preset (an older card's `date_format` string; HA 2026.11 reads only a list of parts): the date styles of the
-     * user's language, or ISO.
-     */
-    private fun presetFormat(preset: String, language: String, zone: TimeZone): (Date) -> String {
-        val f = if (preset == "iso") SimpleDateFormat("yyyy-MM-dd", Locale.ROOT) else {
-            val style = when (preset) {
-                "short" -> java.text.DateFormat.SHORT
-                "medium" -> java.text.DateFormat.MEDIUM
-                "long" -> java.text.DateFormat.LONG
-                else -> java.text.DateFormat.FULL
-            }
-            java.text.DateFormat.getDateInstance(style, Locale.forLanguageTag(language))
-        }
-        f.timeZone = zone
-        return { d -> f.format(d) }
-    }
-
-    companion object {
-        private val PRESETS = setOf("short", "medium", "long", "full", "iso")
-        /** Each part's own `Intl.DateTimeFormat` options, by the name of their captured template ([HaIntl]). */
-        private val PATTERNS = mapOf(
-            "weekday-short" to "weekdayShort", "weekday-long" to "weekday",
-            "day-numeric" to "dayNumeric", "day-2-digit" to "day2",
-            "month-short" to "monthShort", "month-long" to "month", "month-numeric" to "monthNumeric", "month-2-digit" to "month2",
-            "year-2-digit" to "year2", "year-numeric" to "year",
-        )
-        private val SEPARATORS = mapOf(
-            "separator-dash" to "-", "separator-slash" to "/", "separator-dot" to ".",
-            "separator-comma" to ", ", "separator-new-line" to "\n",
-        )
-
-        /** The card's `date_format`, or null when it shows no date (none, an empty list, an unknown value). */
-        fun of(value: Any?): ClockDate? = when (value) {
-            is String -> if (value in PRESETS) ClockDate(value, emptyList()) else null
-            is org.json.JSONArray -> (0 until value.length()).map { value.optString(it) }
-                .filter { it in PATTERNS || it in SEPARATORS }
-                .takeIf { it.isNotEmpty() }?.let { ClockDate(null, it) }
-            else -> null
-        }
-    }
-}
-
 internal object ClockCardSpec : CardSpec(
     type = "clock",
-    build = { ClockCardView(ctx, card) },
-    masonry = MasonrySize.Static { if (raw.optString("clock_size") == "small") 1 else 2 },
+    build = { if (card.raw.text("clock_style") == "analog") AnalogClockCardView(ctx, card) else ClockCardView(ctx, card) },
+    masonry = MasonrySize.Static { if (raw.text("clock_size") == "small") 1 else 2 },
+    gridMinimums = {
+        if (raw.text("clock_style") == "analog") {
+            val hasTitle = raw.truthyText("title") != null
+            when (raw.text("clock_size")) {
+                "medium" -> HaGridSize(5, if (hasTitle) 4 else 3)
+                "large" -> HaGridSize(6, if (hasTitle) 5 else 4)
+                else -> HaGridSize(2, if (hasTitle) 3 else 2)
+            }
+        } else {
+            when (raw.text("clock_size")) {
+                "medium" -> HaGridSize(4, if (raw.truthyText("title") != null) 2 else 1)
+                "large" -> HaGridSize(6, 2)
+                else -> HaGridSize(3, 1)
+            }
+        }
+    },
+    // The analog clock has none.
+    gridMaximums = { HaGridSize(null, if (raw.text("clock_style") == "analog") null else 4) },
     gridDefaults = {
-        val size = raw.optString("clock_size", "small")
-        if (raw.optString("clock_style") == "analog") {
+        val size = raw.text("clock_size") ?: "small"
+        if (raw.text("clock_style") == "analog") {
             HaGridSize(6, when (size) { "medium" -> 3; "large" -> 4; else -> 2 })
         } else {
             HaGridSize(6, when (size) { "medium", "large" -> 2; else -> 1 })

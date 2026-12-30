@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Which corpus cases a pull request can change on the device parity run.
 
-What it touches: reads the repo, runs `git diff` and `git show` between two commits. It writes nothing but its
+What it touches: reads the repo, reads two commits with Git. It writes nothing but its
 outputs (--github-output, --summary, --cases-file). No device, no network.
 
     python3 tools/vitro-parity/affected.py (--base HEAD^1 | --full REASON) [--head HEAD] [--full-label]
@@ -29,6 +29,7 @@ How it decides, with no list of which file draws which card kept by hand:
 Every selection adds the smoke set (SMOKE), so the device harness itself always runs.
 """
 import argparse
+from collections.abc import Mapping
 import json
 import os
 import re
@@ -65,9 +66,12 @@ def tap_only(path):
     return matches(path, TAP_ONLY)
 
 
-# Action dialogs (HaConfirmDialog, HaCodeDialog): the device run opens them on a dialog case's screen (#2212).
+# Action dialogs (HaConfirmDialog, HaCodeDialog, a logbook entry's detail, the speakers'): the device run opens them on a dialog case's
+# screen (#2212, #3989, #4416).
 DIALOG_FILES = (VITRO_SRC + "dev/glassworks/engine/vitro/cards/HaCodeDialog.kt",
-                VITRO_SRC + "dev/glassworks/engine/vitro/cards/HaConfirmDialog.kt")
+                VITRO_SRC + "dev/glassworks/engine/vitro/cards/HaConfirmDialog.kt",
+                VITRO_SRC + "dev/glassworks/engine/vitro/cards/GroupSpeakersDialog.kt",
+                VITRO_SRC + "dev/glassworks/engine/vitro/cards/LogbookDetail*.kt")
 DIALOG = "(dialog)"
 
 
@@ -132,7 +136,7 @@ SMOKE = (
 # Every screen depends on these: a change draws the whole corpus. The rest of what changes.py's vitro_parity rule
 # matches is either Vitro's own code (decided above), the corpus, or host-only harness parts (HOST_ONLY).
 DEVICE_WIDE = (
-    ".github/workflows", ".github/actions", "tools/ci",
+    ".github/workflows/pr.yml", ".github/actions", "tools/ci",
     "settings.gradle.kts", "build.gradle.kts", "gradle.properties", "gradle", "build-logic",
     "core/src/main", "core/build.gradle.kts",
     "engines",  # what isn't Vitro's main Kotlin or the corpus, taken back out below
@@ -156,7 +160,7 @@ NOT_WIDE = (
 HOST_ONLY = tuple("!tools/vitro-parity/" + p for p in (
     "test", "capture.mjs", "run.sh", "sweep.py", "combos.py", "matrix.py", "transitions.py", "branches.mjs",
     "branches.json", "summary.py", "report_issues.py", "layout-probe.mjs", "island-check.mjs", "island-probe.mjs",
-    "island-before.sh", "island-cases", "locale-data.mjs", "ha-root-vars.mjs", "fullcalendar-locales.mjs", "fixture_images.py", "hacore.py", "collation-oracle.mjs",
+    "island-before.sh", "island-cases", "locale-data.mjs", "ha-root-vars.mjs", "ha-element-vars.mjs", "fullcalendar-locales.mjs", "fixture_images.py", "hacore.py", "collation-oracle.mjs",
     "lib/args.mjs", "lib/browser.mjs", "lib/harness.mjs", "lib/island.mjs", "lib/pointer.mjs", "lib/scrub.mjs",
     "lib/wsdata.mjs", "lib/assets.mjs", "lib/images.mjs", "lib/states.mjs", "lib/display.mjs", "lib/fixtures.mjs",
     "lib/ha.mjs",
@@ -512,10 +516,13 @@ MADE_UP_TYPES = {
 }
 
 
-def card_types(module_pairs, changed, *, kotlin_routes=None):
+def card_types(module_pairs, changed, *, kotlin_routes=None, wide=None, shared=None):
     """The card types the [changed] declarations reach, or None for everything, with why: (types, why).
     [module_pairs]: the module at the base and at the head (a declaration's users at either count).
     [kotlin_routes] collects types whose spec may change routing, even for a case currently drawn in an island.
+    [wide], a list: each changed declaration is climbed from on its own, and one that reaches everything, or types
+    [shared] gives a case count for ((types, routes) -> the count, or None when it's few enough), only adds
+    (declaration, count or None for everything, why) there: a pull request draws what the rest of its change reaches instead of everything (#3949).
 
     It climbs from each changed declaration to the declarations that name it. A card view a spec's `build` makes adds
     its card types, and the climb goes on through its other users (a card that builds a tile). A card spec adds its
@@ -595,9 +602,6 @@ def card_types(module_pairs, changed, *, kotlin_routes=None):
     # confined to a simple build lambda in both revisions. Unrecognized or nested builds keep coverage.
     simple_build = re.compile(r"^[ \t]+build\s*=\s*\{[^{}]*\}[ \t]*,?[ \t]*$", re.M)
     outside_build = {k: set(IDENT_RE.findall(simple_build.sub("", code[k]))) for k in spec_types}
-    if kotlin_routes is not None:
-        kotlin_routes.update(spec_types[k] for k in changed if k in spec_types)
-    types, parent, queue = set(), {k: None for k in changed}, sorted(changed)
 
     def sees(user_path, key):
         """Whether code in [user_path] can name the declaration [key]: its own file; its package, unless private;
@@ -610,94 +614,115 @@ def card_types(module_pairs, changed, *, kotlin_routes=None):
         full = f"{package.get(path, '')}.{name}"
         return package.get(user_path) == package.get(path) or full in imports.get(user_path, ()) or full in texts.get(user_path, "")
 
-    def chain(key):
-        """How the climb got to [key]: the changed declaration first, then each one that names the one before."""
-        out = []
-        while key is not None:
-            out.append(f"`{key[1]}`")
-            key = parent[key]
-        out.reverse()
-        return " → ".join(out if len(out) <= 6 else out[:2] + ["…"] + out[-3:])
-    while queue:
-        key = queue.pop(0)
-        path, name = key
-        if path == view_path and name == view_decl:
-            return None, f"Vitro's view changed ({chain(key)})"
-        if path == SPECS_FILE and name == REGISTRY:
-            return None, f"the card registry's list changed ({chain(key)})"
-        if key in spec_types:
-            t = spec_types[key]
-            if t in MADE_UP_TYPES and MADE_UP_TYPES[t] is None:
-                return None, f"the `{t}` card's spec changed, which sizes any card whose build failed ({chain(key)})"
-            types.add(t)
-            types |= MADE_UP_TYPES.get(t, set())
-            continue  # a card spec: its type's cases, and the cards that look it up for a type they make up
-        if name in roots:
-            types |= roots[name]
-        who = {u for u in users.get(name, ()) if u != key and sees(u[0], key)}
-        if kind.get(key) == "class":
-            # A class runs its code on an instance (or through its companion): code that only names it as a type
-            # (`is X`, `as? X`, a parameter) runs it on one someone else built, and the climb goes through them.
-            nested = nested_types(code.get(key, ""))
-            who = {u for u in who if kind.get(u) == "typealias" or not names_as_type_only(code.get(u, ""), name, nested)}
-        if tap_only(path):
-            continue  # TAP_ONLY code: whoever names it, it's never on a device screen
-        if dialog_code(path):
-            types.add(DIALOG)  # confirm/code dialog code (#2212): reaches the dialog cases, never card-wide
-            continue
-        if toast_code(path):
-            types.add(TOAST)  # HaToast / HaToastHost: the toast notification cases' screens (#2213)
-            continue
-        if not who:
-            if key in private:
-                continue  # private, and its file no longer names it: nothing runs it
-            if panel_code(path):
-                types.add(PANEL)  # a panel entry point (NativePanels, TargetPickerView, ...): its panel cases
+    def climb(start, routes):
+        """The card types the [start] declarations reach, or None for everything, with why."""
+        if routes is not None:
+            routes.update(spec_types[k] for k in start if k in spec_types)
+        types, parent, queue = set(), {k: None for k in start}, sorted(start)
+
+        def chain(key):
+            """How the climb got to [key]: the changed declaration first, then each one that names the one before."""
+            out = []
+            while key is not None:
+                out.append(f"`{key[1]}`")
+                key = parent[key]
+            out.reverse()
+            return " → ".join(out if len(out) <= 6 else out[:2] + ["…"] + out[-3:])
+        while queue:
+            key = queue.pop(0)
+            path, name = key
+            if path == view_path and name == view_decl:
+                return None, f"Vitro's view changed ({chain(key)})"
+            if path == SPECS_FILE and name == REGISTRY:
+                return None, f"the card registry's list changed ({chain(key)})"
+            if key in spec_types:
+                t = spec_types[key]
+                if t in MADE_UP_TYPES and MADE_UP_TYPES[t] is None:
+                    return None, f"the `{t}` card's spec changed, which sizes any card whose build failed ({chain(key)})"
+                types.add(t)
+                types |= MADE_UP_TYPES.get(t, set())
+                continue  # a card spec: its type's cases, and the cards that look it up for a type they make up
+            if name in roots:
+                types |= roots[name]
+            who = {u for u in users.get(name, ()) if u != key and sees(u[0], key)}
+            if kind.get(key) == "class":
+                # A class runs its code on an instance (or through its companion): code that only names it as a type
+                # (`is X`, `as? X`, a parameter) runs it on one someone else built, and the climb goes through them.
+                nested = nested_types(code.get(key, ""))
+                who = {u for u in who if kind.get(u) == "typealias" or not names_as_type_only(code.get(u, ""), name, nested)}
+            if tap_only(path):
+                continue  # TAP_ONLY code: whoever names it, it's never on a device screen
+            if dialog_code(path):
+                types.add(DIALOG)  # confirm/code dialog code (#2212): reaches the dialog cases, never card-wide
                 continue
-            return None, f"{chain(key)}, and nothing in Vitro names `{name}`: an entry point"
-        for u in sorted(who):
-            # Check every incoming edge, even if a renderer already put this spec in the queue.
-            if kotlin_routes is not None and u in spec_types and name in outside_build[u]:
-                kotlin_routes.add(spec_types[u])
-            if u[0] == view_path and u[1] == view_decl:
-                if never_drawn(path):
-                    if more_info_code(path):
-                        types.add(MORE_INFO)  # VitroView opens the More Info sheet with it: a More Info case's screen
-                    if panel_code(path):
-                        types.add(PANEL)  # VitroView hosts the native panel: the panel cases' screens
-                    continue  # otherwise a sheet or dialog: never on a device screen
-                if name == "WebIslandCardView" or (name in card_views and name not in built_outside):
-                    continue  # a card view a spec makes, which VitroView only names: its card types say who draws it
-                if name not in outside:
-                    if name in sheet_names:
-                        types.add(MORE_INFO)  # where the More Info sheet opens: a More Info case's screen
-                    continue  # named only where a sheet opens
-                if layout_views.get(name):
-                    types |= layout_views[name]  # drawn as a whole view's layout too: those views' cases
-                    continue
-                return None, f"{chain(key)}, which Vitro's view uses to draw every card"
-            if never_drawn(u[0]) and not never_drawn(path):
-                if more_info_code(u[0]):
-                    types.add(MORE_INFO)  # the More Info sheet draws it: the More Info cases' screens
-                if dialog_code(u[0]):
-                    types.add(DIALOG)  # an action dialog draws it: the dialog cases' screens
-                if panel_code(u[0]):
-                    types.add(PANEL)  # a native panel draws it: the panel cases' screens
-                if toast_code(u[0]):
-                    types.add(TOAST)  # a toast notification draws it: the toast cases' screens
-                continue  # only a sheet, dialog, panel or toast uses it from here
-            if u[0] == ENGINE_FILE and never_drawn(path):
-                if more_info_code(path):
-                    types.add(MORE_INFO)
+            if toast_code(path):
+                types.add(TOAST)  # HaToast / HaToastHost: the toast notification cases' screens (#2213)
+                continue
+            if not who:
+                if key in private:
+                    continue  # private, and its file no longer names it: nothing runs it
                 if panel_code(path):
-                    types.add(PANEL)
-                continue  # the engine hands a sheet, panel or Clarity its hooks: nothing card-wide
-            if u not in parent:
-                parent[u] = key
-                queue.append(u)
-    if kotlin_routes is not None:
-        for t in set(kotlin_routes):
-            kotlin_routes.update(MADE_UP_TYPES.get(t) or ())
+                    types.add(PANEL)  # a panel entry point (NativePanels, TargetPickerView, ...): its panel cases
+                    continue
+                return None, f"{chain(key)}, and nothing in Vitro names `{name}`: an entry point"
+            for u in sorted(who):
+                # Check every incoming edge, even if a renderer already put this spec in the queue.
+                if routes is not None and u in spec_types and name in outside_build[u]:
+                    routes.add(spec_types[u])
+                if u[0] == view_path and u[1] == view_decl:
+                    if never_drawn(path):
+                        if more_info_code(path):
+                            types.add(MORE_INFO)  # VitroView opens the More Info sheet with it: a More Info case's screen
+                        if panel_code(path):
+                            types.add(PANEL)  # VitroView hosts the native panel: the panel cases' screens
+                        continue  # otherwise a sheet or dialog: never on a device screen
+                    if name == "WebIslandCardView" or (name in card_views and name not in built_outside):
+                        continue  # a card view a spec makes, which VitroView only names: its card types say who draws it
+                    if name not in outside:
+                        if name in sheet_names:
+                            types.add(MORE_INFO)  # where the More Info sheet opens: a More Info case's screen
+                        continue  # named only where a sheet opens
+                    if layout_views.get(name):
+                        types |= layout_views[name]  # drawn as a whole view's layout too: those views' cases
+                        continue
+                    return None, f"{chain(key)}, which Vitro's view uses to draw every card"
+                if never_drawn(u[0]) and not never_drawn(path):
+                    if more_info_code(u[0]):
+                        types.add(MORE_INFO)  # the More Info sheet draws it: the More Info cases' screens
+                    if dialog_code(u[0]):
+                        types.add(DIALOG)  # an action dialog draws it: the dialog cases' screens
+                    if panel_code(u[0]):
+                        types.add(PANEL)  # a native panel draws it: the panel cases' screens
+                    if toast_code(u[0]):
+                        types.add(TOAST)  # a toast notification draws it: the toast cases' screens
+                    continue  # only a sheet, dialog, panel or toast uses it from here
+                if u[0] == ENGINE_FILE and never_drawn(path):
+                    if more_info_code(path):
+                        types.add(MORE_INFO)
+                    if panel_code(path):
+                        types.add(PANEL)
+                    continue  # the engine hands a sheet, panel or Clarity its hooks: nothing card-wide
+                if u not in parent:
+                    parent[u] = key
+                    queue.append(u)
+        if routes is not None:
+            for t in set(routes):
+                routes.update(MADE_UP_TYPES.get(t) or ())
+        return types, None
+
+    if wide is None:
+        return climb(changed, kotlin_routes)
+    types = set()
+    for key in sorted(changed):
+        routes = set()
+        reached, why = climb({key}, routes)
+        many = shared(reached, routes) if reached and shared else None
+        if reached is None or many:
+            wide.append((key, many, why or f"`{key[1]}`, which {many} cases draw with"))
+            continue
+        types |= reached
+        if kotlin_routes is not None:
+            kotlin_routes |= routes
     return types, None
 
 
@@ -750,14 +775,31 @@ def untraced_resource_reads(modules):
 
 # ---------------------------------------------------------------------------------------------------------------- corpus
 
-def load_cases(root):
-    d = os.path.join(root, PARITY, "corpus")
-    out = {}
-    for f in sorted(os.listdir(d)):
-        if f.endswith(".json"):
-            with open(os.path.join(d, f), encoding="utf-8") as fh:
-                out[f[:-5]] = json.load(fh)
-    return out
+class Corpus(Mapping):
+    """Index names once. Only selections that inspect every card need every JSON body."""
+
+    # The scripts job runs test_fakehome.py on every change. Its Corpus.cases()
+    # parses every JSON file, including cases the device selector never opens.
+    def __init__(self, root):
+        directory = os.path.join(root, PARITY, "corpus")
+        self.paths = {f[:-5]: os.path.join(directory, f)
+                      for f in sorted(os.listdir(directory)) if f.endswith(".json")}
+        self.loaded = {}
+
+    def __iter__(self):
+        return iter(self.paths)
+
+    def __len__(self):
+        return len(self.paths)
+
+    def __contains__(self, key):
+        return key in self.paths
+
+    def __getitem__(self, key):
+        if key not in self.loaded:
+            with open(self.paths[key], encoding="utf-8") as fh:
+                self.loaded[key] = json.load(fh)
+        return self.loaded[key]
 
 
 def types_of(case):
@@ -816,11 +858,12 @@ def cases_for_types(cases, types, *, routing=False, kotlin_routes=()):
 
 # ---------------------------------------------------------------------------------------------------------------- git
 
-def git(*args, root=ROOT):
-    return subprocess.run(["git", "-C", root, *args], capture_output=True, text=True, check=True).stdout
+def git(*args, root=None, text=True):
+    root = root or ROOT
+    return subprocess.run(["git", "-C", root, *args], capture_output=True, text=text, check=True).stdout
 
 
-def changed_files(base, head, root=ROOT):
+def changed_files(base, head, root=None):
     """[(status, path)] between the commits, renames split into a delete and an add."""
     out = []
     for line in git("diff", "--name-status", "--no-renames", base, head, root=root).splitlines():
@@ -845,12 +888,47 @@ def hunks(base, head, path):
     return old, new
 
 
-def module_at(rev):
+def read_blobs(specs, root):
+    """Read Git objects in request order. Sizes count bytes, including any embedded newlines."""
+    if not specs:
+        return []
+    proc = subprocess.run(
+        ["git", "-C", root, "cat-file", "--batch"],
+        input=("\n".join(specs) + "\n").encode("utf-8"),
+        capture_output=True,
+        check=True,
+    )
+    out = proc.stdout
+    pos = 0
+    blobs = []
+    for _ in specs:
+        nl = out.index(b"\n", pos)
+        header = out[pos:nl].decode("utf-8", errors="replace")
+        pos = nl + 1
+        if header.endswith(" missing"):
+            blobs.append(None)
+        else:
+            size = int(header.rsplit(" ", 1)[1])
+            blobs.append(out[pos:pos + size])
+            pos += size + 1
+    return blobs
+
+
+def module_at(rev, root=None):
+    # Use object IDs so even unusual filenames stay out of the line-based batch protocol.
+    listing = git("ls-tree", "-rz", "--end-of-options", rev, "--", VITRO_SRC, root=root, text=False)
+    sources = {}
+    for entry in listing.split(b"\0"):
+        if entry.endswith(b".kt"):
+            meta, path = entry.split(b"\t", 1)
+            sources[path.decode("utf-8")] = meta.split()[2].decode("ascii")
+    if not sources:
+        raise ValueError(f"No Kotlin sources at {rev}:{VITRO_SRC}")
     files = {}
-    listing = git("ls-tree", "-r", "--name-only", rev, "--", VITRO_SRC)
-    for p in listing.splitlines():
-        if p.endswith(".kt"):
-            files[p] = git("show", f"{rev}:{p}")
+    for path, blob in zip(sources, read_blobs(sources.values(), root or ROOT), strict=True):
+        if blob is None:
+            raise ValueError(f"Missing Kotlin source at {rev}:{path}")
+        files[path] = blob.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
     return Module(files)
 
 
@@ -861,6 +939,7 @@ class Selection:
         self.full = None        # why the whole corpus runs, or None
         self.affected = {}      # case -> [why]
         self.reasons = []       # what each change selected, for the summary
+        self.left_out = []      # on a pull request, the declarations left out as shared (card_types' `wide`)
         self.smoke = list(SMOKE)
         self.smoke_only = False  # a change only the smoke set checks: the harness's host-only parts, the panel's text
 
@@ -874,11 +953,19 @@ class Selection:
             self.full = why
 
 
-def choose(changes, cases, kotlin=None, device_known=None, native_options=None, ref_provenance_only=None, full_label=False):
+# On a pull request without `device-full`, a changed declaration that more cases than this draw with counts as shared: the
+# smoke set checks it, and the nightly run draws them all (#3949).
+SHARED_CASES = 150
+
+
+def choose(changes, cases, kotlin=None, device_known=None, native_options=None, ref_provenance_only=None, full_label=False,
+           pr_no_full=False):
     """[changes]: [(status, path)]. [kotlin]: () -> (modules, {path: (old ranges, new ranges)}) for Vitro's Kotlin,
     read only when it changed. [device_known]: () -> the device-known.json keys that differ. [native_options]: () ->
     the card types whose native-options.json entry differs, or None when anything else in it does.
-    [ref_provenance_only]: (path) -> True when a modified ref JSON differs only in REF_PROVENANCE_KEYS."""
+    [ref_provenance_only]: (path) -> True when a modified ref JSON differs only in REF_PROVENANCE_KEYS. [pr_no_full]: a
+    pull request, whose own cases are found even when something in it affects every case: the rest of its Kotlin is
+    still traced (#3949)."""
     sel = Selection()
     if full_label:
         sel.everything("the pull request has the `device-full` label")
@@ -920,7 +1007,7 @@ def choose(changes, cases, kotlin=None, device_known=None, native_options=None, 
             sel.reasons.append(f"`{p}`: the panel's own text or pages, which no card reads (the smoke set checks it)")
         else:
             sel.reasons.append(f"`{p}`: the device run never reads it")
-    if (kt or res) and sel.full is None:
+    if (kt or res) and (sel.full is None or pr_no_full):
         modules, ranges = kotlin()
         base, head = modules
         changed = set()
@@ -930,16 +1017,28 @@ def choose(changes, cases, kotlin=None, device_known=None, native_options=None, 
         untraced = untraced_resource_reads(modules) if res else []
         if untraced:
             sel.everything(f"`{res[0]}`: Vitro's resources can't be traced, `{untraced[0]}` reads one by a path it builds")
-            return sel
+            if not pr_no_full:
+                return sel
+            res = []
         for p in res:
             readers = resource_readers(modules, p)
             if not readers:
                 sel.everything(f"`{p}`: no Kotlin in Vitro names it, so it can't be traced to the cards that read it")
-                return sel
+                if not pr_no_full:
+                    return sel
+                continue
             sel.reasons.append(f"`{p}`: read by " + ", ".join(sorted(f"`{n}`" for _, n in readers)))
             changed |= readers
         kotlin_routes = set()
-        types, why = card_types(modules, changed, kotlin_routes=kotlin_routes)
+        wide = [] if pr_no_full else None
+
+        def shared(ts, routes):
+            n = len(cases_for_types(cases, ts, kotlin_routes=routes))
+            return n if n > SHARED_CASES else None
+        types, why = card_types(modules, changed, kotlin_routes=kotlin_routes, wide=wide, shared=shared)
+        if wide:
+            sel.left_out = wide
+            sel.everything(wide[0][2])
         if types is None:
             sel.everything(why)
         else:
@@ -990,8 +1089,9 @@ def corpus_change(sel, path, cases, device_known, ref_provenance_only=None):
         sel.everything(f"`{rel}`: every case reads it")
 
 
-def plan(sel, cases):
-    """{mode: full|selected|skip, cases: [id], affected, smoke, affected_cases: [id], summary: [lines]}."""
+def plan(sel, cases, *, pr_no_full=False, full_label=False):
+    """{mode: full|selected|skip, cases: [id], affected, smoke, affected_cases: [id], summary: [lines]}. [full_label]: a
+    pull request that draws everything, whose own cases are still named (#1612)."""
     lines = ["### Device parity: which cases this pull request draws", ""]
     affected = {c: w for c, w in sel.affected.items() if c in cases and drawn(cases[c])}
     not_drawn = sorted(c for c in sel.affected if c in cases and not drawn(cases[c]))
@@ -1004,10 +1104,21 @@ def plan(sel, cases):
                 "summary": lines + reason_lines(sel)}
     smoke = [c for c in sel.smoke if c not in affected]
     ids = sorted(affected) + smoke
+    if sel.full and pr_no_full:
+        lines += [f"**{len(ids)} case(s) (shared change on a PR):** {sel.full}. "
+                  f"Drawing {len(affected)} directly affected case(s) and {len(smoke)} from the smoke set instead of "
+                  "the whole corpus. Add the `device-full` label to run all screens; the nightly run covers the full corpus.", ""]
+        lines += left_out_lines(sel)
+        if not_drawn:
+            lines += [f"{len(not_drawn)} affected case(s) the device run doesn't draw: " + ", ".join(not_drawn[:20]), ""]
+        return {"mode": "selected", "cases": ids, "affected": len(affected), "smoke": len(smoke),
+                "affected_cases": sorted(affected), "summary": lines + reason_lines(sel)}
     if sel.full:
-        return {"mode": "full", "cases": [],
-                "affected": 0, "smoke": 0, "affected_cases": [],
-                "summary": lines + [f"**The whole corpus:** {sel.full}.", ""] + reason_lines(sel)}
+        # Only a pull request has cases of its own: a push or the nightly that draws everything names none.
+        own = sorted(affected) if full_label else []
+        lines += [f"**The whole corpus:** {sel.full}." + (f" {len(own)} case(s) are ones this change can affect." if own else ""), ""]
+        return {"mode": "full", "cases": [], "affected": len(own), "smoke": 0, "affected_cases": own,
+                "summary": lines + reason_lines(sel)}
     lines += [f"**{len(ids)} case(s):** {len(affected)} this change can affect, {len(smoke)} from the "
               "smoke set (the device harness itself). The nightly and the `device-full` label draw the whole corpus.", ""]
     if not_drawn:
@@ -1020,10 +1131,28 @@ def plan(sel, cases):
         if len(affected) > 400:
             lines += [f"| … | {len(affected) - 400} more |"]
         lines += ["", "</details>", ""]
-    # affected_cases: the cases this change can affect, without the smoke set: where a stale device-known.json check
-    # fails the run (DeviceParityReportTest, -PvitroDeviceAffected), since this change is what can have fixed it.
+    # affected_cases: the cases this change can affect, without the smoke set: where a stale device-known.json check or a
+    # card that wasn't judged fails the run (DeviceParityReportTest, -PvitroDeviceAffected), since this change is what
+    # can have fixed or broken it.
     return {"mode": "selected", "cases": ids, "affected": len(affected), "smoke": len(smoke),
             "affected_cases": sorted(affected), "summary": lines}
+
+
+LEFT_OUT_SHOWN = 20
+
+
+def left_out_lines(sel):
+    """The declarations a pull request changes whose cases it doesn't draw, most cases first (#3949)."""
+    if not sel.left_out:
+        return []
+    out = sorted(sel.left_out, key=lambda x: (-(x[1] or float("inf")), x[0]))
+    lines = [f"**{len(out)} changed declaration(s) left out as shared.** If this pull request changes how one of them "
+             "draws, add the `device-full` label; otherwise the nightly run draws their cases.", ""]
+    lines += [f"- `{os.path.basename(path)}`, `{name}`: {'every case' if n is None else f'{n} cases'}, not drawn"
+              for (path, name), n, _ in out[:LEFT_OUT_SHOWN]]
+    if len(out) > LEFT_OUT_SHOWN:
+        lines += [f"- … and {len(out) - LEFT_OUT_SHOWN} more, {len(out)} in all"]
+    return lines + [""]
 
 
 def reason_lines(sel):
@@ -1090,7 +1219,7 @@ def ref_json_diff_is_provenance_only(a, b):
     }
 
 
-def ref_provenance_only_paths(base, head, changes, root=ROOT):
+def ref_provenance_only_paths(base, head, changes, root=None):
     """The modified `refs/**/*.json` paths in [changes] whose base and head JSON objects differ only in
     REF_PROVENANCE_KEYS. Added, deleted, non-object or unreadable JSON never qualifies."""
     candidates = [
@@ -1100,25 +1229,7 @@ def ref_provenance_only_paths(base, head, changes, root=ROOT):
     if not candidates:
         return set()
     specs = [f"{rev}:{p}" for p in candidates for rev in (base, head)]
-    proc = subprocess.run(
-        ["git", "-C", root, "cat-file", "--batch"],
-        input=("\n".join(specs) + "\n").encode("utf-8"),
-        capture_output=True,
-        check=True,
-    )
-    out = proc.stdout
-    pos = 0
-    blobs = []
-    for _ in specs:
-        nl = out.index(b"\n", pos)
-        header = out[pos:nl].decode("utf-8", errors="replace")
-        pos = nl + 1
-        if header.endswith(" missing"):
-            blobs.append(None)
-        else:
-            size = int(header.rsplit(" ", 1)[1])
-            blobs.append(out[pos:pos + size])
-            pos += size + 1
+    blobs = read_blobs(specs, root or ROOT)
     provenance_only = set()
     for i, p in enumerate(candidates):
         a_raw, b_raw = blobs[2 * i], blobs[2 * i + 1]
@@ -1151,13 +1262,14 @@ def main(argv=None):
     source.add_argument("--full", metavar="REASON", help="plan the entire device corpus without a diff")
     ap.add_argument("--head", default="HEAD")
     ap.add_argument("--full-label", action="store_true", help="the PR has the device-full label: draw everything")
+    ap.add_argument("--pr-no-full", action="store_true", help="on a PR without device-full, run affected + smoke instead of full for shared changes")
     ap.add_argument("--json", action="store_true", help="emit mode and case IDs for plan-screens.mjs --matrix")
     ap.add_argument("--github-output")
     ap.add_argument("--summary")
     ap.add_argument("--cases-file")
     ap.add_argument("--affected-file")
     a = ap.parse_args(argv)
-    cases = load_cases(ROOT)
+    cases = Corpus(ROOT)
     why = a.full or "explicit full run"
     try:
         changes = None if a.full is not None else changed_files(a.base, a.head)
@@ -1166,8 +1278,14 @@ def main(argv=None):
         why = f"git couldn't compare {a.base} with {a.head} ({e.stderr.strip()[:200]})"
 
     def kotlin():
-        kt = [p for _, p in changes if p.startswith(VITRO_SRC) and p.endswith(".kt")]
-        return (module_at(a.base), module_at(a.head)), {p: hunks(a.base, a.head, p) for p in kt}
+        base, head = module_at(a.base), module_at(a.head)
+        ranges = {}
+        for status, path in changes:
+            if path.startswith(VITRO_SRC) and path.endswith(".kt"):
+                if (status != "A" and path not in base.files) or (status != "D" and path not in head.files):
+                    raise ValueError(f"Missing changed Kotlin source: {path}")
+                ranges[path] = hunks(a.base, a.head, path)
+        return (base, head), ranges
 
     if changes is None:
         sel = Selection()
@@ -1183,8 +1301,9 @@ def main(argv=None):
 
         sel = choose(changes, cases, kotlin=kotlin, device_known=lambda: device_known_diff(a.base, a.head),
                      native_options=lambda: native_options_diff(a.base, a.head),
-                     ref_provenance_only=is_prov_only, full_label=a.full_label)
-    p = plan(sel, cases)
+                     ref_provenance_only=is_prov_only, full_label=a.full_label,
+                     pr_no_full=a.pr_no_full or a.full_label)  # with the label too: its own cases are traced the same way
+    p = plan(sel, cases, pr_no_full=bool(changes is not None and a.pr_no_full and not a.full_label), full_label=a.full_label)
     text = "\n".join(p["summary"]) + "\n"
     print(json.dumps({"mode": p["mode"], "cases": p["cases"]}) if a.json else text)
     if a.summary:

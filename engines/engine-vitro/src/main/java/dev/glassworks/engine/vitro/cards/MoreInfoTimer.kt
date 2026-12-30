@@ -22,17 +22,16 @@ import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
-import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.TextView
+import dev.glassworks.engine.TypingField
+import dev.glassworks.engine.vitro.MoreInfoKind
 import dev.glassworks.engine.vitro.data.EntityState
 import dev.glassworks.engine.vitro.data.HaIntl
 import dev.glassworks.engine.vitro.data.HaLocale
 import dev.glassworks.engine.vitro.data.HaText
 import dev.glassworks.engine.vitro.ui.CardSurface
 import dev.glassworks.engine.vitro.ui.VitroCardContext
-import dev.glassworks.engine.vitro.ui.VitroFonts
-import dev.glassworks.engine.vitro.ui.cssTypeface
 import dev.glassworks.engine.vitro.ui.inlineLeft
 import dev.glassworks.engine.vitro.ui.pageRtl
 import dev.glassworks.ui.Inter
@@ -52,7 +51,7 @@ internal object MoreInfoTimerPresenter : MoreInfoPresenter {
         MoreInfoRoute.entityGap(state)
 
     override fun mount(host: MoreInfoHost, entityId: String, initial: EntityState?): MoreInfoBinding {
-        val view = MoreInfoTimerView(host.ctx, entityId) { host.inFrontend(entityId, "info", "a timer's presets (edit mode)") }
+        val view = MoreInfoTimerView(host.ctx, entityId) { host.inFrontend(entityId, MoreInfoKind.EDIT_PRESETS.key, "a timer's presets (edit mode)") }
         MoreInfoFlex.mount(host, view)
         return object : MoreInfoBinding {
             override fun bind(state: EntityState?) = view.update(state)
@@ -292,10 +291,7 @@ internal class MoreInfoTimerView(
     /** `timer-finished-pulse`: the header's color to `--error-color` and back, twice over a second (none when still). */
     private fun pulse() {
         finishedPulse?.cancel()
-        val still = runCatching {
-            android.provider.Settings.Global.getFloat(context.contentResolver, android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
-        }.getOrDefault(false)
-        if (still) return
+        if (!AnimatorScale.animating(context)) return
         val error = ctx.theme.color("error-color")
         val base = ctx.theme.primaryTextColor
         finishedPulse = ValueAnimator.ofFloat(0f, 1f).apply {
@@ -507,11 +503,11 @@ internal class TimerDurationField(private val ctx: VitroCardContext) : ViewGroup
     /** The floating label's color, as HA's page draws it (155 dark, 94 light). */
     private fun labelColor() = if (ctx.theme.dark) 0xFF9B9B9B.toInt() else 0xFF5E5E5E.toInt()
 
-    private fun input(index: Int) = EditText(ctx.context).apply {
+    private fun input(index: Int) = TypingField(ctx.context).apply {
         background = null
         setPadding(0, 0, 0, 0)
         setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14f * ctx.theme.fontScale)
-        cssTypeface = VitroFonts.typeface(ctx.context, Inter.REGULAR, 14f)
+        pageFont(ctx, Inter.REGULAR)
         includeFontPadding = false
         setTextColor(ctx.theme.primaryTextColor)
         gravity = Gravity.CENTER
@@ -619,10 +615,12 @@ internal class TimerDurationField(private val ctx: VitroCardContext) : ViewGroup
             val ly = ctx.px(12f)
             label.layout(lx, ly, lx + label.measuredWidth, ly + label.measuredHeight)
         }
+        // ha-base-time-input centers each colon in the content of its 56 px border box.
+        val content = 56f * ctx.dp - CardSurface.borderPx(1f, ctx.dp)
         for ((i, s) in separators.withIndex()) {
-            val cx = ctx.px(62f + 64f * i)
-            val cy = (b - t) / 2
-            s.layout(cx - s.measuredWidth / 2, cy - s.measuredHeight / 2, cx - s.measuredWidth / 2 + s.measuredWidth, cy - s.measuredHeight / 2 + s.measuredHeight)
+            val left = ctx.px(62f + 64f * i) - s.measuredWidth / 2
+            val top = ((content - s.measuredHeight) / 2f).roundToInt()
+            s.layout(left, top, left + s.measuredWidth, top + s.measuredHeight)
         }
     }
 

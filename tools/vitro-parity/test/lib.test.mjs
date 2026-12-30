@@ -401,6 +401,7 @@ test('a home summary, however deep, keeps every state and every area, and its en
   // A panel's add-target picker lists every entity: a picker case keeps them all.
   assert.equal(followsAllEntities({ panel: '/history' }, 'add_target'), true);
   assert.equal(followsAllEntities({ panel: '/history' }), false);
+  assert.equal(followsAllEntities({ panel: '/todo?entity_id=todo.chores' }), true);
   assert.equal(followsAllEntities({ panel: '/logbook?back=1' }), true);
   // The climate summary reads each area's temperature sensor: every area, named or not.
   assert.equal(readsAllAreas(home), true);
@@ -707,6 +708,20 @@ test('a masonry iframe can load a fixture on a different origin at the fake HA p
   assert.equal(view.cards[0].url, src);
 });
 
+test("a section's iframe can load a fixture on a different origin too", async () => {
+  const { fixtureFrames } = await import('../lib/fixtures.mjs');
+  const src = 'http://localhost:0/local/vitro-harness-fixtures/frame.html';
+  const tile = { type: 'tile', entity: 'light.desk' };
+  const view = { type: 'sections', sections: [{ type: 'grid', cards: [{ type: 'iframe', url: src }, tile] }, { type: 'grid' }] };
+  const bound = fixtureFrames(view, 8123);
+  assert.equal(bound.sections[0].cards[0].url, 'http://localhost:8123/local/vitro-harness-fixtures/frame.html');
+  assert.equal(bound.sections[0].cards[1], tile);
+  assert.equal(bound.sections[1], view.sections[1]);
+  assert.equal(view.sections[0].cards[0].url, src);
+  const plain = { type: 'sections', sections: [{ type: 'grid', cards: [tile] }] };
+  assert.equal(fixtureFrames(plain, 8123), plain);
+});
+
 test('only the exact localhost:0 fixture prefix changes a fake dashboard view', async () => {
   const { fixtureFrames, FIXTURE_PREFIX } = await import('../lib/fixtures.mjs');
   const path = FIXTURE_PREFIX + 'frame.html';
@@ -730,10 +745,19 @@ test('a fixture picture is served to the capture with its image type', async () 
 test('keepCall keeps the energy preferences and info only from the fake HA', async () => {
   // They name a home's meters: a real Home Assistant's never go into a reference.
   const { keepCall } = await import('../lib/wsdata.mjs');
-  for (const type of ['energy/get_prefs', 'energy/info']) {
+  for (const type of ['energy/get_prefs', 'energy/info', 'energy/fossil_energy_consumption']) {
     assert.equal(keepCall({ request: { type } }, true, { type: 'home-summary' }), true, type);
     assert.equal(keepCall({ request: { type } }, false, { type: 'home-summary' }), false, type);
   }
+});
+
+test('energyEntities names what the energy preferences and the CO2 signal do', async () => {
+  const { energyEntities } = await import('../lib/wsdata.mjs');
+  const prefs = { energy_sources: [{ type: 'battery', stat_energy_from: 'sensor.out', stat_soc: 'sensor.charge', stat_cost: null, name: 'Garage 2.0' }], device_consumption: [] };
+  const calls = [{ request: { type: 'energy/get_prefs' }, result: prefs },
+    { request: { type: 'energy/fossil_energy_consumption', co2_statistic_id: 'sensor.fossil', energy_statistic_ids: ['sensor.in'] }, result: {} },
+    { request: { type: 'todo/item/subscribe', entity_id: 'todo.list' } }];
+  assert.deepEqual([...energyEntities(calls)], ['sensor.out', 'sensor.charge', 'sensor.fossil']);
 });
 
 test("keepCall keeps the add-target picker's registry reads only from the fake HA and only on a panel's page", async () => {
@@ -759,11 +783,13 @@ test('keepCall keeps the user list only from the fake HA and only for a logbook 
   assert.equal(keepCall(users, true, { type: 'tile' }, 'binary_sensor.door'), true);
   assert.equal(keepCall(users, false, { type: 'tile' }, 'binary_sensor.door'), false);
   assert.equal(keepCall({ request: { type: 'history/stream' } }, false, { type: 'tile' }), true);
-  // A More Info dialog's registry entry (a cover's favorite positions): the fake's, for a More Info case only.
+  // A More Info dialog's or favorite tile feature's registry entry: the fake's only.
   const entry = { request: { type: 'config/entity_registry/get', entity_id: 'cover.shade' } };
   assert.equal(keepCall(entry, true, { type: 'tile' }, 'cover.shade'), true);
   assert.equal(keepCall(entry, true, { type: 'tile' }), false);
   assert.equal(keepCall(entry, false, { type: 'tile' }, 'cover.shade'), false);
+  assert.equal(keepCall(entry, true, { type: 'tile', features: [{ type: 'cover-position-favorite' }] }), true);
+  assert.equal(keepCall(entry, false, { type: 'tile', features: [{ type: 'cover-position-favorite' }] }), false);
   // A home's repairs and discovered devices name its integrations and devices: the fake HA's fixtures only.
   for (const request of [{ type: 'repairs/list_issues' }, { type: 'config_entries/flow/subscribe' },
     { type: 'subscribe_events', event_type: 'repairs_issue_registry_updated' }]) {
@@ -856,4 +882,30 @@ test('referencedEntities keeps the zones a person or device tracker is drawn aga
   assert.deepEqual([...referencedEntities({ type: 'custom:mushroom-person-card', entity: 'person.sam' }, states)].sort(),
     ['person.sam', 'zone.home', 'zone.work']);
   assert.deepEqual([...referencedEntities({ type: 'tile', entity: 'light.desk' }, states)], ['light.desk']);
+});
+
+test("a logbook card's target of an area keeps the entities HA asked for, with the labels the target names", async () => {
+  const { buildDisplay, targetEntities, targetNames } = await import('../lib/display.mjs');
+  const { keepCall } = await import('../lib/wsdata.mjs');
+  const calls = [{ request: { type: 'logbook/event_stream', entity_ids: ['light.a', 'light.b'] } }, { request: { type: 'history/stream', entity_ids: ['light.c'] } }];
+  const card = (target) => ({ type: 'vertical-stack', cards: [{ type: 'logbook', target }] });
+  assert.deepEqual(targetEntities(card({ area_id: 'hall' }), calls), ['light.a', 'light.b']);
+  assert.deepEqual(targetEntities(card({ entity_id: ['light.a'], label_id: [] }), calls), [], 'a target of entities names them itself');
+  const registry = { entities: [{ ei: 'light.a', lb: ['x', 'private'], di: 'lamp' }, { ei: 'light.b', lb: [], di: 'old-1', ai: 'hall' }] };
+  const devices = [{ id: 'lamp', labels: ['private', 'x'] }, { id: 'old-1', name: 'Plug', labels: ['private'] }, { id: 'hub' }];
+  const areas = [{ area_id: 'hall', name: 'Hall', labels: ['x', 'private'] }];
+  const display = (target, answered = []) => buildDisplay(new Set(['light.a', 'light.b']), registry, devices, () => undefined, () => undefined, {}, areas, [], [],
+    targetNames(card(target), answered));
+  const labeled = display({ label_id: 'x' });
+  assert.deepEqual(labeled.entities, [{ ei: 'light.a', di: 'device-1', lb: ['x'] }, { ei: 'light.b', di: 'device-2', ai: 'hall' }]);
+  assert.deepEqual(labeled.devices, [{ id: 'device-1', labels: ['x'] }, { id: 'device-2', name: 'Plug' }], "a device's labels too, by its new id");
+  assert.deepEqual(labeled.areas, [{ area_id: 'hall', name: 'Hall', labels: ['x'] }], "and an area's");
+  assert.ok(!JSON.stringify(display({ area_id: 'hall' })).includes('"x"'), 'none that no target names');
+  const byDevice = display({ device_id: ['lamp', 'hub'] });
+  assert.deepEqual(byDevice.entities.map((e) => e.di), ['lamp', 'device-1'], "a device the config names keeps the config's id");
+  assert.deepEqual(byDevice.devices.map((d) => d.id), ['lamp', 'device-1', 'hub'], 'also one without an entity shown');
+  const wasSplit = [{ request: { type: 'config/device_registry/list_composite_splits' }, result: { both: { split_ids: ['lamp', 'old-1'] }, other: { split_ids: ['secret'] } } }];
+  assert.deepEqual(display({ device_id: 'both' }, wasSplit).devices.map((d) => d.id), ['lamp', 'old-1'], 'and the ones it was split into');
+  const splits = { request: { type: 'config/device_registry/list_composite_splits' }, result: {} };
+  assert.deepEqual([keepCall(splits, true, card({})), keepCall(splits, false, card({})), keepCall(splits, true, { type: 'tile' })], [true, false, false]);
 });

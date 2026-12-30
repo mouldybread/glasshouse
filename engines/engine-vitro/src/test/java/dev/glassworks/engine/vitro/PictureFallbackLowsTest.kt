@@ -12,7 +12,7 @@ import android.os.Looper
 import android.view.View
 import android.widget.FrameLayout
 import com.sun.net.httpserver.HttpServer
-import dev.glassworks.engine.vitro.cards.EntityRowSupport
+import dev.glassworks.engine.vitro.cards.RowBadgePicture
 import dev.glassworks.engine.vitro.cards.PictureFallback
 import dev.glassworks.engine.vitro.cards.TileCardView
 import dev.glassworks.engine.vitro.data.EntityState
@@ -42,8 +42,8 @@ import java.util.concurrent.CopyOnWriteArrayList
 /**
  * #1828's Lows ([PictureFallback]): a load a sign-in change cut off isn't a failure, so it isn't backed off, and one
  * that failed before the change isn't held against the new sign-in; a row whose
- * load never ran (hidden, then taken off screen) asks again when it's back; the Mushroom template card skips a picture
- * that failed as the row, the tile and the area card do.
+ * load never ran (hidden, then taken off screen) asks again when it's back; the Mushroom template card asks once for a picture,
+ * however often its template delivers it.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], application = Application::class)
@@ -135,14 +135,14 @@ class PictureFallbackLowsTest {
         // VitroImageCache.clear (another sign-in) makes the load in flight deliver nothing: no failure, so no backoff.
         val owner = View(activity)
         activity.setContentView(owner)
-        val badge = EntityRowSupport.RowBadgePicture(owner)
+        val badge = RowBadgePicture(owner)
         val answer = holdFirstAnswer()
-        badge.bind(ctx(), "/local/people/robin.png", isSquare = false)
+        badge.bind(ctx(), "/local/people/robin.png", corners = 12f)
         awaitRequests("/local/people/robin.png", 1)
         VitroImageCache.clear()
         answer.countDown()
         settle()
-        badge.bind(ctx(), "/local/people/robin.png", isSquare = false)
+        badge.bind(ctx(), "/local/people/robin.png", corners = 12f)
         awaitRequests("/local/people/robin.png", 2, "asked again at once")
         settle()
         assertTrue("and drawn", badge.draw(canvas, 0, 0, 40))
@@ -173,8 +173,8 @@ class PictureFallbackLowsTest {
         assertFalse("not under the next one", PictureFallback.skip("/local/people/robin.png"))
         val owner = View(activity)
         activity.setContentView(owner)
-        val badge = EntityRowSupport.RowBadgePicture(owner)
-        badge.bind(ctx(), "/local/people/robin.png", isSquare = false)
+        val badge = RowBadgePicture(owner)
+        badge.bind(ctx(), "/local/people/robin.png", corners = 12f)
         settle()
         assertEquals("fetched with the new sign-in", 1, requests.count { it == "/local/people/robin.png" })
         // And a failure under the new sign-in is backed off as before.
@@ -189,8 +189,8 @@ class PictureFallbackLowsTest {
         activity.setContentView(host)
         val owner = View(activity).apply { visibility = View.GONE }
         host.addView(owner)
-        val badge = EntityRowSupport.RowBadgePicture(owner)
-        badge.bind(ctx(), "/local/people/robin.png", isSquare = false)
+        val badge = RowBadgePicture(owner)
+        badge.bind(ctx(), "/local/people/robin.png", corners = 12f)
         settle()
         host.removeView(owner)
         settle()
@@ -202,9 +202,7 @@ class PictureFallbackLowsTest {
         assertTrue("and drawn", badge.draw(canvas, 0, 0, 40))
     }
 
-    @Test fun aTemplateCardSkipsAPictureThatFailedAsTheOtherCardsDo() {
-        // Within the minute after a failure, the template card leaves the picture unfetched, as the row, tile and area do.
-        PictureFallback.failed("/local/people/robin.png")
+    @Test fun aTemplateCardAsksOnceForAPictureItsTemplateDeliversAgain() {
         val tile = TileCardView(ctx(), JSONObject(
             """{"type": "custom:mushroom-template-card", "icon": "mdi:account", "picture": "{{ states('sensor.who') }}"}""",
         ).let { CardConfig(it.getString("type"), it) })
@@ -215,6 +213,6 @@ class PictureFallbackLowsTest {
             push("/local/people/robin.png")
             settle()
         }
-        assertEquals("never fetched", 0, requests.size)
+        assertEquals("fetched once", 1, requests.size)
     }
 }

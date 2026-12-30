@@ -121,8 +121,21 @@ object HaLocale {
     /** How many listeners hear it: tests. */
     internal val listenerCount: Int get() = listeners.size
 
-    /** Back to the browser's defaults: a new connection, or tests. */
+    /**
+     * How the server's frontend splits a duration ([HaChange.DURATION_SPLIT]): its release's, not the user's, so a new client's
+     * [newProfile] leaves it until that server has said its own. The view is built again with everything else a release changes.
+     */
+    @Volatile internal var splitDuration = true
+        private set
+
+    /** [newProfile], and the newest release's formats: tests. */
     fun reset() {
+        newProfile()
+        splitDuration = true
+    }
+
+    /** Back to the browser's defaults: a new client. */
+    fun newProfile() {
         zoneLock.locked { deviceZone = null }
         lock.locked {
             write(FrontendLocale(language = deviceLanguage()))
@@ -197,16 +210,18 @@ object HaLocale {
         return true
     }
 
-    /** `get_config`'s `time_zone`. */
+    /** The server time zone and the duration format used by its frontend. */
     fun applyConfig(config: JSONObject?) {
-        val tz = config?.optString("time_zone")?.takeIf { it.isNotEmpty() } ?: return
-        val server = lock.locked {
-            if (tz == serverTimeZone) return
+        if (config == null) return
+        val tz = config.optString("time_zone").takeIf { it.isNotEmpty() }
+        val changed = lock.locked {
+            splitDuration = HaRelease.has(HaChange.DURATION_SPLIT, config)
+            if (tz == null || tz == serverTimeZone) return
             serverTimeZone = tz
             version++
             current.timeZone == "server"
         }
-        if (server) notifyListeners()
+        if (changed) notifyListeners()
     }
 
     /** For tests and tools: use [locale] as it is. */
@@ -220,10 +235,19 @@ object HaLocale {
      * server's when the browser's isn't a known IANA zone), else HA's own, else the panel's.
      */
     fun timeZone(locale: FrontendLocale = current): TimeZone {
-        val server = serverTimeZone?.let { TimeZone.getTimeZone(it) }
-        if (locale.timeZone == "local" || server == null) return deviceTimeZone()
-        return server
+        val server = serverTimeZone
+        return if (locale.timeZone == "local" || server == null) deviceTimeZone() else zoneOf(server)
     }
+
+    /**
+     * HA's own zone by its id, kept as [deviceTimeZone]'s is and for the same reason: `TimeZone.getTimeZone` copies the
+     * zone on every call, and every date and time shown asks (#3889). Kept with the id it was read for, so another
+     * [serverTimeZone] is another zone at the next use, whoever set it. Shared: like the device's, nothing may change it.
+     */
+    private fun zoneOf(id: String): TimeZone =
+        serverZone?.takeIf { it.first == id }?.second ?: TimeZone.getTimeZone(id).also { serverZone = id to it }
+
+    @Volatile private var serverZone: Pair<String, TimeZone>? = null
 
     /** The panel's language as HA's `getLocalLanguage` would pick it from `navigator.languages`, else English. */
     fun deviceLanguage(): String = findAvailableLanguage(browserTag(deviceLocale())) ?: "en"

@@ -21,6 +21,7 @@ import dev.glassworks.engine.EngineSettings
 import dev.glassworks.engine.Page
 import dev.glassworks.engine.PageHost
 import dev.glassworks.engine.PagePort
+import dev.glassworks.engine.onKeyboardCovers
 import org.json.JSONObject
 import org.mozilla.geckoview.AllowOrDeny
 import org.mozilla.geckoview.GeckoResult
@@ -38,6 +39,7 @@ import org.mozilla.geckoview.WebRequestError
 import org.mozilla.geckoview.WebResponse
 import java.io.File
 import java.lang.ref.WeakReference
+import java.util.concurrent.TimeoutException
 
 /**
  * [Engine] on GeckoView. This package is the only code that imports GeckoView
@@ -67,8 +69,6 @@ class GeckoEngine(
     /** Null in the current engine: pages load anything. The legacy engine's locks them to Home Assistant. */
     private val guard: PageGuard? = GeckoVariant.guard(logTag)
     private var helper: GeckoResult<BuiltIn>? = null
-    /** The first live session got a [helper] that had to be started again, and loaded its page again if needed. */
-    private var lateHelperHandled = false
 
     private fun runtime(context: Context): GeckoRuntime {
         runtime?.let { return it }
@@ -87,7 +87,51 @@ class GeckoEngine(
             runtime = it
             guard?.attach(it)
             GeckoVariant.runtimeStarted(logTag)
+            runCatching { GeckoVariant.secureHosts(logTag)?.clearSaved() }
         }
+    }
+
+    /** The last [readdress], while Gecko hasn't answered it. */
+    private var readdressing: Any? = null
+
+    override var addressOpen = false
+        private set
+
+    /**
+     * The hosts Gecko treats as secure contexts change while it runs, and the prefs file with them, as a restart would
+     * write it. A page keeps what it loaded with, so the app loads the dashboard after [done].
+     */
+    override fun readdress(context: Context, done: (Boolean) -> Unit) {
+        val was = started
+        if (runtime == null || was == null) return done(true) // the first page reads the settings as they are then
+        val hosts = GeckoVariant.secureHosts(logTag)
+        if (hosts == null || guard != null) return done(false)
+        val app = context.applicationContext
+        val s = settings(app).let { was.copy(secureHosts = it.secureHosts, dashboard = it.dashboard) }
+        val main = Handler(Looper.getMainLooper())
+        val turn = Any()
+        val from = SystemClock.elapsedRealtime()
+        readdressing = turn
+        addressOpen = true
+        fun answered(problem: Throwable?) {
+            if (readdressing !== turn) return // answered already, or another address since
+            readdressing = null
+            val took = SystemClock.elapsedRealtime() - from
+            if (problem == null) {
+                started = s
+                addressOpen = false
+                grantsChecked = false // what a page of the old address was allowed goes with the next page
+                Log.i(logTag, "New dashboard address: Gecko took it on in $took ms, no restart")
+            } else {
+                Log.w(logTag, "New dashboard address: Gecko didn't take it on after $took ms", problem)
+            }
+            done(problem == null)
+        }
+        main.postDelayed({ answered(TimeoutException("no answer")) }, READDRESS_MAX_MS)
+        runCatching {
+            writeConfig(app, s) // what the next start reads anyway, also if this process ends before it can say so
+            hosts.allow(SecureHosts.listOf(s)) { problem -> main.post { answered(problem) } }
+        }.onFailure(::answered)
     }
 
     @Volatile private var grantsChecked = false
@@ -197,7 +241,7 @@ class GeckoEngine(
         private val host: PageHost,
         private val background: Int,
     ) : Page {
-        override val view = GeckoView(activity)
+        override val view = GeckoView(activity).apply { if (host.clearsKeyboard) onKeyboardCovers { setPadding(0, 0, 0, it) } }
         private val main = Handler(Looper.getMainLooper())
         private var session: GeckoSession? = null
         override var canGoBack = false
@@ -220,17 +264,20 @@ class GeckoEngine(
             s.progressDelegate = progressDelegate
             s.open(runtime(activity))
             forgetUntrustedGrants(runtime(activity), host)
-            helper(activity).accept({ h ->
+            val answer = helper(activity)
+            // A session opened once the helper was up (after a content process crash) has it from its first page.
+            val beforeHelper = helperSettledAt == null
+            answer.accept({ h ->
                 val ext = h?.extension
                 if (ext != null) s.webExtensionController.setMessageDelegate(ext, messageDelegate, extension.nativeApp)
-                // The helper only started now (#1890). A page that began before it has no window.externalApp, and
-                // Home Assistant's frontend gave up on signing in when it found none. Load that page again. Once: the
-                // cached result stays restarted, and a later session (after a content process crash) has the helper.
-                if (h?.restarted == true) main.post {
-                    if (lateHelperHandled || closed || s !== session) return@post
-                    lateHelperHandled = true
+                // The helper only started now: an app update brought a new version, a new install its first, or it had
+                // to be started again (#1890). A page that began before it has no window.externalApp, and Home
+                // Assistant's frontend gave up on signing in when it found none ("Unable to connect"). Load it again.
+                if (beforeHelper && h != null) main.post {
+                    if (!h.startedLate || closed || s !== session) return@post
                     pageBegan?.let {
                         Log.i(logTag, "Helper extension started late; loading the page again")
+                        replacing = true
                         s.loadUri(it)
                     }
                 }
@@ -255,13 +302,14 @@ class GeckoEngine(
             session = null
             shown = null // the new session is empty until it reports a location
             pageBegan = null
+            replacing = false
             canGoBack = false // and has no history
             start()
         }
 
         override fun load(url: String) {
             if (closed) return
-            val g = guard ?: return run { session?.loadUri(url) }
+            val g = guard ?: return ask(url)
             // The app's own load is a page like any other: off the dashboard's origin, it's refused (and noted). With
             // nothing on screen yet, the note has no page to show in, so the guard's words go over the page instead.
             if (!g.allows(PageGuard.Load.PAGE, url)) {
@@ -271,7 +319,13 @@ class GeckoEngine(
                 }
                 return
             }
-            g.whenReady({ if (!closed) { showStuck(null); session?.loadUri(url) } }, { if (!closed) showStuck(it) })
+            g.whenReady({ if (!closed) { showStuck(null); ask(url) } }, { if (!closed) showStuck(it) })
+        }
+
+        private fun ask(url: String) {
+            // The page to load again for a late helper is the newest one asked for, begun or not.
+            if (pageBegan != null) pageBegan = url
+            session?.loadUri(url)
         }
 
         /** Where the page is (onLocationChange), for a guard's refusal of the app's own load. */
@@ -279,6 +333,12 @@ class GeckoEngine(
 
         /** The last web page this session started (onPageStart), to load again if the helper starts after it (#1890). */
         private var pageBegan: String? = null
+
+        /**
+         * That load is on its way. Gecko says the one it takes the place of failed, which it didn't: the host would show
+         * its error screen, and a hand-off would show the page, before the page that comes instead has even started.
+         */
+        private var replacing = false
 
         /** The words over the page are a refusal, which a page that then commits takes away (not a wait). */
         private var refusalShown = false
@@ -470,10 +530,13 @@ class GeckoEngine(
 
         private val progressDelegate = object : GeckoSession.ProgressDelegate {
             override fun onPageStart(session: GeckoSession, url: String) {
+                replacing = false
                 if (url.startsWith("http://") || url.startsWith("https://")) pageBegan = url
                 host.onPageStart(url)
             }
-            override fun onPageStop(session: GeckoSession, success: Boolean) = host.onPageStop(success)
+            override fun onPageStop(session: GeckoSession, success: Boolean) {
+                if (success || !replacing) host.onPageStop(success)
+            }
         }
 
         private val messageDelegate = object : WebExtension.MessageDelegate {
@@ -497,6 +560,9 @@ class GeckoEngine(
 
         /** The longest a restart waits for Gecko, whatever it does (a helper that never answers). */
         const val RESTART_WAIT_MAX_MS = 5_000L
+
+        /** Gecko takes milliseconds to take on an address: after this the app restarts instead. */
+        const val READDRESS_MAX_MS = 2_000L
 
         /**
          * Sets [saved] grants that [host] doesn't trust back to asking: the page's, or the frame's of another site a
@@ -537,7 +603,7 @@ internal fun geckoPrefs(s: EngineSettings, guardPrefs: Map<String, Any>?, extraP
     val p = linkedMapOf<String, Any>(
         // HA is usually plain http on the LAN. Treat its host as a secure context so
         // navigator.mediaDevices / getUserMedia / AudioWorklet are exposed.
-        "dom.securecontext.allowlist" to s.secureHosts.joinToString(","),
+        SecureHosts.PREF to SecureHosts.listOf(s),
         // Belt and braces for the same thing via the legacy insecure-media prefs.
         "media.devices.insecure.enabled" to true,
         "media.getusermedia.insecure.enabled" to true,
@@ -550,8 +616,11 @@ internal fun geckoPrefs(s: EngineSettings, guardPrefs: Map<String, Any>?, extraP
         // Kiosk niceties.
         "browser.tabs.warnOnClose" to false,
         "dom.disable_beforeunload" to true,
+        // The view ends above the keyboard (#4204), and the page is laid out in what's left. By default a page keeps its size and
+        // only less of it is visible: a dialog at its bottom stays hidden.
+        "dom.interactive_widget_default_resizes_visual" to false,
     )
-    if (s.zoom > 0f) p["layout.css.devPixelsPerPx"] = s.zoom.toString()
+    if (s.densityDpi > 0) p["layout.css.devPixelsPerPx"] = (s.densityDpi / 160f).toString()
     guardPrefs?.let(p::putAll)
     p.putAll(extraPrefs)
     return p

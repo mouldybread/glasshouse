@@ -4,6 +4,8 @@
 
 package dev.glassworks.engine.vitro.energy
 
+import dev.glassworks.engine.vitro.data.HaChange
+import dev.glassworks.engine.vitro.data.HaRelease
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -17,7 +19,23 @@ class EnergyPrefs(
     val deviceConsumption: List<DeviceConsumption>,
     val deviceConsumptionWater: List<DeviceConsumption>,
     val deviceConsumptionGas: List<DeviceConsumption>,
+    val raw: JSONObject = JSONObject(),
+    /** January keeps devices in one ordered list. Null for the earlier format. */
+    val resourceDevices: List<DeviceConsumption>? = null,
+    val fixedCosts: List<FixedCost> = emptyList(),
 ) {
+    internal val byResource get() = resourceDevices != null
+
+    /** Core records each charge. Its period never determines how many times Vitro adds it. */
+    class FixedCost(val id: String, val resource: String, val name: String?, val period: String) {
+        val sourceType: String get() = if (resource == "electricity") "grid" else resource
+    }
+
+    /** January's compatibility check, shared by all the views using this answer. */
+    internal val resources by lazy { EnergyResources(this) }
+
+    /** Whether [other] holds the same preference JSON, ignoring key order. */
+    fun sameAs(other: EnergyPrefs): Boolean = byResource == other.byResource && sameJson(raw, other.raw)
     /** One of `energy_sources`: a grid, solar, home, battery, gas or water source. */
     class Source(val raw: JSONObject) {
         val type: String? = raw.opt("type") as? String
@@ -31,6 +49,7 @@ class EnergyPrefs(
 
     /** One of `device_consumption`, `device_consumption_water` or `device_consumption_gas`. */
     class DeviceConsumption(val raw: JSONObject) {
+        val resource: String? = raw.opt("resource") as? String
         val statConsumption: String? = raw.opt("stat_consumption") as? String
         val statRate: String? = raw.opt("stat_rate") as? String
     }
@@ -40,7 +59,11 @@ class EnergyPrefs(
         val EMPTY = EnergyPrefs(emptyList(), emptyList(), emptyList(), emptyList())
 
         /** `energy/get_prefs`' answer. */
-        fun parse(json: JSONObject?): EnergyPrefs {
+        fun parse(json: JSONObject?, config: JSONObject? = null): EnergyPrefs {
+            if (config != null && HaRelease.hasReported(HaChange.ENERGY_RESOURCES, config)) {
+                // An invalid answer has no usable readings. EnergyResources hands affected views to HA.
+                return json?.let(EnergySettings::read) ?: EMPTY
+            }
             fun <T> list(key: String, of: (JSONObject) -> T): List<T> {
                 val a = json?.optJSONArray(key) ?: JSONArray()
                 return (0 until a.length()).mapNotNull { a.optJSONObject(it)?.let(of) }
@@ -50,13 +73,25 @@ class EnergyPrefs(
                 list("device_consumption", ::DeviceConsumption),
                 list("device_consumption_water", ::DeviceConsumption),
                 list("device_consumption_gas", ::DeviceConsumption),
+                json ?: JSONObject(),
             )
+        }
+
+        internal fun sameJson(a: Any?, b: Any?): Boolean = when {
+            a === b -> true
+            a is JSONObject && b is JSONObject -> a.length() == b.length() && a.keys().asSequence().all { k -> b.has(k) && sameJson(a.opt(k), b.opt(k)) }
+            a is JSONArray && b is JSONArray -> a.length() == b.length() && (0 until a.length()).all { i -> sameJson(a.opt(i), b.opt(i)) }
+            a is Number && b is Number -> a.toDouble() == b.toDouble()
+            else -> a == b
         }
     }
 }
 
 /** `energy/info`: HA's `EnergyInfo`, the cost statistics Home Assistant made for the sources that have prices. */
 class EnergyInfo(val raw: JSONObject) {
+    fun fixedCostSensor(id: String): String? =
+        (raw.optJSONObject("fixed_cost_sensors")?.opt(id) as? String)?.ifEmpty { null }
+
     /** `info.cost_sensors[stat]`. */
     fun costSensor(stat: String?): String? = stat?.let { raw.optJSONObject("cost_sensors")?.opt(it) as? String }
 
@@ -121,7 +156,7 @@ object EnergyStatIds {
             when (source.type) {
                 "solar" -> { ids += source.stat("stat_energy_from"); continue }
                 "home" -> { ids += source.stat("stat_energy_to"); continue }
-                "gas", "water" -> {
+                "gas", "water", "heat" -> {
                     ids += source.stat("stat_energy_from")
                     source.stat("stat_cost")?.takeIf(::truthy)?.let { ids += it }
                     info.costSensor(source.stat("stat_energy_from"))?.takeIf(::truthy)?.let { ids += it }
@@ -146,6 +181,16 @@ object EnergyStatIds {
                 info.costSensor(to)?.takeIf(::truthy)?.let { ids += it }
             }
         }
+        prefs.resourceDevices?.let { devices ->
+            fun included(type: String?) = includeTypes == null || type in includeTypes
+            for (device in devices) {
+                if (included(if (device.resource == "electricity") "device" else device.resource)) ids += device.statConsumption
+            }
+            for (cost in prefs.fixedCosts) {
+                if (included(cost.sourceType)) info.fixedCostSensor(cost.id)?.let { ids += it }
+            }
+            return ids
+        }
         if (includeTypes == null || "device" in includeTypes) ids += prefs.deviceConsumption.map { it.statConsumption }
         if (includeTypes == null || "water" in includeTypes) ids += prefs.deviceConsumptionWater.map { it.statConsumption }
         if (includeTypes == null || "gas" in includeTypes) ids += prefs.deviceConsumptionGas.map { it.statConsumption }
@@ -155,7 +200,11 @@ object EnergyStatIds {
     /** `getReferencedStatisticIdsPower`: each source's and device's power (`stat_rate`), the ones it has. */
     fun referencedStatisticIdsPower(prefs: EnergyPrefs): List<String> {
         val ids = ArrayList<String?>()
-        for (source in prefs.sources) ids += source.stat("stat_rate")
+        for (source in prefs.sources) if (!prefs.byResource || source.type != "heat") ids += source.stat("stat_rate")
+        prefs.resourceDevices?.let { devices ->
+            for (device in devices) if (device.resource != "heat") ids += device.statRate
+            return ids.filterNotNull().filter(::truthy)
+        }
         ids += prefs.deviceConsumption.map { it.statRate }
         ids += prefs.deviceConsumptionWater.map { it.statRate }
         ids += prefs.deviceConsumptionGas.map { it.statRate }

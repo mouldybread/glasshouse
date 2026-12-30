@@ -4,6 +4,8 @@
 
 package dev.glassworks.engine.vitro.parity
 
+import dev.glassworks.engine.vitro.device.CardTapStep
+import dev.glassworks.engine.vitro.cards.withEntityVariable
 import dev.glassworks.engine.vitro.model.LovelaceResource
 import dev.glassworks.testing.RepoFiles
 import org.json.JSONArray
@@ -50,24 +52,19 @@ object ParityFiles {
 
     /**
      * Whether -PvitroParityCases selects [id]: every case without it, else an entry that names it or a glob that matches
-     * it (`s-tile-*`, a subset of a generated sweep). With -PvitroParityShard, only if [id] is in that shard too.
+     * it (`s-tile-*`, a subset of a generated sweep).
      */
-    fun selects(id: String): Boolean =
-        (onlyCases?.any { matches(it, id) } ?: true) && skipCases.none { matches(it, id) } && inShard(id, shard)
+    fun asked(id: String): Boolean = onlyCases?.any { matches(it, id) } ?: true
+
+    /** Whether the harness and the TalkBack walk draw [id]: [asked] for, and not left out ([skipCases]). */
+    fun selects(id: String): Boolean = asked(id) && skipCases.none { matches(it, id) }
 
     /**
-     * -PvitroParityShard=i/n (0 <= i < n): this run takes shard i of n of the cases it selects. CI's
-     * vitro-parity-generated job runs the generated cases in n shards side by side, one runner each.
+     * How many shards CI's vitro-parity-generated draws the generated cases in, each a test class of its own
+     * (ParityShards.kt), so that Gradle's test processes draw them side by side. One process a shard: maxParallelForks
+     * on a 4-core runner.
      */
-    val shard: Pair<Int, Int>? get() = System.getProperty("vitro.parity.shard")?.takeIf { it.isNotBlank() }?.let(::parseShard)
-
-    fun parseShard(s: String): Pair<Int, Int> {
-        val parts = s.trim().split('/')
-        val i = parts.getOrNull(0)?.trim()?.toIntOrNull()
-        val n = parts.getOrNull(1)?.trim()?.toIntOrNull()
-        require(parts.size == 2 && i != null && n != null && n >= 1 && i in 0 until n) { "-PvitroParityShard=$s: i/n with 0 <= i < n" }
-        return i to n
-    }
+    const val SHARDS = 3
 
     /**
      * The shard of n a case falls in: the CRC-32 of its id's UTF-8 bytes, mod n (Python's `zlib.crc32(id.encode()) % n`).
@@ -78,8 +75,8 @@ object ParityFiles {
         return (CRC32().apply { update(id.toByteArray(Charsets.UTF_8)) }.value % n).toInt()
     }
 
-    /** Whether [id] is in [shard] (i of n). Without a shard ([shard] null), every case is. */
-    fun inShard(id: String, shard: Pair<Int, Int>?): Boolean = shard == null || shardOf(id, shard.second) == shard.first
+    /** Whether [id] is in [shard] of [SHARDS]. Without a shard (null), every case is. */
+    fun inShard(id: String, shard: Int?): Boolean = shard == null || shardOf(id, SHARDS) == shard
 
     /**
      * -PvitroParitySkip=s-*,x-*: cases left out of this run (globs too). CI's app-tests leaves the generated cases to a job
@@ -146,13 +143,37 @@ data class Threshold(val bounds: Double = 3.0, val font: Double = 1.0, val missi
     }
 }
 
-/** A rectangle in CSS px. */
-data class CssRect(val x: Double, val y: Double, val w: Double, val h: Double) {
+/** A rectangle in CSS px. [corners] runs clockwise from top left for a badge or each card of a panel row. */
+data class CssRect(val x: Double, val y: Double, val w: Double, val h: Double, val corners: List<Double>? = null) {
     val right get() = x + w
     val bottom get() = y + h
 
+    /** The largest difference of a corner's radius to [other]'s; 0 where a side says none, which [cornersOnOneSide] is for. */
+    fun cornersOff(other: CssRect): Double = cornersOff(corners, other.corners)
+
     companion object {
-        fun of(o: JSONObject) = CssRect(o.optDouble("x"), o.optDouble("y"), o.optDouble("w", o.optDouble("width")), o.optDouble("h", o.optDouble("height")))
+        /** A slot's `corners`, as the page or the dump says them. */
+        fun cornersOf(slot: JSONObject): List<Double>? = slot.optJSONArray("corners")?.let { a -> List(a.length()) { a.getDouble(it) } }
+
+        fun cornersOff(a: List<Double>?, b: List<Double>?): Double =
+            if (a == null || b == null) 0.0 else a.zip(b) { x, y -> kotlin.math.abs(x - y) }.max()
+
+        /**
+         * Which slots' corners one side alone says, in words; null for none. A badge's both do, unless
+         * a reader lost them: the page's finds them by HA's own names (`ha-badge`, `.badge`), which a release can change (#2225).
+         */
+        fun cornersOnOneSide(ha: List<List<Double>?>, vitro: List<List<Double>?>): String? {
+            for ((a, b) in ha.zip(vitro)) {
+                if (a != null && b != null && a.size != b.size) return "HA says ${a.size} corners, Vitro ${b.size}"
+            }
+            fun missing(a: List<List<Double>?>, b: List<List<Double>?>) = a.zip(b).count { (x, y) -> x != null && y == null }
+            return listOfNotNull(
+                missing(ha, vitro).takeIf { it > 0 }?.let { "only HA says the corners of $it slot(s)" },
+                missing(vitro, ha).takeIf { it > 0 }?.let { "only Vitro says the corners of $it slot(s): the page's reader didn't find HA's" },
+            ).joinToString("; ").ifEmpty { null }
+        }
+
+        fun of(o: JSONObject) = CssRect(o.optDouble("x"), o.optDouble("y"), o.optDouble("w", o.optDouble("width")), o.optDouble("h", o.optDouble("height")), cornersOf(o))
 
         /**
          * [of] for a reference's rectangles, read inside the per-case handler: a missing coordinate (NaN) would pass
@@ -188,11 +209,15 @@ data class ParityCase(
      */
     val masks: List<Pair<CssRect, String>>,
     /**
-     * Lovelace resources the case's page loads (`type: css` only), each a file of the corpus's `fixtures/` folder at
+     * Lovelace resources the case's page loads (`type: css`, and `module` in a case for the device alone), each a file of the corpus's `fixtures/` folder at
      * [FIXTURE_PREFIX]: HA's page gets them from the capture (it never writes a resource to HA), Vitro from the
      * fixture server.
      */
     val resources: List<LovelaceResource> = emptyList(),
+    /** `card_tap`: where a finger taps the card once it has drawn, before the picture (tools/vitro-parity/lib/cardtap.mjs). */
+    val cardTap: CardTapStep? = null,
+    /** `card_zoom`: every chart of the card, or of its More Info's history, shows 40 to 60 % of its time ([CardZoomStep]). */
+    val cardZoom: Boolean = false,
     /** A whole view (`view_config`), for the view layouts: drawn as written, and compared slot by slot and as a page. */
     val viewConfig: JSONObject? = null,
     /**
@@ -241,6 +266,7 @@ data class ParityCase(
      * loads no card scripts, so Vitro would draw its native card there, not the island the panel shows.
      */
     val compareRouteOnly: Boolean = false,
+    val panelWords: PanelWords? = null,
     /**
      * `islands: true`: the case's island cards are drawn for real (ParityIslands): every pinned card's script is a
      * Lovelace resource, and Chromium draws each island page, laid over Vitro's render. Needs GW_VITRO_ISLAND_E2E=1
@@ -272,14 +298,52 @@ data class ParityCase(
     /**
      * `panel_action` (#1736): a step after the panel's page settles, as a user takes it. `add_target`: the History
      * panel's sources pane opens its add-target picker. Type, Integrations and Activity Causes open lists.
-     * filter_types_scrolled also scrolls Type to the bottom. [panelSearch] (`panel_search`) is then typed into its search.
+     * filter_types_scrolled also scrolls Type to the bottom. `zoom` shows 40 to 60 % of the History panel's charts. [panelSearch] (`panel_search`) is then typed into its search.
      */
     val panelAction: String? = null,
     val panelSearch: String? = null,
     val recorder: JSONObject? = null,
+    /** What the case's page has in `localStorage`, by key: HA's web UI's own settings on the panel. */
+    val storage: JSONObject? = null,
+    /** What the card's energy period is compared with once it's drawn (`previous` or `yoy`), as the energy date picker does. */
+    val energyCompare: String? = null,
     /** Frontend cases have no image to compare, but their entities still have native More Info sheets to walk. */
     val frontendFixture: JSONObject? = null,
+    /** Steps and inputs for a device-only screen. No host recording exists for these cases. */
+    val device: DeviceFixture? = null,
+    /** The release the device harness serves for this case, or the default pin. */
+    val haRelease: String? = null,
+    /**
+     * The case's own theme variables (`theme_vars`, #3438), HA's theme format: over its [theme]'s, as a theme named
+     * after the case ([viewTheme], [themesFor]). capture.mjs has the fake HA serve the same theme while it captures the
+     * case (lib/batches.mjs caseTheme), so the shared themes stay as they are.
+     */
+    val themeVars: JSONObject? = null,
 ) {
+    /** This case with its own fixture's states and display data to draw from, for a render without a reference ([frontendFixture]). */
+    fun withFixture(root: File): ParityCase = if (frontendFixture != null) this else copy(
+        frontendFixture = File(root, "corpus/$id.json").takeIf(File::isFile)?.let { JSONObject(it.readText()).optJSONObject("fixture") },
+    )
+
+    /** The theme the case's view names: its own when it has [themeVars] (lib/batches.mjs viewThemeOf), else [theme]. */
+    val viewTheme: String? get() = if (themeVars != null) "$CASE_THEME_PREFIX$id" else theme
+
+    /**
+     * HA's themes ([shared]: `frontend/get_themes`' answer, refs/shared.json) with the case's own added, as the fake HA
+     * answered while it was captured: [themeVars] over its [theme]'s variables (HA's default with none). A copy; the
+     * shared themes themselves are [shared] as given, for a case with none.
+     */
+    fun themesFor(shared: JSONObject): JSONObject {
+        val own = themeVars ?: return shared
+        val out = JSONObject(shared.toString())
+        val all = out.optJSONObject("themes") ?: JSONObject().also { out.put("themes", it) }
+        val base = theme ?: viewConfig?.optString("theme")?.ifBlank { null }
+        val vars = base?.let { all.optJSONObject(it) }?.let { JSONObject(it.toString()) } ?: JSONObject()
+        for (k in own.keys()) vars.put(k, own.get(k))
+        all.put("$CASE_THEME_PREFIX$id", vars)
+        return out
+    }
+
     /** Mount with the same saved selections for route classification and rendering. */
     fun recorderQuery(now: Long): HistoryQuery {
         val items = JSONObject()
@@ -300,17 +364,21 @@ data class ParityCase(
         buttonCardTemplates?.let { out.put("button_card_templates", JSONObject(it.toString())) }
         if (viewConfig != null) {
             val view = JSONObject(viewConfig.toString()).put("title", id).put("path", id)
+            viewTheme?.let { view.put("theme", it) }
             return out.put("views", JSONArray().put(view))
         }
         val section = JSONObject().put("type", "grid").put("cards", JSONArray().put(JSONObject(card!!.toString())))
         if (span > 1) section.put("column_span", span)
         val view = JSONObject().put("title", id).put("path", id).put("type", "sections").put("max_columns", span)
             .put("sections", JSONArray().put(section))
-        theme?.let { view.put("theme", it) }
+        viewTheme?.let { view.put("theme", it) }
         return out.put("views", JSONArray().put(view))
     }
 
     companion object {
+        /** Where a case's own theme is named, its id after it: lib/batches.mjs CASE_THEME_PREFIX. */
+        const val CASE_THEME_PREFIX = "Parity case "
+
         fun loadAll(root: File): List<ParityCase> {
             val dir = File(root, "corpus")
             val files = dir.listFiles { f -> f.name.endsWith(".json") }?.sortedBy { it.name }.orEmpty()
@@ -367,7 +435,23 @@ data class ParityCase(
                 route = o.optString("route", ParityRoute.NATIVE).also {
                     require(it in ParityRoute.ALL) { "$id: `route` is one of ${ParityRoute.ALL}, not $it" }
                 },
-                frontendFixture = o.optJSONObject("fixture")?.takeIf { o.optString("route") == ParityRoute.FRONTEND },
+                haRelease = o.opt("ha") as? String,
+                frontendFixture = o.optJSONObject("fixture")?.takeIf { frames?.isEmpty() == true || o.optString("route") == ParityRoute.FRONTEND },
+                device = if (frames?.isEmpty() == true) DeviceFixture(o) else null,
+                themeVars = if (!o.has("theme_vars") || o.isNull("theme_vars")) {
+                    null
+                } else {
+                    val vars = o.opt("theme_vars") as? JSONObject
+                        ?: throw IllegalArgumentException("$id: `theme_vars` is an object of theme variables")
+                    require(vars.length() > 0) { "$id: `theme_vars` is an object of theme variables" }
+                    require(o.optJSONObject("card") != null || o.optJSONObject("view_config") != null) { "$id: `theme_vars` is for a card or view case; a dashboard or panel picks its own theme" }
+                    for (k in vars.keys()) {
+                        require(!k.startsWith("--") && vars.opt(k) is String) {
+                            "$id: theme variable $k is written as HA's themes write it: no leading --, a string value"
+                        }
+                    }
+                    vars
+                },
                 compareRouteOnly = when (val c = o.optString("compare", "render")) {
                     "render" -> false
                     "route" -> true.also {
@@ -377,6 +461,7 @@ data class ParityCase(
                     }
                     else -> throw IllegalArgumentException("$id: `compare` is render or route, not $c")
                 },
+                panelWords = PanelWords.of(id, o),
                 islands = o.optBoolean("islands", false),
                 panel = o.optString("panel").ifBlank { null }?.also { p ->
                     require(p.startsWith("/")) { "$id: `panel` is a path on HA (`/history?…`), not $p" }
@@ -388,18 +473,26 @@ data class ParityCase(
                 },
                 panelAction = o.optString("panel_action").ifBlank { null }?.also { a ->
                     require(o.has("panel")) { "$id: `panel_action` is a step on a panel's page: the case needs `panel`" }
-                    require(a in setOf("add_target", "filter_types", "filter_types_scrolled", "filter_integrations", "filter_causes")) { "$id: unknown panel action $a" }
+                    require(a in setOf("add_target", "filter_types", "filter_types_scrolled", "filter_integrations", "filter_causes", "zoom")) { "$id: unknown panel action $a" }
+                    if (a == "zoom") require(o.getString("panel").substringBefore('?') == "/history") { "$id: only History's charts zoom" }
                     if (a == "filter_causes") require(o.getString("panel").substringBefore('?') == "/logbook") {
                         "$id: only Activity has a Causes list"
                     }
                 },
                 recorder = o.optJSONObject("recorder"),
+                storage = o.optJSONObject("storage"),
+                energyCompare = o.optString("energy_compare").ifBlank { null }?.also {
+                    require(it == "previous" || it == "yoy") { "$id: `energy_compare` is previous or yoy, not $it" }
+                    require(o.optJSONObject("card")?.optString("collection_key")?.startsWith("energy_") == true) { "$id: `energy_compare` is for a card with a `collection_key`" }
+                },
                 panelSearch = o.optString("panel_search").ifBlank { null }?.also {
                     require(o.optString("panel_action") in setOf("add_target", "filter_types", "filter_types_scrolled", "filter_integrations")) { "$id: panel search needs a picker or filter" }
                 },
                 buttonCardTemplates = o.optJSONObject("button_card_templates")?.also {
                     require(o.optString("dashboard").isBlank()) { "$id: `button_card_templates` is for a card or a view_config; a dashboard has its own" }
                 },
+                cardTap = o.optJSONObject("card_tap")?.let(CardTapStep::of),
+                cardZoom = o.optBoolean("card_zoom", false),
                 frames = frames,
                 dark = o.optBoolean("dark", true),
                 theme = o.optString("theme").ifBlank { null },
@@ -411,10 +504,13 @@ data class ParityCase(
                         val url = r.getString("url")
                         val rest = url.removePrefix(FIXTURE_PREFIX)
                         val plain = rest.isNotEmpty() && '%' !in rest && '\\' !in rest && rest.split('/').none { it.isEmpty() || it == "." || it == ".." }
-                        require(r.optString("type") == "css" && url.startsWith(FIXTURE_PREFIX) && plain) {
-                            "$id: a resource is a `type: css` file under $FIXTURE_PREFIX (corpus fixtures/), not $url"
+                        // The device's run alone loads a script: its page is the fake HA's.
+                        val type = r.optString("type")
+                        val module = type == "module" && url.endsWith(".js") && o.optJSONArray("frames")?.length() == 0
+                        require((type == "css" || module) && url.startsWith(FIXTURE_PREFIX) && plain) {
+                            "$id: a resource is a `type: css` file, or with no frames a `type: module` script, under $FIXTURE_PREFIX (corpus fixtures/), not $url"
                         }
-                        LovelaceResource(url = url, type = "css")
+                        LovelaceResource(url = url, type = type)
                     }
                 }.orEmpty(),
             )
@@ -441,10 +537,13 @@ object ParityRoute {
         // A page of HA's frontend that isn't a dashboard (#1736): native where Vitro draws it at the frame's width
         // (NativePanels), else HA's frontend's.
         case.panel?.let { url ->
+            ParityStrategy.energyRoute(case, root, url)?.let { return it }
             // Without a frame (the route dump), use the case's narrowest frame.
             val width = frame?.width ?: case.frames?.let { ids -> ParityFrame.load().filter { it.id in ids }.minOfOrNull { it.width } }
             val now = frame?.let { ParityReference.find(root, it, case)?.now } ?: dev.glassworks.engine.vitro.VitroClock.now()
-            val why = dev.glassworks.engine.vitro.panels.NativePanels.frontendReason(case.recorderQuery(now), width?.toFloat() ?: Float.MAX_VALUE)
+            val why = if (url.substringBefore('?') == "/todo") {
+                dev.glassworks.engine.vitro.panels.NativePanels.frontendReason(url, width?.toFloat() ?: Float.MAX_VALUE)
+            } else dev.glassworks.engine.vitro.panels.NativePanels.frontendReason(case.recorderQuery(now), width?.toFloat() ?: Float.MAX_VALUE)
             return if (why == null) NATIVE to null else FRONTEND to "HA's ${url.removePrefix("/").substringBefore('?')} panel: $why"
         }
         // A view HA's `original-states` strategy generates is routed as Vitro generates it (ParityStrategy).
@@ -493,6 +592,8 @@ data class RefText(
     val cut: Int? = null,
     /** Nearest vertical scrollport in slot coordinates, when the capture saw the text scroll with it. */
     val scroll: CssRect? = null,
+    /** HA's CSS text color (`rgb(...)` / `rgba(...)`), when recorded by capture.mjs (#3608). */
+    val color: String? = null,
 )
 
 /** What capture.mjs recorded for one case on one frame. */
@@ -556,7 +657,8 @@ class ParityReference(val png: File, val json: JSONObject) {
                     it.optDouble("lh").takeIf { lh -> lh.isFinite() && lh > 0 },
                     it.optInt("shown").takeIf { n -> n > 0 },
                     if (it.has("cut")) it.getInt("cut") else null,
-                    it.optJSONObject("scroll")?.let { box -> CssRect.finite(box, "text $i scrollport") })
+                    it.optJSONObject("scroll")?.let { box -> CssRect.finite(box, "text $i scrollport") },
+                    it.optString("color").ifBlank { null })
             }.filter { t -> slotRects.getOrNull(t.slot)?.let { s -> touchesOnly(t.box, s) } != true }
         }.orEmpty()
     }
@@ -643,8 +745,26 @@ class ParityWs(recorded: JSONArray?) {
      * once, the last one: its answer is the one HA held when the screenshot was taken.
      */
     fun find(msg: JSONObject): JSONObject? {
-        val want = canonical(msg)
-        return calls.lastOrNull { canonical(it.getJSONObject("request")) == want }
+        val want = comparable(msg)
+        return calls.lastOrNull { comparable(it.getJSONObject("request")) == want }
+    }
+
+    /**
+     * [msg] to compare: core makes a set of the logbook's `entity_ids`, and a target's come in the order of the page's
+     * registries, which the reference doesn't keep.
+     */
+    private fun comparable(msg: JSONObject): String {
+        val ids = msg.optJSONArray("entity_ids")?.takeIf { msg.optString("type") == "logbook/event_stream" } ?: return canonical(msg)
+        return canonical(JSONObject(msg.toString()).put("entity_ids", JSONArray((0 until ids.length()).map(ids::getString).sorted())))
+    }
+
+    // A new Mushroom recording covers every field, including strict renders with no event.
+    // A different request must surface as unmatched, even if the old text map has the same key.
+    private val hasMushroomCalls = calls.any { isMushroomRender(it.getJSONObject("request")) }
+
+    fun templateKey(msg: JSONObject): String? {
+        if (hasMushroomCalls && isMushroomRender(msg)) return null
+        return islandTemplate(msg)?.takeIf { find(msg) == null }
     }
 
     /** A one-shot command: its recorded result, or its recorded error. */
@@ -690,41 +810,51 @@ class ParityWs(recorded: JSONArray?) {
     }
 
     /**
-     * The REST history HA's page read for exactly [ids] over the last [hours] before [nowMs] (mini-graph-card's
+     * The REST history HA's page read for exactly [ids] over the [hours] before [endMs] (mini-graph-card's
      * `GET /api/history/period`), as Vitro's `fetchHistory` gets it from HaDashboardClient: numeric points per entity
      * (on/off and the like as 1/0). Like a WebSocket call, it must match HA's field for field, its window included: a
      * read HA never made (other entities, or another start or end) is listed in [unmatched], and nothing is answered
      * then, as a failed request answers nothing.
      */
-    fun restHistory(ids: List<String>, hours: Int, nowMs: Long, done: (Map<String, List<dev.glassworks.engine.vitro.data.HistoryPoint>>) -> Unit) {
-        val startMs = nowMs - hours * 3_600_000L
+    fun restHistory(ids: List<String>, hours: Int, endMs: Long, done: (Map<String, List<dev.glassworks.engine.vitro.data.HistoryPoint>>) -> Unit) =
+        restHistory(ids, hours, endMs, { eid ->
+            val numericOnly = eid.startsWith("sensor.") || eid.startsWith("number.") || eid.startsWith("input_number.")
+            fun(text: String): Double? = text.toDoubleOrNull() ?: if (!numericOnly) when (text.lowercase()) {
+                "on", "open", "home", "playing", "heating", "cooling", "detected" -> 1.0
+                "off", "closed", "not_home", "idle", "paused", "clear" -> 0.0
+                else -> null
+            } else null
+        }, done)
+
+    /** [restHistory] with each entity's states read by its own of [valueOf], as Vitro's `fetchStateHistory` reads them. */
+    fun restHistory(
+        ids: List<String>, hours: Int, endMs: Long, valueOf: (id: String) -> (String) -> Double?,
+        done: (Map<String, List<dev.glassworks.engine.vitro.data.HistoryPoint>>) -> Unit,
+    ) {
+        val startMs = endMs - hours * 3_600_000L
         fun at(iso: String?): Long? = iso?.takeIf { it.isNotEmpty() }?.let { runCatching { java.time.Instant.parse(it).toEpochMilli() }.getOrNull() }
         val hit = calls.lastOrNull { c ->
             val r = c.getJSONObject("request")
             r.optString("type") == "rest/history/period" &&
                 r.optJSONArray("entity_ids")?.let { a -> (0 until a.length()).map { a.getString(it) } } == ids &&
                 at(r.optString("start_time")) == startMs &&
-                (r.isNull("end_time") || at(r.optString("end_time")) == nowMs)
+                (r.isNull("end_time") || at(r.optString("end_time")) == endMs)
         }
         val result = hit?.optJSONArray("result")
         if (result == null) {
-            unmatched += "rest/history/period ${ids.joinToString(",")} from ${java.time.Instant.ofEpochMilli(startMs)} to ${java.time.Instant.ofEpochMilli(nowMs)}"
+            unmatched += "rest/history/period ${ids.joinToString(",")} from ${java.time.Instant.ofEpochMilli(startMs)} to ${java.time.Instant.ofEpochMilli(endMs)}"
             return
         }
         val out = LinkedHashMap<String, List<dev.glassworks.engine.vitro.data.HistoryPoint>>()
         for (i in 0 until result.length()) {
             val rows = result.optJSONArray(i) ?: continue
             val eid = rows.optJSONObject(0)?.optString("entity_id")?.takeIf { it.isNotEmpty() } ?: continue
-            val numericOnly = eid.startsWith("sensor.") || eid.startsWith("number.") || eid.startsWith("input_number.")
+            val valueIn = valueOf(eid)
             val pts = ArrayList<dev.glassworks.engine.vitro.data.HistoryPoint>()
             for (k in 0 until rows.length()) {
                 val p = rows.optJSONObject(k) ?: continue
                 val text = p.opt("state")?.toString()?.trim().orEmpty()
-                val v = text.toDoubleOrNull() ?: if (!numericOnly) when (text.lowercase()) {
-                    "on", "open", "home", "playing", "heating", "cooling", "detected" -> 1.0
-                    "off", "closed", "not_home", "idle", "paused", "clear" -> 0.0
-                    else -> null
-                } else null
+                val v = valueIn(text)
                 val t = dev.glassworks.engine.vitro.data.EntityStore.parseTimestamp(p.opt("last_updated") ?: p.opt("last_changed"))
                 if (v != null && t > 0.0) pts += dev.glassworks.engine.vitro.data.HistoryPoint(t, v)
             }
@@ -759,18 +889,33 @@ class ParityWs(recorded: JSONArray?) {
     }
 
     companion object {
+        private val MUSHROOM_CONTEXT = Regex("""\b(user|config|area)\b""")
+        private fun isMushroomRender(msg: JSONObject): Boolean {
+            if (msg.optString("type") != "render_template") return false
+            val type = msg.optJSONObject("variables")?.optJSONObject("config")?.optString("type")
+            return type == "template" || type == "custom:mushroom-title-card"
+        }
+
         private val TEMPLATE_KEYS = setOf("id", "type", "template", "variables", "entity_ids", "strict", "timeout", "report_errors")
 
         /**
-         * The template of an island card's own `render_template` subscription ([msg]), when HA's rendering of the bare
-         * template is its answer: the reference's `templates` hold what HA rendered for it without the card's
-         * variables, so one that names a variable it passes (Mushroom's `config`, `user`, `entity`) isn't. Null otherwise.
+         * The text key in the reference's `templates` for [msg], or null when replay needs the exact call.
+         * Older chip recordings bind the entity in the key itself. Other card variables require the full request.
          */
         fun islandTemplate(msg: JSONObject): String? {
             if (msg.optString("type") != "render_template" || !msg.keys().asSequence().all { it in TEMPLATE_KEYS }) return null
             val tpl = msg.opt("template") as? String ?: return null
-            val vars = msg.optJSONObject("variables")?.keys()?.asSequence()?.toList().orEmpty()
-            return tpl.takeIf { vars.none { v -> Regex("\\b" + Regex.escape(v) + "\\b").containsMatchIn(it) } }
+            val variables = msg.optJSONObject("variables")
+            val type = variables?.optJSONObject("config")?.optString("type")
+            // Older text maps cannot supply the signed-in user, the config or strict undefined area.
+            val chip = type == "template"
+            if (isMushroomRender(msg) && MUSHROOM_CONTEXT.containsMatchIn(tpl)) return null
+            val entity = if (chip) variables.opt("entity") as? String else null
+            for (key in variables?.keys()?.asSequence().orEmpty()) {
+                if (key == "entity" && entity != null) continue
+                if (Regex("\\b" + Regex.escape(key) + "\\b").containsMatchIn(tpl)) return null
+            }
+            return withEntityVariable(tpl, entity)
         }
 
         /** HA's `render_template` event for [result]: what a card reads (`result`), and no listeners to follow. */

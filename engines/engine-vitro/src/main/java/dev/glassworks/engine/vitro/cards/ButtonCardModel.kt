@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: MIT
  *
- * Ported from button-card: custom-cards/button-card, tag v7.0.1. Copyright (c) 2018, Alexandre Garcia.
+ * Ported from button-card: custom-cards/button-card, tag v7.1.1. Copyright (c) 2018, Alexandre Garcia.
  * The licence text is in THIRD-PARTY-NOTICES.md and LICENSES/MIT.txt.
  * Changes: rewritten in Kotlin for Vitro's native views; only the config side (templates, `[[[ ]]]` detection, `state:` matching), no JavaScript. */
 
@@ -11,7 +11,7 @@ import dev.glassworks.engine.vitro.model.VisibilityCondition
 import org.json.JSONArray
 import org.json.JSONObject
 
-// custom:button-card (custom-cards/button-card v7.0.1, MIT), the parts of its config that don't draw anything:
+// custom:button-card (custom-cards/button-card v7.1.1, MIT), the parts of its config that don't draw anything:
 // dashboard templates, its `[[[ ]]]` JavaScript values, its defaults and its `state:` matching. Ported from
 // src/button-card.ts and src/helpers.ts at that release; the notice is in THIRD-PARTY-NOTICES.md.
 
@@ -124,10 +124,10 @@ object ButtonCardTemplates {
                 val name = n as? String ?: return null
                 val t = templates.optJSONObject(name) ?: return null
                 val res = expandLevel(t, templates, depth + 1, extras) ?: return null
-                merged = mergeDeep(merged, res)
+                merged = mergeConfig(merged, res)
                 mergedStates = mergeStatesById(mergedStates, res.optJSONArray("state"))
             }
-            merged = mergeDeep(merged, JSONObject(card.toString()))
+            merged = mergeConfig(merged, JSONObject(card.toString()))
             merged.put("state", mergeStatesById(mergedStates, card.optJSONArray("state")))
             result = merged
         }
@@ -164,6 +164,10 @@ object ButtonCardTemplates {
         return out
     }
 
+    /** `mergeConfig`: [mergeDeep], but [from]'s `name` replaces [into]'s, a list or an object of the name picker's too. */
+    private fun mergeConfig(into: JSONObject, from: JSONObject): JSONObject =
+        mergeDeep(into, from).apply { if (from.has("name")) put("name", from.opt("name")) }
+
     /**
      * button-card's `mergeStatesById(into, from)`: each entry of [into] merged with the entries of [from] that have
      * the same truthy `id`, then the entries of [from] that match none of [into].
@@ -180,7 +184,7 @@ object ButtonCardTemplates {
                         val fid = idOf(f)
                         val iid = idOf(into.opt(i))
                         if (fid != null && iid != null && looseEquals(fid, iid) && local is JSONObject && f is JSONObject) {
-                            local = mergeDeep(local, f)
+                            local = mergeConfig(local, f)
                         }
                     }
                 }
@@ -212,6 +216,7 @@ object ButtonCardTemplates {
 
 /** button-card's `[[[ … ]]]` values: JavaScript it runs with `states`, `entity`, `hass` and `variables`. */
 object ButtonCardJs {
+    private val ACTION = Regex("""(?:icon_)?(?:tap|hold|double_tap|press|release)_action""")
     private val TEMPLATE = Regex("""^(\[{3,})(.*?)(]{3,})$""", RegexOption.DOT_MATCHES_ALL)
 
     /** True when [s] is a JavaScript template: `[[[` and `]]]` exactly, around anything (`_getTemplateOrValue`). */
@@ -237,14 +242,26 @@ object ButtonCardJs {
     /**
      * The paths under [value] that hold a JavaScript template, `name` or `styles.card[0].color` style, in order.
      * `variables` is left out: button-card only evaluates a variable when JavaScript elsewhere reads it, or when
-     * the variable says `force_eval`, which [forcedVariables] reports.
+     * the variable says `force_eval`, which [forcedVariables] reports. After template expansion, v7 ignores
+     * `triggers_update` and _isActionDoingSomething rejects a literal none before _evalActions reads its data.
      */
     fun paths(value: Any?, path: String = "", out: MutableList<String> = ArrayList()): List<String> {
         when (value) {
             is String -> if (isJs(value)) out += path.ifEmpty { "(value)" }
             is JSONObject -> for (k in value.keys()) {
-                if (path.isEmpty() && k == "variables") continue
-                paths(value.opt(k), if (path.isEmpty()) k else "$path.$k", out)
+                val child = value.opt(k)
+                if (path.isEmpty()) {
+                    if (k == "variables" || k == "triggers_update") continue
+                    if (child is JSONObject && child.opt("action") == "none" && ACTION.matches(k)) {
+                        // _partialActionEval still reads the hold timing before _handleAction skips the payload.
+                        if (k == "hold_action" || k == "icon_hold_action") {
+                            paths(child.opt("repeat"), "$k.repeat", out)
+                            paths(child.opt("repeat_limit"), "$k.repeat_limit", out)
+                        }
+                        continue
+                    }
+                }
+                paths(child, if (path.isEmpty()) k else "$path.$k", out)
             }
             is JSONArray -> for (i in 0 until value.length()) paths(value.opt(i), "$path[$i]", out)
         }
@@ -254,7 +271,7 @@ object ButtonCardJs {
     /** The `variables` that set `force_eval`: button-card evaluates them on every render, JavaScript or not. */
     fun forcedVariables(config: JSONObject): List<String> {
         val vars = config.optJSONObject("variables") ?: return emptyList()
-        return vars.keys().asSequence().filter { k -> vars.optJSONObject(k)?.optBoolean("force_eval") == true }.toList()
+        return vars.keys().asSequence().filter { k -> ButtonCardText.truthy(vars.optJSONObject(k)?.opt("force_eval")) }.toList()
     }
 }
 
@@ -343,4 +360,29 @@ internal fun looseEquals(a: Any?, b: Any?): Boolean {
     val nx = VisibilityCondition.jsToNumber(px) ?: return false
     val ny = VisibilityCondition.jsToNumber(py) ?: return false
     return nx == ny
+}
+
+/** Merges live (or static) card-mod variables into [out], dropping keys masked with `initial`. */
+internal fun applyButtonCardVars(ctx: dev.glassworks.engine.vitro.ui.VitroCardContext, out: MutableMap<String, String>) {
+    val live = ctx.scope.colors?.current()
+    if (live != null) {
+        for ((k, v) in live) out[k] = v
+        for (k in out.keys.toList()) if (live.local(k)?.equals("initial", true) == true) out.remove(k)
+    } else {
+        for ((k, v) in ctx.cardVars) if (v.equals("initial", true)) out.remove(k) else out[k] = v
+    }
+}
+
+/** Page variable scope for `styles.card` `var()` lookups, respecting live or static `initial` masks. */
+internal fun buttonCardPageVars(ctx: dev.glassworks.engine.vitro.ui.VitroCardContext, cardVars: Map<String, String>): Map<String, String> {
+    val live = ctx.scope.colors?.current()
+    val base = dev.glassworks.engine.vitro.theme.CssVariables.page(cardVars, ctx.theme)
+    val masked = if (live != null) {
+        ctx.theme.elementInputs.keys.filter { it !in cardVars && live.local(it)?.equals("initial", true) == true }.associateWith { "initial" }
+    } else if (ctx.cardVars.isEmpty() || ctx.cardVars.values.none { it.equals("initial", true) }) {
+        emptyMap()
+    } else {
+        ctx.cardVars.filter { (k, v) -> v.equals("initial", true) && k !in cardVars }
+    }
+    return if (masked.isEmpty()) base else dev.glassworks.engine.vitro.theme.CssVariables(base, masked)
 }

@@ -11,6 +11,7 @@ import android.graphics.Path
 import android.graphics.RectF
 import android.view.View
 import android.view.animation.PathInterpolator
+import dev.glassworks.engine.vitro.icons.IconSets
 import dev.glassworks.engine.vitro.ui.MdiIcons
 import dev.glassworks.engine.vitro.ui.VitroCardContext
 import dev.glassworks.engine.vitro.ui.VitroFonts
@@ -31,10 +32,29 @@ import dev.glassworks.ui.Inter
  * - The icon (components/modern-circular-gauge-icon.ts l. 103-122): the entity's icon in `--state-icon-color`, 18 %
  *   of the box under the state, or 30 % in the middle without it.
  *
- * Its height is the parent's when the card's slot fixes it, else its width ([onMeasure]).
+ * Its height is the parent's when the card's slot fixes it, else its width ([onMeasure]). [shape] is the card's `gauge_type`:
+ * the half gauge is the upper half of a circle whose middle is at the bottom of a box twice as wide as tall, with the state at
+ * 20 units 10 above that and no icon but a warning's own; the full one is a whole circle from the bottom, or the top.
  */
-internal class McgDialView(private val ctx: VitroCardContext) : View(ctx.context) {
-    /** Where the value's arc starts and ends along the 270° track, each 0..1, and whether it's drawn. */
+internal class McgDialView(private val ctx: VitroCardContext, private val shape: Shape = Shape.STANDARD) : View(ctx.context) {
+    /**
+     * `gauge_type` (const.ts `GAUGE_TYPE_ANGLES`): how far the ring goes, degrees, where it starts (canvas degrees: element
+     * l. 77's rotation), the state's size and height over the middle (card styles l. 1548-1550, card l. 428), and the box's
+     * height for its width. FULL_TOP is `full` with `rotate_gauge`.
+     */
+    internal enum class Shape(val sweep: Float, val start: Float, val statePx: Float, val rise: Float, val tall: Float) {
+        STANDARD(270f, 135f, 24f, 0f, 1f), HALF(180f, 180f, 20f, 10f, 0.5f), FULL(359.99f, 90f, 24f, 0f, 1f), FULL_TOP(359.99f, 270f, 24f, 0f, 1f);
+
+        companion object {
+            fun of(type: String?, rotated: Boolean): Shape = when (type) {
+                "half" -> HALF
+                "full" -> if (rotated) FULL_TOP else FULL
+                else -> STANDARD
+            }
+        }
+    }
+
+    /** Where the value's arc starts and ends along the track, each 0..1, and whether it's drawn. */
     internal data class Arc(val start: Float, val end: Float, val visible: Boolean) {
         companion object {
             /** `valueToPercentage` (utils/gauge.ts l. 99-105): [value]'s share of min..max, clamped. */
@@ -46,11 +66,11 @@ internal class McgDialView(private val ctx: VitroCardContext) : View(ctx.context
              * arc from `min` that value is negative and its string ("--0.5") isn't a length, so the dash starts at the
              * track's start. Hidden at or under a `min` of 0 or more (element l. 157).
              */
-            fun of(value: Double, min: Double, max: Double, startFromZero: Boolean): Arc {
+            fun of(value: Double, min: Double, max: Double, startFromZero: Boolean, shape: Shape = Shape.STANDARD): Arc {
                 val (from, to) = if (startFromZero) (if (value > 0) 0.0 to value else value to 0.0) else min to value
                 val start = pct(from, min, max).toFloat()
                 val end = pct(to, min, max).toFloat()
-                val track = (RADIUS * 2 * Math.PI * SWEEP / 360).toFloat()
+                val track = (RADIUS * 2 * Math.PI * shape.sweep / 360).toFloat()
                 val length = maxOf((end - start) * track, 0f)
                 val offset = start * track - 0.5f
                 val dashStart = if (offset >= 0f) offset else 0f
@@ -96,7 +116,7 @@ internal class McgDialView(private val ctx: VitroCardContext) : View(ctx.context
     private var textScale = 1f
     private var mainWidth = 0f
     private var spaceWidth = 0f
-    private var unitXHalf = 0f
+    private var unitMiddle = 0f
     private var mainXHalf = 0f
 
     /** A gauge with a numeric state: the arc, its color, the state and unit (null text: `show_state: false`), the icon. */
@@ -142,6 +162,7 @@ internal class McgDialView(private val ctx: VitroCardContext) : View(ctx.context
 
     private fun setIcon(name: String?, center: Boolean, color: Int) {
         icon = name?.let { MdiIcons.pathFor(it) }
+        if (icon?.isEmpty == true) IconSets.await(this, name.orEmpty())
         iconCenter = center
         iconPaint.color = color
     }
@@ -150,7 +171,7 @@ internal class McgDialView(private val ctx: VitroCardContext) : View(ctx.context
         animator?.cancel()
         val fromStart = shownStart
         val fromEnd = shownEnd
-        if (!animate || !isAttachedToWindow) {
+        if (!animate || !isAttachedToWindow || HaMotion.settling) {
             shownStart = target.start
             shownEnd = target.end
             return
@@ -181,36 +202,39 @@ internal class McgDialView(private val ctx: VitroCardContext) : View(ctx.context
     /** As wide as the box, and as tall as the card's fixed slot leaves, or else square (masonry). */
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val w = MeasureSpec.getSize(widthMeasureSpec)
-        val h = if (MeasureSpec.getMode(heightMeasureSpec) == MeasureSpec.EXACTLY) MeasureSpec.getSize(heightMeasureSpec) else w
+        val h = if (MeasureSpec.getMode(heightMeasureSpec) == MeasureSpec.EXACTLY) MeasureSpec.getSize(heightMeasureSpec) else Math.round(w * shape.tall)
         setMeasuredDimension(w, h)
     }
 
     override fun onDraw(canvas: Canvas) {
         if (width <= 0 || height <= 0) return
         val square = minOf(width, height).toFloat()
-        val k = square / 100f
+        // The ring's box, 100 units wide and as tall as its shape, fitted into this one (`xMidYMid`).
+        val across = minOf(width.toFloat(), height / shape.tall)
+        val k = across / 100f
         val cx = width / 2f
-        val cy = height / 2f
+        val cy = height / 2f + if (shape == Shape.HALF) across / 4f else 0f
         val r = RADIUS * k
         oval.set(cx - r, cy - r, cx + r, cy + r)
         arcPaint.strokeWidth = STROKE * k
         arcPaint.color = track
-        canvas.drawArc(oval, START_ANGLE, SWEEP, false, arcPaint)
+        canvas.drawArc(oval, shape.start, shape.sweep, false, arcPaint)
         if (!warning && arc.visible) {
             arcPaint.color = gaugeColor
-            val sweep = (shownEnd - shownStart) * SWEEP
+            val sweep = (shownEnd - shownStart) * shape.sweep
             if (sweep > 0.001f) {
-                canvas.drawArc(oval, START_ANGLE + shownStart * SWEEP, sweep, false, arcPaint)
+                canvas.drawArc(oval, shape.start + shownStart * shape.sweep, sweep, false, arcPaint)
             } else {
                 // A dash of no length still draws its two round caps: a dot.
-                val a = Math.toRadians((START_ANGLE + shownStart * SWEEP).toDouble())
+                val a = Math.toRadians((shape.start + shownStart * shape.sweep).toDouble())
                 arcPaint.style = Paint.Style.FILL
                 canvas.drawCircle(cx + r * Math.cos(a).toFloat(), cy + r * Math.sin(a).toFloat(), STROKE * k / 2f, arcPaint)
                 arcPaint.style = Paint.Style.STROKE
             }
         }
-        drawState(canvas, cx, cy, k, square)
-        drawIcon(canvas, cx, cy, square)
+        drawState(canvas, cx, cy - shape.rise * k, k, across)
+        // `_renderIcon` (card l. 505-509) and `_renderWarning` (l. 489): a half gauge has only a warning's, in the middle.
+        if (shape != Shape.HALF || warning && iconCenter) drawIcon(canvas, cx, height / 2f, square)
     }
 
     /**
@@ -229,8 +253,10 @@ internal class McgDialView(private val ctx: VitroCardContext) : View(ctx.context
             textScale = 1f
             layoutText(t, k, 1f)
             val total = totalWidth(k)
-            if (total > STATE_MARGIN * k) {
-                textScale = STATE_MARGIN * k / total
+            // `_scaleText` (state l. 76-95): half of how far it's off the middle comes off its room.
+            val room = (STATE_MARGIN - shape.rise / 2f) * k
+            if (total > room) {
+                textScale = room / total
                 layoutText(t, k, textScale)
             }
         }
@@ -240,13 +266,13 @@ internal class McgDialView(private val ctx: VitroCardContext) : View(ctx.context
         canvas.drawText(t, x0, cy + mainXHalf, valuePaint)
         if (unit.isNotEmpty()) {
             val ux = x0 + mainWidth + spaceWidth - DX * k * s
-            canvas.drawText(unit, ux, cy + unitXHalf - 0.8f * UNIT_EM * STATE_PX * k * s, unitPaint)
+            canvas.drawText(unit, ux, cy + unitMiddle - 0.8f * UNIT_EM * shape.statePx * k * s, unitPaint)
         }
     }
 
     /** The paints at [k] units per px and the fit's scale [s], and what they measure. */
     private fun layoutText(t: String, k: Float, s: Float) {
-        val size = STATE_PX * k * s
+        val size = shape.statePx * k * s
         valuePaint.textSize = size
         valuePaint.cssTypeface = VitroFonts.typeface(context, Inter.REGULAR, size / ctx.dp)
         mainWidth = valuePaint.measureText(t)
@@ -255,7 +281,11 @@ internal class McgDialView(private val ctx: VitroCardContext) : View(ctx.context
         unitPaint.textSize = size * UNIT_EM
         unitPaint.cssTypeface = VitroFonts.typeface(context, Inter.REGULAR, size * UNIT_EM / ctx.dp)
         unitPaint.alpha = (0.6f * 255).toInt()
-        unitXHalf = GeckoMiddleIcon.xHeight(unitPaint) / 2f
+        // GeckoView centers the raised `<tspan>` by its whole ascent and descent, not by its x-height as the value: measured on
+        // its page at eight sizes, from 13 to 37 px, within a tenth of a px (#4455). The source doesn't say so.
+        val fm = unitPaint.fontMetrics
+        val (up, down) = CssLineBoxSpan.geckoAscentDescent(-fm.ascent, fm.descent, unitPaint.textSize)
+        unitMiddle = (up - down) / 2f
         unitWidth = if (unit.isEmpty()) 0f else unitPaint.measureText(unit)
     }
 
@@ -285,11 +315,6 @@ internal class McgDialView(private val ctx: VitroCardContext) : View(ctx.context
     companion object {
         const val RADIUS = 47f
         const val STROKE = 6f
-        const val SWEEP = 270f
-        /** The arc starts at the bottom left: the 270° SVG turned 135°. */
-        const val START_ANGLE = 135f
-        /** `--state-font-size: 24px`, in SVG units. */
-        const val STATE_PX = 24f
         /** `.unit { font-size: .33em }`. */
         const val UNIT_EM = 0.33f
         /** The unit's `dx="-4"`. */

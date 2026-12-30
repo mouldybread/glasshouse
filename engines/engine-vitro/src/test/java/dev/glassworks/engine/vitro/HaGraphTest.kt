@@ -5,16 +5,20 @@
 package dev.glassworks.engine.vitro
 
 import android.app.Application
+import dev.glassworks.engine.vitro.cards.ChartLine
 import dev.glassworks.engine.vitro.cards.ECharts
+import dev.glassworks.engine.vitro.cards.TimeAxis
 import dev.glassworks.engine.vitro.cards.GraphFooterView
 import dev.glassworks.engine.vitro.cards.StatisticsGraphCardView
 import dev.glassworks.engine.vitro.cards.historyPath
 import dev.glassworks.engine.vitro.cards.HaChartFormat
 import dev.glassworks.engine.vitro.cards.HaGraph
 import dev.glassworks.engine.vitro.cards.HaHistory
+import dev.glassworks.engine.vitro.cards.HaLineChart
 import dev.glassworks.engine.vitro.cards.HaTimelineChart
 import dev.glassworks.engine.vitro.cards.HaYBounds
 import dev.glassworks.engine.vitro.cards.HistoryState
+import dev.glassworks.engine.vitro.cards.LineChartSpec
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.After
@@ -65,32 +69,20 @@ class HaGraphTest {
         assertEquals(1017.0, HaGraph.jsNumber("1017.0"), 0.0)
         assertEquals(0.0, HaGraph.jsNumber(" "), 0.0)
         assertEquals(16.0, HaGraph.jsNumber("0x10"), 0.0)
+        assertEquals(16.0, HaGraph.jsNumber("\uFEFF0x10"), 0.0)
+        for (s in listOf("0x-10", "0b+1", "0o-7", "0x\u0661", "\u001C5")) {
+            assertTrue(s, HaGraph.jsNumber(s).isNaN())
+        }
         assertTrue(HaGraph.jsNumber("unavailable").isNaN())
         assertTrue(HaGraph.jsNumber("1.0f").isNaN())
+        assertTrue(HaGraph.jsNumber("12.5 kWh").isNaN())
         // parseFloat keeps the leading number.
         assertEquals(12.5, HaHistory.parseFloatOrNull("12.5 kWh")!!, 0.0)
+        assertEquals(12.5, HaHistory.parseFloatOrNull("\uFEFF12.5 kWh")!!, 0.0)
+        assertNull(HaHistory.parseFloatOrNull("\u001C12.5"))
+        assertNull(HaHistory.parseFloatOrNull("Infinity"))
+        assertEquals(2.0, HaHistory.parseFloatOrNull("2e+")!!, 0.0)
         assertNull(HaHistory.parseFloatOrNull("unknown"))
-    }
-
-    @Test
-    fun decimalScanTakesTheStringsTheRegexDid() {
-        // The pattern jsNumber matched before it scanned by hand (java.util.regex: \d is ASCII only).
-        val regex = Regex("^[+-]?(\\d+\\.?\\d*|\\.\\d+)([eE][+-]?\\d+)?$")
-        // Every string of up to 6 of these: two digits stand for all ten, plus the signs, point, exponents, a letter,
-        // a space and a non-ASCII digit (Arabic-Indic three).
-        val alphabet = "05+-.eEx \u0663"
-        var checked = 0
-        fun walk(prefix: String) {
-            assertEquals("\"$prefix\"", regex.matches(prefix), HaGraph.isDecimal(prefix))
-            checked++
-            if (prefix.length < 6) for (c in alphabet) walk(prefix + c)
-        }
-        walk("")
-        assertTrue(checked > 1_000_000)
-        for (t in listOf("1017.0", "-.5", "+5.", "1e5", "1E-5", "3.25e+10", "007", ".", "e5", "1e", "1e+", "--1", "1.2.3", "Infinity", "0x10", "\u0661\u0662")) {
-            assertEquals(t, regex.matches(t), HaGraph.isDecimal(t))
-        }
-        // And jsNumber reads them the same as before: the literal's value, NaN for the rest.
         assertEquals(-0.5, HaGraph.jsNumber("-.5"), 0.0)
         assertEquals(5.0, HaGraph.jsNumber(" +5. "), 0.0)
         assertTrue(HaGraph.jsNumber("\u0661\u0662").isNaN())
@@ -163,16 +155,16 @@ class HaGraphTest {
         // 2026-11-23 18:08 to 2026-11-24 18:08 UTC: every 4 hours from midnight, midnight the most important.
         val start = 1_795_457_280_000L
         val end = start + 24 * 3_600_000L
-        val ticks = ECharts.timeTicks(start, end)
+        val ticks = TimeAxis.timeTicks(start, end)
         val nice = ticks.filter { !it.notNice }
         assertEquals(6, nice.size)
         assertTrue(ticks.first().notNice && ticks.last().notNice)
         val midnight = nice.single { it.value % 86_400_000L == 0L }
         assertTrue(nice.all { it === midnight || it.level < midnight.level })
         assertEquals("Nov 24" to true, HaChartFormat.timeLabel(midnight.value, 1440.0))
-        assertEquals("8:00\u202fPM" to false, HaChartFormat.timeLabel(nice.first().value, 1440.0))
+        assertEquals("8:00 PM" to false, HaChartFormat.timeLabel(nice.first().value, 1440.0))
         // A week, a day at least: one tick a day, labelled with the date past seven days.
-        val week = ECharts.timeTicks(start, start + 7 * 86_400_000L + 3_600_000L, minInterval = 86_400_000L).filter { !it.notNice }
+        val week = TimeAxis.timeTicks(start, start + 7 * 86_400_000L + 3_600_000L, minInterval = 86_400_000L).filter { !it.notNice }
         assertEquals(7, week.size)
         assertEquals("Nov 30" to false, HaChartFormat.timeLabel(week.last().value, 7.05 * 1440))
     }
@@ -272,6 +264,21 @@ class HaGraphTest {
         assertEquals(false, HaTimelineChart.isStateColored(sensor))
         assertEquals(true, HaTimelineChart.isStateColored(battery))
         assertEquals(true, HaTimelineChart.isStateColored(light))
+    }
+
+    @Test
+    fun aChartWithoutANumberHasNoValueAxisUnlessBothItsEndsAreGiven() {
+        // ECharts' scaleRawExtentInfo: an axis whose end is unknown is blank (#3759).
+        fun axis(min: Double?, max: Double?, vararg values: Double) = HaLineChart.yAxis(LineChartSpec(
+            listOf(ChartLine(doubleArrayOf(0.0, 50.0), values, 0, 1.5f)), 0L, 100L, "%", 200f, false, min, max), measure = { 10f })
+        val none = doubleArrayOf(Double.NaN, Double.NaN)
+        fun labels(min: Double?, max: Double?) = axis(min, max, none[0], none[1]).second
+        assertEquals(emptyList<String>(), labels(null, null))
+        assertEquals("no room kept for labels", 0f, axis(null, null, none[0], none[1]).third)
+        assertEquals(emptyList<String>(), labels(0.0, null))
+        assertEquals(emptyList<String>(), labels(null, 100.0))
+        assertEquals(listOf("0", "20", "40", "60", "80", "100"), labels(0.0, 100.0))
+        assertEquals("a number brings it back", true, axis(null, null, 40.0, 60.0).second.size > 1)
     }
 
     @Test
@@ -512,17 +519,10 @@ class HaGraphTest {
         assertEquals(1, exact.ticks.count { kotlin.math.abs(it - 0.3) < 1e-12 })
     }
 
+    private val left = graphWorkLeft()
+
     /** Runs the main looper until every graph job has handed its result back. */
-    private fun drainGraphWork() {
-        val deadline = System.nanoTime() + 10_000_000_000L
-        do {
-            org.robolectric.shadows.ShadowLooper.idleMainLooper()
-            if (dev.glassworks.engine.vitro.cards.GraphWork.pending.get() == 0) break
-            Thread.sleep(5)
-        } while (System.nanoTime() < deadline)
-        org.robolectric.shadows.ShadowLooper.idleMainLooper()
-        assertEquals(0, dev.glassworks.engine.vitro.cards.GraphWork.pending.get())
-    }
+    private fun drainGraphWork() = awaitGraphWork(left)
 
     @Test fun calcCoordsClosesTheFillOnZero() {
         // coordinates.ts `calcPoints`' yAxisOrigin, which the tile's trend graph closes its fill on.

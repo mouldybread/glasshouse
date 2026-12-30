@@ -11,6 +11,8 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import dev.glassworks.engine.vitro.data.HaChange
+import dev.glassworks.engine.vitro.data.HaRelease
 import dev.glassworks.engine.vitro.model.ViewConfig
 import dev.glassworks.engine.vitro.model.ViewHeader
 import dev.glassworks.engine.vitro.theme.ThemeResolver
@@ -40,7 +42,7 @@ internal fun VitroView.buildSectionsView(view: ViewConfig, ctx: VitroCardContext
     // Before anything is built: the header, the sidebar and the sections all check `view_columns` against it.
     ctx.scope.viewColumns = maxColumns
     // hui-view-header.ts uses a viewport media query. Only the grid loses the dock width.
-    val viewport = (resources.displayMetrics.widthPixels / dp).toInt()
+    val viewport = this.viewport.widthDp
     val header = buildViewHeader(view, ctx, viewport)
     // The sidebar's cards below the first screen wait for chunks as the sections' do ([SectionSlices]): planned as one
     // column of its sections, stacked, their chunks queued with the sections' by their tops. Planned where it is: beside
@@ -56,8 +58,10 @@ internal fun VitroView.buildSectionsView(view: ViewConfig, ctx: VitroCardContext
     val pins = scheduler.pendingPinned
     val sidePinsFrom = pins?.size ?: 0
     val sidebar = view.sidebar?.let { sb ->
+        val drawSidebarBackground = HaRelease.has(HaChange.SECTION_SIDEBAR_BACKGROUND, ctx.haConfig())
         val none = dev.glassworks.engine.vitro.model.ViewHeader.NONE
-        val sideView = view.copy(sections = sb.sections, sidebar = null, header = none, badges = if (stacked) emptyList() else view.badges)
+        val sideSections = if (drawSidebarBackground) sb.sections else sb.sections.map { it.copy(background = null) }
+        val sideView = view.copy(sections = sideSections, sidebar = null, header = none, badges = if (stacked) emptyList() else view.badges)
         val slicing = scheduler.pendingSteps != null && scheduler.sliceSections && sb.sections.isNotEmpty()
         val sideStart = if (slicing && stacked && !tabbed) {
             IntArray(1).also { sectionSlices(view.copy(sidebar = null, header = none), ctx, { 1 }, rowGap, bottom = it) }[0]
@@ -65,7 +69,7 @@ internal fun VitroView.buildSectionsView(view: ViewConfig, ctx: VitroCardContext
             0
         }
         val sideSlices = if (slicing) {
-            val hidden = if (conditionsHoldNow(sb.visibility, ctx) && (!tabbed || sideTabChosen)) emptySet() else sb.sections.indices.toSet()
+            val hidden = if (ctx.holds(sb.visibility) && (!tabbed || sideTabChosen)) emptySet() else sb.sections.indices.toSet()
             sectionSlices(sideView, ctx, { 1 }, rowGap, gone = hidden, startPx = sideStart, quiet = hidden)
         } else {
             null
@@ -74,10 +78,14 @@ internal fun VitroView.buildSectionsView(view: ViewConfig, ctx: VitroCardContext
         // Built first, but numbered after the main grid in CardRouter.viewRoots.
         var cardOffset = view.sections.sumOf { it.cards.size }
         SidebarColumn(context, px(rowGap)).apply {
+            val sectionCtx = VitroCardContext(ctx.session, ctx.scope.inGridSection())
             for ((i, sec) in sb.sections.withIndex()) {
                 // A sidebar section is one column wide, whatever its `column_span` (`hui-view-sidebar`'s flex column),
                 // and hidden with the sidebar: its pinned cards leave the overlay with it.
-                val inner = buildSection(sec, ctx, 1, cardOffset, sideSlices?.get(i), sideSteps, outerVisibility = sb.visibility)
+                val inner = buildSection(
+                    sec, sectionCtx, 1, cardOffset, sideSlices?.get(i), sideSteps,
+                    outerVisibility = sb.visibility, drawBackground = drawSidebarBackground,
+                )
                 cardOffset += sec.cards.size
                 wrapConditions(sec.visibility, inner, ctx, contentShown = { !sectionContentHidden(sec, inner) }, onRecheck = { r -> inner.onChildVisibilityChanged = { snap -> r(snap) } })
                 addView(inner, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
@@ -90,9 +98,19 @@ internal fun VitroView.buildSectionsView(view: ViewConfig, ctx: VitroCardContext
     }
     val contentPinsFrom = pins?.size ?: 0
     var frame: SectionsViewLayout? = null
-    val content = buildSectionsLayout(view, ctx, widthDp, sidebarShown = { sidebar != null && sidebar.visibility != View.GONE },
-        onColumns = { total -> frame?.columnCount = total }, extraSteps = sideSteps)
-    val built = SectionsViewLayout(context, px(colGap), px(rowGap), dim("ha-view-sections-column-max-width", 500f) * dp, content, header, sidebar, tabbed).apply {
+    var reflowGrid: ((nextMaxColumns: Int, nextColGapPx: Float) -> Boolean)? = null
+    val content = buildSectionsLayout(
+        view, ctx, widthDp,
+        sidebarShown = { sidebar != null && sidebar.visibility != View.GONE },
+        onColumns = { total -> frame?.columnCount = total },
+        extraSteps = sideSteps,
+        onReflowReady = { reflowGrid = it },
+    )
+    val footer = buildViewFooter(view, ctx)
+    // HA's Energy panel sets the maximum to 100% of the space available at each measure.
+    val maxPx = if (drawnDashboard() == dev.glassworks.engine.vitro.model.EnergyPanel.PANEL) null
+        else dim("ha-view-sections-column-max-width", 500f) * dp
+    val built = SectionsViewLayout(context, colGap * dp, px(rowGap), maxPx, content, header, sidebar, tabbed, footer).apply {
         singleColumn = maxColumns <= 1
         // `.content` and `hui-view-sidebar`'s `padding-bottom: calc(var(--ha-space-14) + var(--ha-space-3))`: room for the pill.
         tabsPadPx = px(56f + 12f)
@@ -113,22 +131,7 @@ internal fun VitroView.buildSectionsView(view: ViewConfig, ctx: VitroCardContext
     content.onChildVisibilityChanged?.invoke(true)
     // The sidebar shown or hidden: the sections take its column or give it back, and its tab shows or goes.
     sidebar?.onShownChanged = { content.onChildVisibilityChanged?.invoke(true); built.sidebarShownChanged() }
-    // HA's `_maxColumns` follows the view's width (a rotation, a split screen, a dock), and its grid, its sidebar's place
-    // and its `view_columns` conditions with it. The view fills the window after the dock. When a layout
-    // finds that the space now fits a different column count than this tree was built for, the view is
-    // built again (#1646): rare, and it keeps all of them, and every other reader of the count, agreeing. The build and
-    // this check read the same width, so a rebuild settles at once. Asked once per tree, posted; a layout pass at the
-    // same count does nothing.
-    var asked = false
-    built.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
-        if (asked) return@addOnLayoutChangeListener
-        val w = sectionsWidthDp()
-        val viewportNow = (resources.displayMetrics.widthPixels / dp).toInt()
-        val headerChanged = view.header.layout == "responsive" && (viewport >= 768) != (viewportNow >= 768)
-        if (w <= 0 || (!headerChanged && sectionsMaxColumns(view, ctx, w) == maxColumns)) return@addOnLayoutChangeListener
-        asked = true
-        post { rebuildForColumns(view.index) }
-    }
+    attachSectionsReflow(built, view, ctx, viewport, maxColumns, colGap * dp, reflowGrid)
     return built
 }
 
@@ -174,40 +177,20 @@ private fun VitroView.buildSidebarTabs(view: ViewConfig, ctx: VitroCardContext, 
         scroll?.let { scrollOnLayout(it, scrollTops[if (side) 1 else 0]) }
     }
     frame.sidebarTab = chosen
-    scheduler.pendingPinned?.add(tabs to FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply {
-        bottomMargin = px(12f)
-    })
+    if (frame.footer != null) {
+        // In HA `hui-view-footer` sits at z-index 4 above `.sidebar-tabs` (z-index 1): host the tab switcher inside
+        // the sections frame right before the footer instead of the overlay so the footer paints and handles taps first.
+        frame.hostTabsUnderFooter(tabs, px(12f))
+    } else {
+        scheduler.pendingPinned?.add(tabs to FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply {
+            bottomMargin = px(12f)
+        })
+    }
     return tabs
 }
 
-/**
- * The sections view [index] laid out at a width with another column count ([buildSectionsView]): built again, the one
- * on screen now, one kept aside (the cache) when it's shown next.
- */
-internal fun VitroView.rebuildForColumns(index: Int) {
-    if (index != currentViewIndex || webViewIndex != null) {
-        viewCache.staleViews += index
-        return
-    }
-    // HA re-lays its sections out in place, so the page stays about where it was: the new tree keeps the same share of
-    // its scroll range, applied once it has laid out with a range to scroll.
-    fun range(s: android.widget.ScrollView) = (s.getChildAt(0)?.height ?: 0) - s.height
-    val share = currentScroll()?.let { s -> range(s).takeIf { it > 0 }?.let { s.scrollY.toFloat() / it } } ?: 0f
-    renderView(index, forceRebuild = true, pushHistory = false)
-    if (share <= 0f) return
-    val scroll = currentScroll() ?: return
-    scroll.addOnLayoutChangeListener(object : View.OnLayoutChangeListener {
-        override fun onLayoutChange(v: View, l: Int, t: Int, r: Int, b: Int, ol: Int, ot: Int, or: Int, ob: Int) {
-            val now = range(scroll)
-            if (now <= 0) return
-            scroll.removeOnLayoutChangeListener(this)
-            scroll.scrollTo(0, Math.round(share * now))
-        }
-    })
-}
-
 // Subtract physical pixels before rounding once, both at construction and on resize.
-private fun VitroView.sectionsWidthDp() = ((resources.displayMetrics.widthPixels - sidebar.inset) / dp).toInt()
+internal fun VitroView.sectionsWidthDp() = viewport.css(viewport.widthPx - sidebar.sectionsInset).toInt()
 
 /** `hui-sections-view.ts` `_maxColumns`: as many columns of `--column-min-width` as fit [widthDp], at most `max_columns`. */
 internal fun VitroView.sectionsMaxColumns(view: ViewConfig, ctx: VitroCardContext, widthDp: Int): Int {
@@ -255,8 +238,8 @@ internal fun VitroView.buildViewHeader(view: ViewConfig, ctx: VitroCardContext, 
         h.layout == "center" -> Gravity.CENTER_HORIZONTAL
         else -> Gravity.START
     }
-    // `badges_wrap`: HA's default `wrap` goes on to more rows, `scroll` keeps one scrolling row.
-    val badges = if (view.badges.isEmpty()) null else buildBadgeBar(view.badges, ctx, fixedHeight = true, gravity = badgeGravity or Gravity.CENTER_VERTICAL, wrap = h.badgesWrap != "scroll")
+    // `badges_wrap`: HA's default `wrap` goes on to more rows, `scroll` keeps one scrolling row, but not beside the card.
+    val badges = if (view.badges.isEmpty()) null else buildBadgeBar(view.badges, ctx, gravity = badgeGravity or Gravity.CENTER_VERTICAL, wrap = h.badgesWrap != "scroll" || row)
     return ViewHeaderLayout(
         context, heading, badges,
         center = h.layout == "center", row = row, badgesTop = h.badgesPosition == "top",
@@ -364,6 +347,7 @@ internal class SidebarColumn(context: Context, rowGapPx: Int) : LinearLayout(con
     /** A section's params: they carry its exact-top fraction ([ExactOrigin.ofY]), which its rows round from (#3009). */
     class SectionParams : LinearLayout.LayoutParams, ExactOrigin.CarrierY {
         override var originFractionY = 0f
+        internal var remeasureY = false
 
         constructor(source: ViewGroup.LayoutParams) : super(source)
         constructor(source: LinearLayout.LayoutParams) : super(source)
@@ -391,11 +375,34 @@ internal class SidebarColumn(context: Context, rowGapPx: Int) : LinearLayout(con
         else -> SectionParams(p)
     }
 
+    private var settlingY = false
+    private val layOutAgainY = ArrayList<View>()
+
+    override fun measureChildWithMargins(child: View, widthSpec: Int, widthUsed: Int, heightSpec: Int, heightUsed: Int) {
+        if (settlingY) {
+            val lp = child.layoutParams as? SectionParams
+            if (lp == null || !lp.remeasureY) return
+            lp.remeasureY = false
+        }
+        super.measureChildWithMargins(child, widthSpec, widthUsed, heightSpec, heightUsed)
+    }
+
     // Each section's exact-top fraction, which its rows round from: a new one measures them again (#3009). As tall as
     // its sections' exact heights, which [onLayout] moves them by (#3007 review).
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         super.onMeasure(widthMeasureSpec, heightMeasureSpec)
-        ExactHeight.settleFractionsY(this) { super.onMeasure(widthMeasureSpec, heightMeasureSpec) }
+        ExactHeight.settleFractionsY(
+            this,
+            onLayOutAgain = { c -> if (c !in layOutAgainY) layOutAgainY += c },
+            onRemeasure = { c -> (c.layoutParams as? SectionParams)?.remeasureY = true },
+        ) {
+            settlingY = true
+            try {
+                super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+            } finally {
+                settlingY = false
+            }
+        }
         if (MeasureSpec.getMode(heightMeasureSpec) == MeasureSpec.EXACTLY) return
         val grow = ExactHeight.grownBy(this)
         if (grow != 0) setMeasuredDimension(measuredWidth, measuredHeight + grow)
@@ -405,6 +412,8 @@ internal class SidebarColumn(context: Context, rowGapPx: Int) : LinearLayout(con
     override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
         super.onLayout(changed, l, t, r, b)
         ExactHeight.stack(this)
+        for (i in layOutAgainY.indices) ExactOrigin.layOutReaders(layOutAgainY[i])
+        layOutAgainY.clear()
     }
 }
 
@@ -414,15 +423,19 @@ internal class SidebarColumn(context: Context, rowGapPx: Int) : LinearLayout(con
  */
 internal class SectionsViewLayout(
     context: Context,
-    private val colGap: Int,
+    colGap: Float,
     private val rowGap: Int,
-    private val columnMaxPx: Float,
+    private val columnMaxPx: Float?,
     val content: View,
     val header: View?,
     val sidebar: View?,
     /** The sidebar labels both tabs on a single column: the content and the sidebar each sit in a box the tabs hide. */
     private val tabbable: Boolean = false,
-) : ViewGroup(context) {
+    val footer: ViewFooterLayout? = null,
+) : ViewGroup(context), BottomInsetTarget {
+    /** Check a cached grid before its first frame. False asks the caller to build it again. */
+    var prepareToShow: (() -> Boolean)? = null
+
     private fun box(child: View): View = if (!tabbable) child else FrameLayout(context).apply {
         clipChildren = false
         clipToPadding = false
@@ -448,6 +461,22 @@ internal class SectionsViewLayout(
 
     /** The room the content and the sidebar leave under them for the tab switcher, while it's used. */
     var tabsPadPx = 0
+
+    /** Exposed for [InsetScrollView] D-pad scrolling below a sticky footer. */
+    internal val rowGapPx: Int get() = rowGap
+
+    /** Tab switcher hosted inside this layout right before [footer] so the footer draws and receives taps on top. */
+    internal var inlineTabs: SidebarTabsView? = null
+        private set
+    private var inlineTabsBottomMarginPx = 0
+    private var bottomInsetPx = 0
+
+    internal fun hostTabsUnderFooter(tabsView: SidebarTabsView, bottomMarginPx: Int) {
+        inlineTabs = tabsView
+        inlineTabsBottomMarginPx = bottomMarginPx
+        val idx = footer?.let(::indexOfChild)?.takeIf { it >= 0 } ?: childCount
+        addView(tabsView, idx)
+    }
 
     /** The sidebar's tab is the one shown ([tabsUsed]); else the content's. */
     var sidebarTab = false
@@ -489,8 +518,23 @@ internal class SectionsViewLayout(
             }
         }
 
+    /** Horizontal gap between columns, px; updated in place when crossing the narrow (600 dp) breakpoint. */
+    internal var colGap: Float = colGap
+        set(value) {
+            if (field != value) {
+                field = value
+                requestLayout()
+            }
+        }
+
     /** `_maxColumns <= 1`: the sidebar goes under the sections. */
     var singleColumn = false
+        set(value) {
+            if (field != value) {
+                field = value
+                requestLayout()
+            }
+        }
 
     init {
         // HA's `.wrapper` and `.container` clip nothing: a card spilling past its section paints over the view's
@@ -500,6 +544,33 @@ internal class SectionsViewLayout(
         header?.let { addView(it) }
         addView(contentBox)
         sideBox?.let { addView(it) }
+        footer?.let { addView(it) }
+    }
+
+    override fun applyBottomInset(px: Int) {
+        if (bottomInsetPx != px) {
+            bottomInsetPx = px
+            if (inlineTabs != null) requestLayout()
+        }
+        footer?.bottomInsetPx = px
+    }
+
+    private var cover: android.graphics.Rect? = null
+
+    override fun applyBottomCover(area: android.graphics.Rect?) {
+        cover = area
+        updateStickyFooter()
+    }
+
+    /** How far over the bottom [v] sticks, px: [gap], or more where the app covers it there ([BottomCover]), [box] being the part of it that's seen. */
+    private fun stickyGap(v: View, box: View, gap: Int): Int {
+        val area = cover ?: return gap
+        val scroller = parent as? View ?: return gap
+        val at = IntArray(2).also(scroller::getLocationInWindow)
+        val bottom = at[1] + scroller.height
+        val left = at[0] + this.left + v.left + if (box === v) 0 else box.left
+        val top = bottom - gap - v.height + if (box === v) 0 else box.top
+        return if (area.intersects(left, top, left + box.width, top + box.height)) bottom - area.top else gap
     }
 
     /**
@@ -526,6 +597,7 @@ internal class SectionsViewLayout(
 
     private fun headerShown() = header != null && header.visibility != View.GONE && (header as? ViewHeaderLayout)?.shown() != false
     private fun sidebarShown() = sidebar != null && sidebar.visibility != View.GONE
+    private fun footerShown() = footer != null && footer.visibility != View.GONE && footer.shown()
 
     private var headerTop = 0
     private var bodyTop = 0
@@ -537,15 +609,36 @@ internal class SectionsViewLayout(
     private var sideTop = 0
     private var sideLeft = 0
 
+    // The tab frame can keep the same whole-px spec while the grid's fraction changes (639 px at 700/701 px).
+    private fun contentBounds(start: Double, span: Double) {
+        if ((content as? HaGridLayout)?.sectionBounds(start, span) == true && contentBox !== content) contentBox.forceLayout()
+    }
+
+    private fun sidebarBounds(start: Double, span: Double) {
+        val column = sidebar as? SidebarColumn ?: return
+        var changed = false
+        for (i in 0 until column.childCount) {
+            val grid = column.getChildAt(i) as? HaGridLayout ?: continue
+            if (grid.visibility != View.GONE && grid.sectionBounds(start, span)) changed = true
+        }
+        if (changed) { column.forceLayout(); if (sideBox !== column) sideBox?.forceLayout() }
+    }
+
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val width = MeasureSpec.getSize(widthMeasureSpec)
         val unspecified = MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED)
         val cols = columnCount.coerceAtLeast(1)
-        val avail = (width - 2 * colGap).coerceAtLeast(0)
-        innerWidth = min(avail, (cols * columnMaxPx + (cols - 1) * colGap).roundToInt())
-        // hui-sections-view's auto margins share the spare width. Gecko snaps a half pixel to the right.
-        innerLeft = colGap + (avail - innerWidth + 1) / 2
+        // A 24 CSS px gap at 213 dpi is 31.95 px. Cutting every gap to 31 loses nearly
+        // three pixels across four columns. Snap the two edges of each box on the page.
+        val gap = colGap.toDouble()
+        val avail = (width - 2 * gap).coerceAtLeast(0.0)
+        val span = columnMaxPx?.let { min(avail, cols * it.toDouble() + (cols - 1) * gap) } ?: avail
+        val start = gap + (avail - span) / 2
+        innerLeft = ExactOrigin.roundHalfUp(start)
+        innerWidth = ExactOrigin.roundHalfUp(start + span) - innerLeft
         contentLeft = innerLeft
+        val docked = sidebarShown() && !singleColumn && !tabsUsed()
+        if (!docked) { contentBounds(start, span); if (sidebarShown()) sidebarBounds(start, span) }
         var y = 0
         if (headerShown()) {
             header!!.measure(exactly(innerWidth), unspecified)
@@ -563,19 +656,24 @@ internal class SectionsViewLayout(
             sideTop = bodyTop
             sideLeft = innerLeft
             y += (if (sidebarTab) sideBox.measuredHeight else contentBox.measuredHeight) + tabsPadPx
-        } else if (sidebarShown() && !singleColumn) {
+        } else if (docked) {
             // `[content-start] repeat(content columns, 1fr) [sidebar-start] 1fr`, the column gap between every two: the
             // content's columns and one more, whatever `--column-count` (a sidebar beside sections all hidden: one
             // column's width split in two, as HA's grid does).
             val contentCols = (cols - 1).coerceAtLeast(1)
-            val colW = (innerWidth - contentCols * colGap).toFloat() / (contentCols + 1)
-            val contentW = (contentCols * colW + (contentCols - 1) * colGap).roundToInt()
-            contentBox.measure(exactly(contentW), unspecified)
-            sideBox!!.measure(exactly(innerWidth - contentW - colGap), unspecified)
+            val track = ((span - contentCols * gap) / (contentCols + 1)).coerceAtLeast(0.0)
+            val body = (span - gap - track).coerceAtLeast(0.0)
+            val side = (span - body - gap).coerceAtLeast(0.0)
+            val rtl = pageRtl(this)
+            val contentStart = if (rtl) start + side + gap else start
+            val sideStart = if (rtl) start else start + body + gap
+            contentLeft = ExactOrigin.roundHalfUp(contentStart)
+            sideLeft = ExactOrigin.roundHalfUp(sideStart)
+            contentBounds(contentStart, body)
+            sidebarBounds(sideStart, side)
+            contentBox.measure(exactly(ExactOrigin.roundHalfUp(contentStart + body) - contentLeft), unspecified)
+            sideBox!!.measure(exactly(ExactOrigin.roundHalfUp(sideStart + side) - sideLeft), unspecified)
             sideTop = bodyTop
-            // The sidebar's track is the grid's last: on the left in a right-to-left page, the content's on the right.
-            sideLeft = innerLeft + inlineLeft(pageRtl(this), innerWidth, contentW + colGap, sideBox.measuredWidth)
-            contentLeft = innerLeft + inlineLeft(pageRtl(this), innerWidth, 0, contentW)
             y += max(contentBox.measuredHeight, sideBox.measuredHeight)
         } else {
             contentBox.measure(exactly(innerWidth), unspecified)
@@ -586,11 +684,23 @@ internal class SectionsViewLayout(
                 sideTop = y
                 sideLeft = innerLeft
                 y += sideBox.measuredHeight
-            } else {
-                sideBox?.measure(exactly(0), unspecified)
             }
         }
         y += rowGap
+        if (footerShown()) {
+            footer!!.measure(exactly(innerWidth), unspecified)
+            y += footer.measuredHeight
+        } else {
+            footer?.measure(exactly(innerWidth), unspecified)
+        }
+        inlineTabs?.let { t ->
+            if (tabsUsed()) {
+                t.measure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.AT_MOST), unspecified)
+            } else {
+                t.measure(exactly(0), exactly(0))
+            }
+        }
+        ownHeight = y
         val height = if (MeasureSpec.getMode(heightMeasureSpec) == MeasureSpec.EXACTLY) max(y, MeasureSpec.getSize(heightMeasureSpec)) else y
         setMeasuredDimension(width, height)
     }
@@ -599,6 +709,75 @@ internal class SectionsViewLayout(
         if (headerShown()) header!!.layout(innerLeft, headerTop, innerLeft + header.measuredWidth, headerTop + header.measuredHeight)
         contentBox.layout(contentLeft, bodyTop, contentLeft + contentBox.measuredWidth, bodyTop + contentBox.measuredHeight)
         if (sidebarShown()) sideBox!!.layout(sideLeft, sideTop, sideLeft + sideBox.measuredWidth, sideTop + sideBox.measuredHeight)
+        inlineTabs?.let { tabView ->
+            if (tabsUsed()) {
+                val scroller = parent as? android.widget.ScrollView
+                val viewportH = scroller?.height?.takeIf { it > 0 } ?: (b - t)
+                val tabLeft = (r - l - tabView.measuredWidth) / 2
+                // HA `.sidebar-tabs`: `bottom: calc(var(--ha-space-3) + var(--safe-area-inset-bottom))`.
+                val tabTop = (viewportH - inlineTabsBottomMarginPx - bottomInsetPx - tabView.measuredHeight).coerceAtLeast(0)
+                tabView.layout(tabLeft, tabTop, tabLeft + tabView.measuredWidth, tabTop + tabView.measuredHeight)
+            } else {
+                tabView.layout(0, 0, 0, 0)
+            }
+        }
+        if (footerShown()) {
+            val flowTop = footerTop(footer!!, b - t)
+            footer.layout(innerLeft, flowTop, innerLeft + footer.measuredWidth, flowTop + footer.measuredHeight)
+        } else {
+            // Clear `PFLAG_FORCE_LAYOUT` while hidden so a later visibility change on the footer card bubbles
+            // `requestLayout()` up to this container and `ViewRootImpl`.
+            footer?.layout(0, 0, 0, 0)
+        }
+        updateStickyFooter()
+    }
+
+    /** What the view's own parts take, px, whatever height it's given. */
+    private var ownHeight = 0
+
+    /**
+     * Where [f] stands in a view [high] px tall: at its end, or at the screen's under a shorter one. Not at the end of what is
+     * scrolled on for a card that runs past it ([ReachingScrollView]): Home Assistant's footer then passes over that card.
+     */
+    private fun footerTop(f: View, high: Int): Int {
+        val screen = (parent as? android.widget.ScrollView)?.let { it.height - it.paddingTop - it.ownPaddingBottom } ?: high
+        return min(high, max(ownHeight, screen)) - f.measuredHeight
+    }
+
+    /**
+     * Pins [footer] like `hui-view-footer`'s `:host([sticky]) { position: sticky; bottom: var(--row-gap); }`:
+     * `rowGap` above the scroll viewport's bottom, never lower than normal flow at the bottom of `.wrapper` and never
+     * above the top of `.wrapper`.
+     */
+    fun updateStickyFooter() {
+        val scroller = parent as? android.widget.ScrollView
+        val scrollY = scroller?.scrollY ?: 0
+        inlineTabs?.let { tabView ->
+            val gap = inlineTabsBottomMarginPx + bottomInsetPx
+            tabView.translationY = if (tabsUsed()) (scrollY + gap - stickyGap(tabView, tabView, gap)).toFloat() else 0f
+        }
+        val f = footer ?: return
+        if (!footerShown()) {
+            f.translationY = 0f
+            return
+        }
+        val viewportH = scroller?.height?.takeIf { it > 0 } ?: height
+        val flowTop = footerTop(f, height)
+        val stickyTop = scrollY + viewportH - stickyGap(f, f.card, rowGap) - f.measuredHeight
+        val renderedTop = min(flowTop, stickyTop).coerceAtLeast(0)
+        f.translationY = (renderedTop - flowTop).toFloat()
+    }
+
+    /** The footer's card as it sticks to the screen by itself, and how far it moves up from under what covers it; null while it doesn't. */
+    fun footerLifted(): Lifted? {
+        val f = footer?.takeIf { footerShown() } ?: return null
+        val scroller = parent as? View ?: return null
+        val by = stickyGap(f, f.card, rowGap) - rowGap
+        if (by <= 0) return null
+        val at = IntArray(2).also(scroller::getLocationInWindow)
+        val x = at[0] + left + f.left + f.card.left
+        val y = at[1] + scroller.height - rowGap - f.height + f.card.top
+        return Lifted(android.graphics.Rect(x, y, x + f.card.width, y + f.card.height), by)
     }
 
     private fun exactly(px: Int) = MeasureSpec.makeMeasureSpec(px.coerceAtLeast(0), MeasureSpec.EXACTLY)

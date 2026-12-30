@@ -12,6 +12,7 @@ import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.TextView
 import dev.glassworks.engine.vitro.cards.ChartView
+import dev.glassworks.engine.vitro.cards.GraphWork
 import dev.glassworks.engine.vitro.cards.HaHistory
 import dev.glassworks.engine.vitro.cards.HaSpinner
 import dev.glassworks.engine.vitro.data.EntityStore
@@ -23,6 +24,7 @@ import dev.glassworks.engine.vitro.panels.HistoryQuery
 import dev.glassworks.engine.vitro.panels.RecorderPreferences
 import org.json.JSONArray
 import org.json.JSONObject
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -53,6 +55,11 @@ class HistoryPanelViewTest {
     private val subs = ArrayList<Sub>()
     private val statsCalls = ArrayList<(Boolean, Any?, JSONObject?) -> Unit>()
     private val watched = ArrayList<String>()
+    private val statsAsked = ArrayList<JSONObject>()
+    private val metadataAsked = ArrayList<JSONObject>()
+
+    /** HA's answer to `recorder/get_statistics_metadata`; null: refused. */
+    private var metadata: (((Boolean, Any?, JSONObject?) -> Unit) -> Unit)? = null
     private val store = EntityStore()
     private val navigated = ArrayList<String>()
     private var backs = 0
@@ -60,6 +67,8 @@ class HistoryPanelViewTest {
     private val temp = "sensor.office_temperature"
     private val range = "start_date=2025-12-10T13%3A00%3A00.000Z&end_date=2025-12-10T16%3A00%3A00.000Z"
     private val connection = ArrayList<(Boolean) -> Unit>()
+    private var connected = true
+    private var epoch = 0L
 
     /** The picker's reads HA answers ([pickerAnswers]); null: HA refuses them. */
     private var pickerAsked: ArrayList<JSONObject>? = null
@@ -68,6 +77,13 @@ class HistoryPanelViewTest {
 
     /** When set, the picker's answers wait here until a test runs them (HA still answering). */
     private var pickerHeld: ArrayList<() -> Unit>? = null
+
+    /** Before the test: another class can have left some that never come, as its main thread is gone. */
+    private val onTheirWay = graphWorkLeft()
+
+    /** Nothing this test started is left on the graph threads, for the next one to wait for. */
+    @After
+    fun nothingIsOnItsWay() = awaitThat("nothing on its way") { GraphWork.pending.get() <= onTheirWay }
 
     private fun answerPicker() {
         val held = pickerHeld!!.toList()
@@ -111,7 +127,8 @@ class HistoryPanelViewTest {
             callWs = { msg, done ->
                 val type = msg.optString("type")
                 when {
-                    type == "recorder/statistics_during_period" -> statsCalls += done
+                    type == "recorder/statistics_during_period" -> { statsAsked += msg; statsCalls += done }
+                    type == "recorder/get_statistics_metadata" && metadata != null -> { metadataAsked += msg; metadata!!(done) }
                     pickerAsked != null && type == "entity/source" ->
                         done(true, JSONObject().put(door, JSONObject().put("domain", "hue")), null)
                     pickerAsked != null && type == "brands/access_token" -> {
@@ -132,6 +149,8 @@ class HistoryPanelViewTest {
             watchEntity = { watched += it },
             // HA's connection: the panel's watches on it, until their handles drop them.
             watchConnection = { onChange -> connection += onChange; { connection -= onChange } },
+            haConnected = { connected },
+            haConnectionEpoch = { epoch },
         )
         val ctx = testContext(activity, store, theme = panelTheme, session = session, viewIndex = -1)
         val view = HistoryPanelView(ctx, HistoryQuery.of(url, nowMs).copy(
@@ -251,6 +270,19 @@ class HistoryPanelViewTest {
     }
 
     @Test
+    @Config(qualifiers = "w721dp-h1280dp-hdpi")
+    fun aChartsLegendStartsAtItsExactBottom() {
+        putTemp()
+        val view = panel("/history?entity_id=$temp&$range")
+        subs[0].onEvent(JSONObject().put("states", JSONObject().put(temp, org.json.JSONArray((0..3).map { JSONObject().put("s", "2$it").put("lu", (nowMs - it * 600_000L) / 1000.0) }))), true)
+        answerStats()
+        layout(view)
+        val chart = charts(view).single()
+        val legend = all(view).filterIsInstance<dev.glassworks.engine.vitro.cards.ChartLegendView>().single()
+        assertEquals(chart.heightCss * 1.5f - chart.height, legend.origin(), 1e-3f)
+    }
+
+    @Test
     fun anEmptyAnswerShowsNothingFoundUntilTheTargetsStateFillsIt() {
         val view = panel()
         subs[0].onEvent(JSONObject().put("states", JSONObject()), true)
@@ -300,7 +332,7 @@ class HistoryPanelViewTest {
         val previous = all(view).first { it.contentDescription == HaText.ui("ui.common.previous") }
         val pill = next.parent as ViewGroup
         val label = all(pill).filterIsInstance<TextView>().single()
-        assertEquals("Nov 11, 10:00\u202fAM – Nov 12, 10:00\u202fAM", label.text.toString())
+        assertEquals("Nov 11, 10:00 AM – Nov 12, 10:00 AM", label.text.toString())
         layout(view)
         assertEquals(1, label.lineCount)
         assertEquals(1, previous.left)
@@ -343,16 +375,15 @@ class HistoryPanelViewTest {
         first.onEvent(doorStream("on" to nowMs - 3 * 3_600_000L), true)
         idle()
         assertTrue(charts(view).isEmpty())
-        // The second range's stream answers; its statistics haven't: still loading.
-        subs[1].onEvent(doorStream("off" to nowMs), true)
-        idle()
-        assertTrue(charts(view).isEmpty())
-        // The first range's statistics land now, with the door's: not this range's, so it still waits for its own.
+        // So are its statistics: this range still waits for its own answers.
         firstStats(true, JSONObject().put(door, org.json.JSONArray()), null)
         idle()
         assertTrue("the first range's statistics don't finish this one", charts(view).isEmpty())
         assertTrue(HaText.ui("ui.panel.history.no_results_title") !in texts(view))
-        // The second range's statistics: it draws.
+        // The second range's stream: it draws, and its statistics join it.
+        subs[1].onEvent(doorStream("off" to nowMs), true)
+        idle()
+        assertEquals(1, charts(view).size)
         answerStats()
         assertEquals(1, charts(view).size)
     }
@@ -372,6 +403,215 @@ class HistoryPanelViewTest {
         // Followed once: a later state doesn't ask again.
         putDoor()
         assertEquals(listOf(door), watched)
+    }
+
+    /** The sources list every picked entity: one a filter leaves out of the charts needs its state for its name and icon too. */
+    @Test
+    fun aPickedTargetTheFiltersLeaveOutIsAskedOfHaAndNamedInTheSources() {
+        pickerAsked = ArrayList()
+        val view = panel("/history?entity_id=$door%2C$temp&$range", wide = true, types = listOf("binary_sensor"))
+        assertEquals("only the door is queried", listOf(door), subs.single().let { s -> s.msg.getJSONArray("entity_ids").let { a -> (0 until a.length()).map(a::getString) } })
+        assertEquals("both are asked for", setOf(door, temp), watched.toSet())
+        layout(view)
+        assertTrue("${texts(view)}", temp in texts(view))
+        store.putLocal(dev.glassworks.engine.vitro.data.EntityState(temp, "21.3", mapOf("friendly_name" to "Office Temperature", "device_class" to "temperature")))
+        idle()
+        layout(view)
+        assertTrue("${texts(view)}", "Office Temperature" in texts(view) && temp !in texts(view))
+    }
+
+    @Test
+    fun filtersThatLeaveNothingToQueryStillAskForThePickedTargets() {
+        panel("/history?entity_id=$door%2C$temp&$range", types = listOf("light"))
+        assertTrue("nothing is queried", subs.isEmpty())
+        assertEquals(setOf(door, temp), watched.toSet())
+    }
+
+    private fun awaitThat(what: String, there: () -> Boolean) {
+        repeat(1_000) {
+            idle()
+            if (there()) return
+            Thread.sleep(2)
+        }
+        error("never: $what")
+    }
+
+    /** [from] to [to] seconds before the range's end, a value every four: 2,700 of them fill it. */
+    private fun temps(from: Int, to: Int) = JSONObject().put("states", JSONObject().put(temp, JSONArray((from downTo to step 4).map {
+        JSONObject().put("s", (200 + it % 17) / 10.0).put("lu", rangeEnd / 1000.0 - it)
+    })))
+    private val rangeEnd = java.time.Instant.parse("2025-12-10T16:00:00Z").toEpochMilli()
+
+    private fun statsIn(view: HistoryPanelView) = org.robolectric.util.ReflectionHelpers.getField<Boolean>(view, "statsDone")
+
+    private fun waiting(view: HistoryPanelView) =
+        org.robolectric.util.ReflectionHelpers.getField<dev.glassworks.engine.vitro.cards.HistoryWork>(view, "work").waiting
+
+    /** A long range's answers are joined, and its lines made, off the main thread: the spinner stays until they're there. */
+    @Test
+    fun aLongRangeLoadsUntilItsLinesAreMadeAndTheOldChartsStayForANewValue() {
+        putTemp()
+        val view = panel("/history?entity_id=$temp&$range")
+        val held = java.util.concurrent.CountDownLatch(1)
+        GraphWork.lines.execute { held.await() }
+        try {
+            subs[0].onEvent(temps(10_800, 8), true)
+            answerStats()
+            awaitThat("the lines are asked for") { waiting(view) }
+            awaitThat("the statistics are there, and ask for them again") { statsIn(view) }
+            assertTrue("no chart, no empty words", view.isLoading && charts(view).isEmpty())
+            assertFalse(HaText.ui("ui.panel.history.no_results_title") in texts(view))
+        } finally {
+            held.countDown()
+        }
+        awaitThat("the chart, with no newer one on its way") { charts(view).isNotEmpty() && !waiting(view) }
+        assertFalse(view.isLoading)
+        val first = charts(view).single()
+        val again = java.util.concurrent.CountDownLatch(1)
+        GraphWork.lines.execute { again.await() }
+        try {
+            subs[0].onEvent(temps(4, 0), false)
+            awaitThat("the new lines are asked for") { waiting(view) }
+            assertEquals("the chart stays meanwhile", first, charts(view).single())
+        } finally {
+            again.countDown()
+        }
+        awaitThat("a new one") { charts(view).single() !== first }
+    }
+
+    /**
+     * A long range asks for its lines twice, for the history and once more with the statistics. The first chart stays until the
+     * second one's lines are made, and gives way to it at once: the panel is never empty in between (#4307).
+     */
+    @Test
+    fun aChartStaysUntilTheNextOnesLinesAreMade() {
+        putTemp()
+        val view = panel("/history?entity_id=$temp&$range")
+        val (one, two) = List(2) { java.util.concurrent.CountDownLatch(1) }
+        GraphWork.lines.execute { one.await() }
+        try {
+            subs[0].onEvent(temps(10_800, 8), true)
+            awaitThat("the history's lines are asked for") { waiting(view) }
+            // Behind those, and before the ones the statistics ask for.
+            GraphWork.lines.execute { two.await() }
+            answerStats()
+            awaitThat("the statistics are there") { statsIn(view) }
+            one.countDown()
+            awaitThat("the history's chart") { charts(view).isNotEmpty() }
+            val first = charts(view).single()
+            repeat(20) { idle(); Thread.sleep(2) }
+            assertTrue("the next one is being made", waiting(view))
+            assertEquals("it stays meanwhile", first, charts(view).single())
+            assertFalse(view.isLoading)
+            two.countDown()
+            awaitThat("the next chart") { charts(view).single() !== first }
+            assertFalse("the last one", waiting(view))
+        } finally {
+            one.countDown()
+            two.countDown()
+        }
+    }
+
+    @Test
+    fun whatComesForALongRangeAfterItFailedOrAfterAnotherWasAskedForIsntShown() {
+        putTemp()
+        for (gone in listOf("failed", "another range")) {
+            val view = panel("/history?entity_id=$temp&$range")
+            val held = java.util.concurrent.CountDownLatch(1)
+            GraphWork.lines.execute { held.await() }
+            try {
+                subs.last().onEvent(temps(10_800, 0), true)
+                answerStats()
+                awaitThat("the lines are asked for") { waiting(view) }
+                if (gone == "failed") subs.last().onError(null) else HistoryPanelView::class.java.getDeclaredMethod("cancelLoad").apply { isAccessible = true }.invoke(view)
+                idle()
+            } finally {
+                held.countDown()
+            }
+            // The lines thread is through with them, and so is the main one.
+            val done = java.util.concurrent.CountDownLatch(1)
+            GraphWork.lines.execute { done.countDown() }
+            done.await()
+            idle()
+            assertTrue(gone, charts(view).isEmpty())
+            if (gone == "failed") assertTrue(HaText.ui("ui.panel.history.no_results_title") in texts(view))
+        }
+    }
+
+    /** The lines being made as the stream fails are of a history that's gone: the loading goes on until the statistics are there. */
+    @Test
+    fun aStreamThatFailsBeforeTheStatisticsAnswerLeavesItsLinesUndrawn() {
+        putTemp()
+        for (finger in listOf(false, true)) {
+            val view = panel("/history?entity_id=$temp&$range")
+            val held = java.util.concurrent.CountDownLatch(1)
+            GraphWork.lines.execute { held.await() }
+            val zoom = org.robolectric.util.ReflectionHelpers.getField<dev.glassworks.engine.vitro.panels.HistoryZoom>(view, "zoom")
+            val touched = org.robolectric.util.ReflectionHelpers.getField<MutableSet<ChartView>>(zoom, "touched")
+            try {
+                subs.last().onEvent(temps(10_800, 0), true)
+                awaitThat("the lines are asked for") { waiting(view) }
+                if (finger) {
+                    // They're ready, but a finger is on the charts: they wait for it to go.
+                    touched += ChartView(view.context, 1f)
+                    held.countDown()
+                    awaitThat("the lines") { !waiting(view) }
+                }
+                subs.last().onError(null)
+                idle()
+            } finally {
+                held.countDown()
+            }
+            val done = java.util.concurrent.CountDownLatch(1)
+            GraphWork.lines.execute { done.countDown() }
+            done.await()
+            idle()
+            if (finger) {
+                touched.clear()
+                org.robolectric.util.ReflectionHelpers.getField<(() -> Unit)?>(zoom, "waiting")?.invoke()
+                idle()
+            }
+            assertTrue("finger $finger: no chart", charts(view).isEmpty())
+            assertTrue("finger $finger: still loading", view.isLoading)
+            answerStats()
+            awaitThat("nothing found") { HaText.ui("ui.panel.history.no_results_title") in texts(view) }
+            assertFalse(view.isLoading)
+        }
+    }
+
+    /** Statistics being read as Home Assistant refuses them, asked again: its last word counts. */
+    @Test
+    fun statisticsRefusedOnASecondAskingDontComeBackFromTheFirst() {
+        val lost = JSONObject().put("code", "disconnected")
+        metadata = { it(false, null, lost) }
+        val view = panel("/history?entity_id=${solar.replace(":", "%3A")}&$range")
+        val held = java.util.concurrent.CountDownLatch(1)
+        val reads = org.robolectric.util.ReflectionHelpers.getField<java.util.concurrent.Executor>(GraphWork, "executor")
+        reads.execute { held.await() }
+        try {
+            statsCalls.removeAt(0)(true, JSONObject().put(solar, JSONArray((1_200 downTo 1).map {
+                JSONObject().put("start", nowMs - it * 9_000L).put("end", nowMs - (it - 1) * 9_000L).put("state", it % 7)
+            })), null)
+            idle()
+            assertTrue("they're being read", view.isLoading)
+            metadata = { it(true, JSONArray(solarMetadata), null) }
+            connection.toList().forEach { it(true) }
+            idle()
+            statsCalls.removeAt(0)(false, null, JSONObject().put("code", "unknown_error"))
+            idle()
+            assertTrue(HaText.ui("ui.panel.history.no_results_title") in texts(view))
+        } finally {
+            held.countDown()
+        }
+        // They're read, and any lines of them made.
+        for (thread in listOf(reads, GraphWork.lines)) {
+            val done = java.util.concurrent.CountDownLatch(1)
+            thread.execute { done.countDown() }
+            done.await()
+            idle()
+        }
+        assertTrue("the refusal stands", charts(view).isEmpty())
+        assertTrue(HaText.ui("ui.panel.history.no_results_title") in texts(view))
     }
 
     private fun putTemp() {
@@ -1546,13 +1786,7 @@ class HistoryPanelViewTest {
         assertEquals("over, the roomier", 16 to 314, place(600, 330, 370, 16, 1f))
     }
 
-    @Test
-    fun backClosesThePickerAndStaysOnThePanel() {
-        pickerAsked = ArrayList()
-        putDoor()
-        val view = panel(wide = true)
-        settle()
-        tap(view, HaText.ui("ui.components.target-picker.add_target"))
+    private fun backClosesOnlyThePicker(view: HistoryPanelView) {
         val picker = view.shownPicker!!
         assertTrue("the picker has focus", picker.hasFocus())
         // Through the window, as the Back key comes: the picker takes it, so the activity's Back never runs.
@@ -1561,8 +1795,19 @@ class HistoryPanelViewTest {
         assertTrue(root.dispatchKeyEvent(android.view.KeyEvent(android.view.KeyEvent.ACTION_UP, android.view.KeyEvent.KEYCODE_BACK)))
         idle()
         assertEquals(null, view.shownPicker)
+        assertTrue(view.isAttachedToWindow && view.paneShown)
         assertEquals(0, backs)
         assertTrue(navigated.isEmpty() && frontend.isEmpty())
+    }
+
+    @Test
+    fun backClosesThePickerAndStaysOnThePanel() {
+        pickerAsked = ArrayList()
+        putDoor()
+        val view = panel(wide = true)
+        settle()
+        tap(view, HaText.ui("ui.components.target-picker.add_target"))
+        backClosesOnlyThePicker(view)
         // With the search field focused (typing), Back still closes the picker first.
         tap(view, HaText.ui("ui.components.target-picker.add_target"))
         val again = view.shownPicker!!
@@ -1571,6 +1816,49 @@ class HistoryPanelViewTest {
         again.rootView.dispatchKeyEvent(android.view.KeyEvent(android.view.KeyEvent.ACTION_UP, android.view.KeyEvent.KEYCODE_ESCAPE))
         idle()
         assertEquals(null, view.shownPicker)
+    }
+
+    @Test
+    fun backClosesThePickerAfterFilteringOutTheSelectedRowAndAfterTappingASection() {
+        pickerAsked = ArrayList()
+        putDoor()
+        val view = panel(wide = true)
+        settle()
+        tap(view, HaText.ui("ui.components.target-picker.add_target"))
+        val picker = view.shownPicker!!
+        // ListView owns keyboard focus for its selected row. Remove that row without refocusing Search.
+        val list = picker.rowList
+        assertTrue(list.requestFocusFromTouch())
+        list.setSelection(picker.shownRows.indexOfFirst { item(it)?.target == kitchen })
+        idle()
+        assertTrue(list.isFocused)
+        assertEquals(kitchen, item(picker.shownRows[list.selectedItemPosition])?.target)
+        picker.type("office temp")
+        idle()
+        assertTrue(picker.shownRows.none { item(it)?.target == kitchen })
+        assertEquals("Office Temperature", shownItems(view).first())
+        backClosesOnlyThePicker(view)
+
+        tap(view, HaText.ui("ui.components.target-picker.add_target"))
+        tap(view.shownPicker!!, HaText.ui("ui.components.target-picker.type.devices"))
+        assertEquals(listOf("Ceiling Lamp"), shownItems(view))
+        backClosesOnlyThePicker(view)
+    }
+
+    @Test
+    @Config(qualifiers = "w720dp-h1280dp-finger-keyshidden-nokeys")
+    fun openingThePickerOnATouchPanelFocusesSearchWithoutShowingTheKeyboard() {
+        pickerAsked = ArrayList()
+        putDoor()
+        val view = panel(wide = true)
+        settle()
+        val keyboard = shadowOf(view.context.getSystemService(android.view.inputmethod.InputMethodManager::class.java))
+        assertFalse(keyboard.isSoftInputVisible)
+        tap(view, HaText.ui("ui.components.target-picker.add_target"))
+        val picker = view.shownPicker!!
+        val search = all(picker.searchField).filterIsInstance<android.widget.EditText>().single()
+        assertTrue(search.isFocused)
+        assertFalse(keyboard.isSoftInputVisible)
     }
 
     @Test
@@ -1706,6 +1994,263 @@ class HistoryPanelViewTest {
         statsCalls.removeAt(0)(false, null, JSONObject().put("code", "unauthorized"))
         idle()
         assertTrue(connection.isEmpty())
+    }
+
+    @Test
+    fun aSeriesOfOnlyUnavailableStatesHasNoValueAxisAndTakesNoneFromAnother() {
+        // #3759: the chart is there, with its unit and times, and no numbers beside it.
+        store.putLocal(dev.glassworks.engine.vitro.data.EntityState(temp, "unavailable", mapOf("friendly_name" to "Office", "unit_of_measurement" to "°C", "device_class" to "temperature")))
+        // From 1:22 on: between two time labels, as one at the very start would move the plot in for itself.
+        val later = range.replace("13%3A00", "13%3A22")
+        val hall = "sensor.hall_temperature"
+        store.putLocal(dev.glassworks.engine.vitro.data.EntityState(hall, "20", mapOf("friendly_name" to "Hall", "unit_of_measurement" to "°C", "device_class" to "temperature")))
+        fun states(vararg steps: Pair<String, Long>) = JSONArray(steps.map { (s, ago) -> JSONObject().put("s", s).put("lu", (nowMs - ago) / 1000.0) })
+        val gone = states("unavailable" to 10_000_000L, "unknown" to 7_200_000L, "unavailable" to 3_600_000L)
+        var unitAt = 0f
+        var unitY = 0f
+        fun numbers(url: String, history: JSONObject): List<String> {
+            subs.clear()
+            val view = panel(url)
+            subs.single().onEvent(JSONObject().put("states", history), true)
+            answerStats()
+            val words = chartTexts(view)
+            assertTrue(words.toString(), "°C" in words && words.any { ":" in it })
+            val scene = charts(view).single().builtScene!!
+            unitAt = scene.texts.single { it.text == "°C" }.x
+            unitY = scene.texts.single { it.text == "°C" }.cy
+            return words.filter { it.toDoubleOrNull() != null }
+        }
+        assertEquals(emptyList<String>(), numbers("/history?entity_id=$temp&$later", JSONObject().put(temp, gone)))
+        assertEquals("no room is kept for them, only the unit's own margin", 3f, unitAt, 0.01f)
+        assertEquals("the unit right over the plot", 7f, unitY, 0.01f)
+        val both = numbers("/history?entity_id=$temp%2C$hall&$later",
+            JSONObject().put(temp, gone).put(hall, states("18" to 10_000_000L, "22" to 3_600_000L)))
+        assertTrue(both.toString(), both.size > 1 && both.all { it.toDouble() in 17.0..23.0 })
+        assertTrue("$unitAt", unitAt > 20f)
+    }
+
+    private val solar = "energy:solar_total"
+    private val solarMetadata = """[{"statistic_id":"$solar","name":"Solar","source":"energy","statistics_unit_of_measurement":"kWh"}]"""
+    private fun ids(m: JSONObject, key: String) = m.getJSONArray(key).let { a -> (0 until a.length()).map(a::getString) }
+    private fun solarStats() = JSONObject().put(solar, JSONArray().put(JSONObject().put("start", nowMs - 7_200_000L).put("end", nowMs - 3_600_000L).put("state", 4.5))
+        .put(JSONObject().put("start", nowMs - 3_600_000L).put("end", nowMs - 1_000L).put("state", 5.5)))
+    private fun chartTexts(view: View): List<String> {
+        layout(view)
+        return charts(view).flatMap { c -> c.builtScene?.texts.orEmpty().map { it.text } }
+    }
+    private fun loading(view: View) = all(view).any { it is HaSpinner && it.isShown }
+
+    @Test
+    fun anExternalStatisticLeavesTheOtherEntitiesTheirHistory() {
+        putDoor()
+        metadata = { it(true, JSONArray(solarMetadata), null) }
+        val view = panel("/history?entity_id=$door%2C${solar.replace(":", "%3A")}&$range")
+        assertEquals("HA refuses a stream that names it", listOf(door), ids(subs.single().msg, "entity_ids"))
+        assertEquals(listOf(door, solar), ids(statsAsked.single(), "statistic_ids"))
+        assertEquals(listOf(solar), ids(metadataAsked.first(), "statistic_ids"))
+        assertEquals("it isn't an entity to follow", listOf(door), watched)
+        subs[0].onEvent(doorStream("off" to nowMs - 3 * 3_600_000L, "on" to nowMs - 3_600_000L), true)
+        statsCalls.removeAt(0)(true, solarStats(), null)
+        idle()
+        val words = chartTexts(view)
+        assertTrue(words.toString(), "Front Door" in words && "kWh" in words)
+        assertTrue(texts(view).toString(), all(view).any { it.contentDescription?.toString() == "Solar" || (it as? TextView)?.text?.toString() == "Solar" })
+    }
+
+    @Test
+    fun externalStatisticsAloneNeedNoStreamAndEndTheLoading() {
+        metadata = { it(true, JSONArray(solarMetadata), null) }
+        val url = "/history?entity_id=${solar.replace(":", "%3A")}&$range"
+        val view = panel(url)
+        assertTrue(subs.isEmpty())
+        assertTrue(loading(view))
+        statsCalls.removeAt(0)(true, solarStats(), null)
+        idle()
+        assertFalse(loading(view))
+        assertTrue("kWh" in chartTexts(view))
+        // The statistics fail: nothing found, not a spinner for ever.
+        val failed = panel(url)
+        answerStats(ok = false)
+        assertFalse(loading(failed))
+        assertTrue(HaText.ui("ui.panel.history.no_results_title") in texts(failed))
+    }
+
+    @Test
+    fun withoutItsMetadataAnExternalStatisticIsStillDrawnBesideTheOthers() {
+        putDoor()
+        metadata = { it(false, null, JSONObject().put("code", "unknown_error")) }
+        val view = panel("/history?entity_id=$door%2C${solar.replace(":", "%3A")}&$range")
+        subs[0].onEvent(doorStream("off" to nowMs - 3 * 3_600_000L, "on" to nowMs - 3_600_000L), true)
+        statsCalls.removeAt(0)(true, solarStats(), null)
+        idle()
+        assertTrue("Front Door" in chartTexts(view))
+        assertEquals(2, charts(view).size)
+        // Named by its id's words, as HA names what it has no attributes of.
+        assertTrue(texts(view).toString(), all(view).any { it.contentDescription?.toString() == "energy:solar total" || (it as? TextView)?.text?.toString() == "energy:solar total" })
+    }
+
+    @Test
+    fun theMetadataCanAnswerAfterTheStatistics() {
+        var held: ((Boolean, Any?, JSONObject?) -> Unit)? = null
+        metadata = { held = it }
+        val view = panel("/history?entity_id=${solar.replace(":", "%3A")}&$range")
+        statsCalls.removeAt(0)(true, solarStats(), null)
+        idle()
+        assertTrue("both", loading(view))
+        held!!(true, JSONArray(solarMetadata), null)
+        idle()
+        assertTrue("kWh" in chartTexts(view))
+    }
+
+    /** `_stateHistory || _statisticsHistory`: what's there shows, and the statistics join it. */
+    @Test
+    fun theLiveHistoryDoesntWaitForTheStatisticsOrTheirNames() {
+        var held: ((Boolean, Any?, JSONObject?) -> Unit)? = null
+        metadata = { held = it }
+        val view = panel("/history?entity_id=$door%2C${solar.replace(":", "%3A")}&$range")
+        // Nothing of the door, not even its state now: not "nothing found" while the statistics may still have something.
+        subs[0].onEvent(JSONObject().put("states", JSONObject()), true)
+        idle()
+        assertTrue(loading(view))
+        assertTrue(HaText.ui("ui.panel.history.no_results_title") !in texts(view))
+        putDoor()
+        subs[0].onEvent(doorStream("off" to nowMs - 3 * 3_600_000L, "on" to nowMs - 3_600_000L), true)
+        idle()
+        assertFalse("no answer of the others' is needed", loading(view))
+        assertTrue("Front Door" in chartTexts(view))
+        assertEquals(1, charts(view).size)
+        statsCalls.removeAt(0)(true, solarStats(), null)
+        idle()
+        assertEquals("a statistic waits for its name and unit, as in Home Assistant", 1, charts(view).size)
+        held!!(true, JSONArray(solarMetadata), null)
+        idle()
+        assertEquals(2, charts(view).size)
+        assertTrue("kWh" in chartTexts(view))
+    }
+
+    @Test
+    fun anExternalStatisticsNameTheConnectionLostIsAskedForAgain() {
+        metadata = { it(false, null, JSONObject().put("code", "disconnected")) }
+        val view = panel("/history?entity_id=${solar.replace(":", "%3A")}&$range", wide = true)
+        val notFound = HaText.ui("ui.components.target-picker.entity_not_found")
+        assertTrue("no answer isn't an answer: ${texts(pane(view))}", notFound !in texts(pane(view)))
+        assertTrue(solar in texts(pane(view)))
+        metadata = { it(true, JSONArray(solarMetadata), null) }
+        connection.toList().forEach { it(true) }
+        idle()
+        assertTrue(texts(pane(view)).toString(), texts(pane(view)).containsAll(listOf("Solar", "energy")))
+        assertTrue("nothing left to wait for", connection.isEmpty())
+        // The chart's name and unit come again too.
+        while (statsCalls.isNotEmpty()) statsCalls.removeAt(0)(true, solarStats(), null)
+        idle()
+        assertTrue("kWh" in chartTexts(view))
+        // Home Assistant's own refusal stands.
+        metadata = { it(false, null, JSONObject().put("code", "unknown_error")) }
+        val refused = panel("/history?entity_id=${solar.replace(":", "%3A")}&$range", wide = true)
+        assertTrue(notFound in texts(pane(refused)))
+        assertTrue(connection.isEmpty())
+    }
+
+    @Test
+    fun statisticsStayWhileTheConnectionComesAndGoes() {
+        val lost = JSONObject().put("code", "disconnected")
+        val named: ((Boolean, Any?, JSONObject?) -> Unit) -> Unit = { it(true, JSONArray(solarMetadata), null) }
+        val nameLost: ((Boolean, Any?, JSONObject?) -> Unit) -> Unit = { it(false, null, lost) }
+        fun back() {
+            assertEquals("it waits for the connection", 1, connection.size)
+            connection.toList().forEach { it(true) }
+            idle()
+        }
+        metadata = nameLost
+        val view = panel("/history?entity_id=${solar.replace(":", "%3A")}&$range")
+        statsCalls.removeAt(0)(true, solarStats(), null)
+        idle()
+        assertEquals("shown without its name meanwhile", 1, charts(view).size)
+        // The name comes, and this time the statistics are lost: the last ones stay, with the name.
+        metadata = named
+        back()
+        statsCalls.removeAt(0)(false, null, lost)
+        idle()
+        assertEquals(1, charts(view).size)
+        assertTrue(chartTexts(view).toString(), "kWh" in chartTexts(view))
+        // The other way around: the name stays.
+        metadata = nameLost
+        back()
+        statsCalls.removeAt(0)(true, solarStats(), null)
+        idle()
+        assertTrue(chartTexts(view).toString(), "kWh" in chartTexts(view))
+        // Home Assistant's own refusal stands.
+        metadata = named
+        back()
+        statsCalls.removeAt(0)(false, null, JSONObject().put("code", "unknown_error"))
+        idle()
+        assertTrue(charts(view).isEmpty())
+        assertTrue(connection.isEmpty())
+    }
+
+    /** The watch tells of changes only: a connection back before the wait begins would never be heard of. */
+    @Test
+    fun aConnectionBackBeforeTheWaitBeginsIsntMissed() {
+        var asked = 0
+        metadata = { asked++; it(false, null, JSONObject().put("code", "disconnected")); epoch = 1 }
+        panel("/history?entity_id=${solar.replace(":", "%3A")}&$range")
+        assertEquals("the chart's name: again at once, then no more on the same connection", 2, asked)
+        assertEquals(1, connection.size)
+        connection.clear()
+        epoch = 0
+        asked = 0
+        val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+        val session = testSession(callWs = { _, done -> metadata!!(done) }, watchConnection = { onChange -> connection += onChange; { connection -= onChange } },
+            haConnected = { connected }, haConnectionEpoch = { epoch })
+        val pane = dev.glassworks.engine.vitro.panels.ExternalStatistics(testContext(activity, store, session = session, viewIndex = -1), listOf(solar)) { }
+        pane.load()
+        idle()
+        assertEquals("the pane's the same", 2, asked)
+        assertEquals(1, connection.size)
+        pane.stop()
+        // Back, and gone again since: nothing to ask yet.
+        epoch = 0
+        asked = 0
+        connected = false
+        pane.load()
+        idle()
+        assertEquals(1, asked)
+        pane.stop()
+        assertTrue(connection.isEmpty())
+    }
+
+    @Test
+    fun aPaneTakenOffTheScreenStopsWaitingForTheConnection() {
+        metadata = { it(false, null, JSONObject().put("code", "send_failed")) }
+        val view = panel("/history?entity_id=${solar.replace(":", "%3A")}&$range", wide = true)
+        assertTrue(connection.isNotEmpty())
+        (view.parent as ViewGroup).removeView(view)
+        idle()
+        assertTrue("$connection", connection.isEmpty())
+    }
+
+    @Test
+    fun anIdWithAColonHaKnowsNothingOfIsNotFound() {
+        putDoor()
+        metadata = { it(true, JSONArray(), null) }
+        val view = panel("/history?entity_id=$door%2Cno%3Asuch&$range", wide = true)
+        subs[0].onEvent(doorStream("off" to nowMs - 3 * 3_600_000L, "on" to nowMs - 3_600_000L), true)
+        answerStats()
+        assertEquals(1, charts(view).size)
+        assertTrue("Front Door" in chartTexts(view))
+        assertTrue(texts(pane(view)).containsAll(listOf("no:such", HaText.ui("ui.components.target-picker.entity_not_found"))))
+        // Alone: nothing found.
+        val alone = panel("/history?entity_id=no%3Asuch&$range")
+        answerStats()
+        assertTrue(HaText.ui("ui.panel.history.no_results_title") in texts(alone))
+    }
+
+    @Test
+    fun aKnownOneHasItsNameAndIntegrationInThePane() {
+        metadata = { it(true, JSONArray(solarMetadata), null) }
+        val view = panel("/history?entity_id=${solar.replace(":", "%3A")}&$range", wide = true)
+        assertTrue(texts(pane(view)).toString(), texts(pane(view)).containsAll(listOf("Solar", "energy")))
+        assertTrue(HaText.ui("ui.components.target-picker.entity_not_found") !in texts(pane(view)))
     }
 
     @Test

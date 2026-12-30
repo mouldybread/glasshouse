@@ -51,12 +51,13 @@ class MushroomShellLayoutTest {
     private val activity: Activity by lazy { Robolectric.buildActivity(Activity::class.java).setup().get() }
     private val store = EntityStore()
 
+    /** Context for a sections grid slot (`layout="grid"`, which [place] simulates). */
     private fun ctx() = VitroCardContext(
         context = activity, haBase = FakeHaServer.BASE, store = store,
         theme = ThemeResolver.resolve(ThemeCatalog(), true), resources = emptyList(),
         accessToken = { FakeHaServer.TOKEN }, callService = { _, _, _, _ -> }, navigate = {}, openMoreInfo = {},
         fetchHistory = { _, _, _ -> }, subscribeTemplate = { _, _ -> {} },
-    )
+    ).apply { cardLayout = "grid" }
 
     private fun card(json: String) = LovelaceParser.parseCard(JSONObject(json))
 
@@ -222,14 +223,12 @@ class MushroomShellLayoutTest {
         while (cur !== plain) { bottom += cur.top; cur = cur.parent as View }
         assertTrue("the state line ends at ${bottom / density()} px, inside the row's 46", bottom / density() <= 46.5f)
         val withCommands = MushroomVacuumCardView(ctx(), card("""{"type": "custom:mushroom-vacuum-card", "entity": "vacuum.robot", "commands": ["start_pause", "return_home"]}"""))
-        val controls = all(withCommands).filter { it.contentDescription == "Start" || it.contentDescription == "Return home" }
-        assertEquals(2, controls.size)
         fun shownIn(root: View, v: View): Boolean {
             var cur: View? = v
             while (cur != null && cur !== root) { if (cur.visibility != View.VISIBLE) return false; cur = cur.parent as? View }
             return true
         }
-        assertTrue(controls.all { shownIn(withCommands, it) })
+        assertEquals(listOf("Start", "Return home"), all(withCommands).filter { it.contentDescription != null && shownIn(withCommands, it) }.map { it.contentDescription.toString() })
         assertTrue(all(plain).none { it.contentDescription == "Start" })
     }
 

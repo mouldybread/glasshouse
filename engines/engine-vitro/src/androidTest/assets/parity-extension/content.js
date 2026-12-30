@@ -35,8 +35,10 @@
   if (!location.pathname.includes("/__vitro/island/")) inject(recordDialogMounts());
   // Hold the chart window and the marquee before Lit first updates, on both pages.
   inject(holdAtAttach());
-  // A dashboard HA generates from a strategy, generated once HA has its lovelace strings (holdStrategyConfig, below).
-  if (!location.pathname.includes("/__vitro/island/")) inject(holdStrategyConfig());
+  // HA's dashboard, given to its page once the page has the texts its cards keep (holdDashboardConfig, below).
+  if (!location.pathname.includes("/__vitro/island/")) inject(holdDashboardConfig());
+  // HA's Lights, Climate, Security or Maintenance panel, when it kept the cards of an older config (below).
+  if (!location.pathname.includes("/__vitro/island/")) inject(rebuildStalePanel());
   // A Vitro island's page (VitroIslandServer's /__vitro/island/, a GeckoView page of its own inside Vitro): its endless
   // animations cancelled and its others finished, as the run's web probe does on HA's page before each capture
   // (`freeze` in tools/vitro-parity/lib/devicepage.mjs, the same steps). The probe never reaches an island's page, so a
@@ -83,15 +85,19 @@
   const dark = keep("gw_dark") !== "0";
   const control = keep("gw_control");
   // Vitro's island pages (WebIslandCardView's, on Vitro's own island server, also 127.0.0.1) report where they are
-  // with their card to the run's control server, which an island page's address doesn't name: HA's page keeps it in
-  // the extension's storage, and the web side of every screen draws before its Vitro side.
+  // with their card to the run's control server. DeviceParityRun tags each island URL with `gw_control` (#4901) so
+  // islands on a cached-web shard report before any live HA page loads; `browser.storage.local` stays as fallback.
   const island = /\/__vitro\/island\/([A-Za-z0-9]+)$/.exec(location.pathname);
   if (control && !island) browser.storage.local.set({ gw_control: control }).catch(() => {});
   if (island) {
     inject(cardErrorHook());
-    browser.storage.local.get("gw_control").then((got) => {
-      if (got && got.gw_control) inject(islandReport(got.gw_control, island[1]));
-    }, () => {});
+    if (control) {
+      inject(islandReport(control, island[1]));
+    } else {
+      browser.storage.local.get("gw_control").then((got) => {
+        if (got && got.gw_control) inject(islandReport(got.gw_control, island[1]));
+      }, () => {});
+    }
   }
   // The screen's profile language (DeviceParityRun's gw_lang), or none for a user with no profile.
   const lang = keep("gw_lang");
@@ -99,6 +105,8 @@
   const batch = keep("gw_batch");
   // A panel case's recorder localStorage preferences (`gw_recorder`, JSON object or `{}` to clear all four keys, #2122).
   const recorder = keep("gw_recorder");
+  // What HA's page has in localStorage for this screen's cases (`storage`, JSON object of strings).
+  const kept = keep("gw_storage");
   // Chrome parity screens (`gw_chrome=1`, `gw_sidebar=docked|auto|always_hidden`, #2211) keep HA's header and sidebar visible.
   const chromeMode = keep("gw_chrome") === "1";
   const sidebarMode = keep("gw_sidebar") || "always_hidden";
@@ -118,12 +126,27 @@
       // profile's language after the page has started in the browser's English: a number HA formats in between
       // resolves to English, and HA's formatter cache keeps that formatter for good ("3.4 °C" in a German profile,
       // CI; docs/research/vitro-device-parity.md). No profile language: none, so no screen inherits the one before.
+      // What an earlier screen's case kept goes first: it may be one of the keys this page sets below.
+      let left = [];
+      try { left = JSON.parse(localStorage.getItem('gwCaseStorage') || '[]'); } catch (e) { /* no list of ours */ }
+      if (Array.isArray(left)) for (const key of left) localStorage.removeItem(key);
+      localStorage.removeItem('gwCaseStorage');
       const lang = ${JSON.stringify(lang)};
       if (lang) localStorage.setItem('selectedLanguage', JSON.stringify(lang));
       else localStorage.removeItem('selectedLanguage');
       localStorage.setItem('hassTokens', JSON.stringify({ access_token: 'device-parity', token_type: 'Bearer', expires_in: 1e9, hassUrl: origin, clientId: origin + '/', expires: Date.now() + 1e12, refresh_token: 'x' }));
       localStorage.setItem('dockedSidebar', JSON.stringify(${JSON.stringify(sidebarMode)}));
       localStorage.setItem('selectedTheme', JSON.stringify({ theme: 'default', dark: ${dark} }));
+      // The devices chart writes whether it's bars or a donut as it starts, and the next page would start from that.
+      if (typeof Storage === 'function') {
+        const { setItem } = Storage.prototype;
+        Storage.prototype.setItem = function (key, value) { if (!String(key).startsWith('energy-devices-')) setItem.call(this, key, value); };
+      }
+      for (const key of ['energy-devices-graph-chart-type', 'energy-devices-pie-hidden-stats', 'energy-devices-hidden-stats']) localStorage.removeItem(key);
+      // This case's own, over what's set above.
+      const caseStorage = JSON.parse(${JSON.stringify(kept)} || '{}');
+      if (Object.keys(caseStorage).length) localStorage.setItem('gwCaseStorage', JSON.stringify(Object.keys(caseStorage)));
+      for (const [key, value] of Object.entries(caseStorage)) localStorage.setItem(key, value);
       const recorderRaw = ${JSON.stringify(recorder)};
       if (recorderRaw !== null) {
         let values = {};
@@ -278,7 +301,7 @@
         Promise.all(faces.map((f) => (f.status === 'unloaded' ? f.load() : f.loaded).catch(() => null))).then(redraw);
       }, 50);
     } catch (e) {}
-    const control = ${JSON.stringify(control)};
+    const control = ${JSON.stringify(island ? null : control)};
     const batch = ${JSON.stringify(batch)};
     if (!control) return;
     // Inter, as Vitro bundles it, for a theme that names it (device.mjs serves the pinned file): Android has no
@@ -513,8 +536,13 @@
   }
 
   /**
-   * HA's answer to `lovelace/config` held back, when the dashboard it gives has a strategy (on the dashboard or a view),
-   * until HA's page has its `lovelace` strings (the translation fragment HA fetches for the panel), at most 5 s (#1871).
+   * HA's answer to `lovelace/config` held back until HA's page has the texts its cards keep, at most 5 s: its `lovelace`
+   * strings (the translation fragment HA fetches for the panel, #1871), and, for a dashboard with no strategy, the
+   * backend's words for the entities' states (#3777).
+   *
+   * Some cards make a text once, when their data arrives, and keep it: an energy chart's legend ("Solar" stayed empty,
+   * and the grid's names were the entities' own, CI run 51315299057) and a history graph's timeline ("on" for "On").
+   * HA's page draws no card before the entities' states are in, so those are never late.
    *
    * HA generates a strategy view once, from the `hass.localize` it has when it starts (frontend 20261125.1:
    * `generateDefaultViewConfig`'s `const { localize } = hass`), and again only when a registry changes, never when a
@@ -527,24 +555,28 @@
    * generation never has and Vitro models (OriginalStatesStrategy.Inputs.titlesInHass). Having HA generate the view
    * again afterwards gave it the titles too, the view of a later generation, which isn't what HA shows on a fresh load.
    *
-   * Nothing else waits: another answer on the socket goes on at once, and a dashboard with no strategy isn't held. The
-   * page keeps how long it waited in `window.__gwConfigHold` (the probe's `configHold`). The `lovelace` fragment is in
+   * So a strategy dashboard waits for the fragment alone. Nothing else waits: another answer on the socket goes on at
+   * once. The page keeps how long it waited in `window.__gwConfigHold` (the probe's `configHold`). The `lovelace` fragment is in
    * once `hass.localize` gives the helpers title: HA's own `__loadedFragmentTranslations` isn't enough, since
    * `_loadFragmentTranslations` adds the fragment there in a `.finally` even when `_updateResources` gave up for a newer
    * load, with none of its strings in `hass` yet.
    */
-  function holdStrategyConfig() {
+  function holdDashboardConfig() {
     return `(() => {
     const WS = window.WebSocket;
     if (!WS || !WS.prototype || WS.prototype.__gwStrategyHold) return;
     WS.prototype.__gwStrategyHold = true;
     const LIMIT_MS = 5000;
     const asked = new WeakMap();
+    // HA's requests for the backend's state words ("On", an integration's own), by id: null until answered, then one key of
+    // the answer ('' for an empty one).
+    const words = new Map();
     const items = (data) => { try { const m = JSON.parse(data); return Array.isArray(m) ? m : [m]; } catch (e) { return null; } };
     const send = WS.prototype.send;
     WS.prototype.send = function (data) {
-      if (typeof data === 'string' && data.includes('lovelace/config')) {
+      if (typeof data === 'string' && (data.includes('lovelace/config') || data.includes('frontend/get_translations'))) {
         for (const m of items(data) || []) {
+          if (m && m.type === 'frontend/get_translations' && (m.category === 'entity_component' || m.category === 'entity')) words.set(m.id, null);
           if (m && m.type === 'lovelace/config') { if (!asked.has(this)) asked.set(this, new Set()); asked.get(this).add(m.id); }
         }
       }
@@ -555,24 +587,31 @@
     // Why the last check couldn't run on a page whose \`home-assistant\` has its hass (a frontend that moved what it
     // reads: hass.localize missing or throwing), else null.
     let broken = null;
-    const ready = () => {
+    const ready = (config) => {
       const ha = document.querySelector('home-assistant');
       broken = null;
       // No element, or one with no hass yet: HA still booting (its index.html has a static home-assistant from the first
       // paint, and core.ts preloads lovelace/config before app.js upgrades it and sets hass), not a broken check.
       if (!ha || !ha.hass || typeof ha.hass !== 'object') return false;
       if (typeof ha.hass.localize !== 'function') { broken = 'home-assistant has no hass.localize'; return false; }
-      try { return !!ha.hass.localize(KEY); } catch (e) { broken = 'hass.localize threw: ' + String((e && e.message) || e).slice(0, 200); return false; }
+      try {
+        if (!ha.hass.localize(KEY)) return false;
+        return strategic(config) || [...words.values()].every((key) => key !== null && (!key || !!ha.hass.localize(key)));
+      } catch (e) { broken = 'hass.localize threw: ' + String((e && e.message) || e).slice(0, 200); return false; }
     };
     const wrapped = new WeakMap();
     // HA's handler is one function per connection, kept across a reconnect's new socket: the socket is the one calling.
     const wrap = (fn) => function (ev) {
       const ids = asked.get(this);
-      const all = ids && ids.size && typeof ev.data === 'string' ? items(ev.data) : null;
-      const answers = all ? all.filter((m) => m && m.type === 'result' && ids.has(m.id)) : [];
+      const waits = (ids && ids.size) || [...words.values()].includes(null);
+      const all = waits && typeof ev.data === 'string' ? items(ev.data) : null;
+      for (const m of all || []) {
+        if (m && m.type === 'result' && words.get(m.id) === null) words.set(m.id, Object.keys((m.result && m.result.resources) || {})[0] || '');
+      }
+      const answers = all ? all.filter((m) => m && m.type === 'result' && ids && ids.has(m.id)) : [];
       // An answer ends its request, held or not: a page that asked once isn't read twice for the rest of its life.
       for (const m of answers) ids.delete(m.id);
-      const held = answers.filter((m) => m.success && strategic(m.result) && !ready());
+      const held = answers.filter((m) => !ready(m.result));
       if (!held.length) return fn.call(this, ev);
       const rest = all.filter((m) => !held.includes(m));
       if (rest.length) fn.call(this, { data: JSON.stringify(rest.length === 1 ? rest[0] : rest), target: ev.target });
@@ -580,10 +619,10 @@
       const t0 = performance.now();
       const tick = () => {
         const waited = Math.round(performance.now() - t0);
-        const ok = ready();
+        const ok = held.every((m) => ready(m.result));
         if (!ok && waited < LIMIT_MS) { setTimeout(tick, 20); return; }
         // Timed out only when the check at the deadline isn't ready either: strings in by then went with the config.
-        // Out of time with a check that couldn't run, the hook is broken, and every strategy dashboard waits 5 s for
+        // Out of time with a check that couldn't run, the hook is broken, and every dashboard waits 5 s for
         // nothing; the device run fails on it (tools/vitro-parity/lib/confighold.mjs, #1874).
         window.__gwConfigHold = { ms: waited, timedOut: !ok, ...(!ok && broken ? { broken } : {}) };
         for (const m of held) fn.call(this, { data: JSON.stringify(m), target: ev.target });
@@ -600,6 +639,55 @@
     WS.prototype.removeEventListener = function (type, fn, opts) {
       return remove.call(this, type, (type === 'message' && wrapped.get(fn)) || fn, opts);
     };
+  })();`;
+  }
+
+  /**
+   * HA's Lights, Climate, Security and Maintenance panels make their view again when their strings arrive. `hui-view` then
+   * gives the new config to its layout element, `hui-sections-view`, whose code loads on demand (frontend 20261125.5:
+   * `_lazyCreate`). While that is on its way the element has no `setConfig`: the call throws after `hui-view` stored the
+   * config and before it made the new sections, so the cards of the first config, with no headings, stay for good (#5191,
+   * about 1 draw in 7 of `/light` on the emulator).
+   *
+   * So when the sections on screen were made from another config than the view's own, the view gets HA's own `ll-rebuild`,
+   * which makes them again. Only configs are compared, never what is drawn: a heading that is blank in the view's config
+   * leaves the page alone, and the probe's `missingStrategyText` fails it as ever. Seen on two looks in a row with the
+   * layout's code in, and once per page: what one rebuild doesn't repair stays. The page keeps
+   * `window.__gwPanelRebuild` (the probe's `panelRebuild`), which the run reports (tools/vitro-parity/lib/panelrebuild.mjs).
+   */
+  function rebuildStalePanel() {
+    return `(() => {
+    const panel = location.pathname.split('/')[1];
+    if (!['light', 'climate', 'security', 'maintenance'].includes(panel)) return;
+    const blank = (c) => !!c && ((c.type === 'heading' && !c.heading) || (Array.isArray(c.badges) && c.badges.some((b) => b && b.type === 'button' && !b.text))
+      || (Array.isArray(c.cards) && c.cards.some(blank)) || blank(c.card));
+    const textless = (part) => !!part && ((part.cards || []).some(blank) || (part.sections || []).some(textless));
+    // The panel's view with its config and the sections on screen, or null while the page isn't that far.
+    const look = () => {
+      const main = document.querySelector('home-assistant')?.shadowRoot?.querySelector('home-assistant-main');
+      const resolver = main?.shadowRoot?.querySelector('partial-panel-resolver');
+      const el = resolver?.querySelector('ha-panel-' + panel);
+      const view = el?.shadowRoot?.querySelector('hui-view');
+      const config = view?.lovelace?.config?.views?.[view.index];
+      const layout = view?._layoutElement;
+      if (!config || !Array.isArray(config.sections) || !layout || !Array.isArray(layout.sections)) return null;
+      if (view.lovelace !== el._lovelace || typeof layout.setConfig !== 'function') return null;
+      const stale = layout.sections.length !== config.sections.length || layout.sections.some((s, i) => s.config !== config.sections[i]);
+      return { config, layout, stale };
+    };
+    let seen = null;
+    const timer = setInterval(() => {
+      const at = look();
+      const sent = window.__gwPanelRebuild;
+      if (sent) {
+        if (at && !at.stale) { sent.repaired = true; clearInterval(timer); }
+        return;
+      }
+      if (!at || !at.stale || textless(at.config) || textless(at.config.sidebar)) { seen = null; return; }
+      if (seen !== at.config) { seen = at.config; return; }
+      window.__gwPanelRebuild = { panel, ms: Math.round(performance.now()), repaired: false };
+      at.layout.dispatchEvent(new CustomEvent('ll-rebuild'));
+    }, 250);
   })();`;
   }
 

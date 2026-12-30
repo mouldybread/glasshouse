@@ -24,22 +24,57 @@ interface ExactHeight {
      */
     val mainHeightPx: Int get() = -1
 
+    /**
+     * The whole-px height the view measured itself at as it worked [exactHeightPx] out, when the two can be a px or more
+     * apart; -1 otherwise, and while something stretches it. A stack rounds each card's edges, and is never shorter than its
+     * last card reaches: a title and a row of 103.2 and 184.55 px are 104 and 185, 289 px for 287.75, 0.4 px down (#3503).
+     */
+    val exactAtPx: Int get() = -1
+
+    /** False while the view knows before its measure that it will report no exact height: a graph without its lines yet. */
+    val willBeExact: Boolean get() = true
+
     companion object {
+        /** Whether [of] can give [view] an exact height once it's measured, as far as that's known before: through the same wrappers. */
+        fun expected(view: View): Boolean {
+            var v: View = view
+            while (true) {
+                if (v is CardSurface) {
+                    if (v.failure != null) return false
+                    if (v.entityNotFoundView != null) return true
+                }
+                if (v is ExactHeight) return v.willBeExact
+                val g = v as? ViewGroup ?: return false
+                if (g.childCount == 0) return true
+                if (g.childCount != 1 || g.getChildAt(0).visibility == View.GONE) return false
+                v = g.getChildAt(0)
+            }
+        }
+
         /**
          * [view]'s exact height, device px, for a [natural] measured height: an [ExactHeight]'s own, inside whole-px
          * wrappers that add only their paddings and margins (a card's visibility wrapper, its containment), when it's
-         * within a px of [natural]. NaN when the view reports none (or one a px or more off): the layout keeps main's
-         * whole px from it down (#3007: exactness only through a fully exact prefix). Layout only, no allocation.
+         * within a px of [natural], or [natural] is what it was worked out at ([exactAtPx]). NaN when the view reports none (or one a px or more off): the layout keeps main's
+         * whole px from it down (#3007: exactness only through a fully exact prefix), and for a card that failed: its own
+         * code never runs again. A card HA's warning stands in for has the warning's height, and an empty box (a layout
+         * card with no cards) its paddings' (#3496). Read once per measure of [view] ([HaGridLayout] keeps it), as a card may work it out here.
          */
         fun of(view: View, natural: Int): Double {
             var v: View = view
             var insets = 0
             while (true) {
+                if (v is CardSurface) {
+                    if (v.failure != null) return Double.NaN
+                    v.entityNotFoundView?.let { return of(it, natural - insets) + insets }
+                }
                 if (v is ExactHeight) {
-                    val exact = v.exactHeightPx.toDouble() + insets
-                    return if (abs(exact - natural) < 1.0) exact else Double.NaN
+                    // Less a float's own error: ten gauges of 296.05 px (296.04999f) came out a hair under HA's half px,
+                    // and everything under them a px high (#3496).
+                    val exact = ExactOrigin.whole(v.exactHeightPx.toDouble()) + insets
+                    return if (abs(exact - natural) < 1.0 || v.exactAtPx >= 0 && natural == v.exactAtPx + insets) exact else Double.NaN
                 }
                 val g = v as? ViewGroup ?: return Double.NaN
+                if (g.childCount == 0 && natural == insets + g.paddingTop + g.paddingBottom) return natural.toDouble()
                 if (g.childCount != 1) return Double.NaN
                 val c = g.getChildAt(0)
                 if (c.visibility == View.GONE) return Double.NaN
@@ -73,32 +108,58 @@ interface ExactHeight {
          * heights ([mainOf]). [fy] is the stack's own exact-top fraction ([ExactOrigin.ofY]): a stack card in a section
          * at 74.4 px rounds from 0.4 (#2475). Right after the stack's own layout: moves only, no layout, no allocation.
          */
-        fun stack(group: ViewGroup, fy: Float = 0f) {
+        fun stack(group: ViewGroup, fy: Float = 0f) = stackEach(group, fy, View::getTop) { c, by -> if (by != 0) c.offsetTopAndBottom(by) }
+
+        /** A column already read the heights while passing fractions down the stack. */
+        private fun columnParams(group: ViewGroup, child: View) =
+            if (group is CardColumn) child.layoutParams as? CardColumn.CardParams else null
+
+        private fun measured(group: ViewGroup, child: View): Double =
+            columnParams(group, child)?.exactHeight(child) ?: of(child, child.measuredHeight)
+
+        private fun mainMeasured(group: ViewGroup, child: View): Int =
+            columnParams(group, child)?.mainHeight(child) ?: mainOf(child, child.measuredHeight)
+
+        /** [stack], for a parent that lays its children out itself: each one's whole-px top ([topOf]), and how far from it [place] puts it. */
+        internal inline fun stackEach(group: ViewGroup, fy: Float, topOf: (View) -> Int, place: (View, Int) -> Unit) {
             var extra = 0.0
             var pastMain = 0
             var exactRun = true
             for (i in 0 until group.childCount) {
                 val c = group.getChildAt(i)
-                if (c.visibility == View.GONE) continue
-                val top = c.top
-                val exact = if (exactRun) of(c, c.measuredHeight) else Double.NaN
+                val params = columnParams(group, c)
+                if (c.visibility == View.GONE) {
+                    params?.forgetHeights()
+                    continue
+                }
+                val top = topOf(c)
+                val exact = if (exactRun) params?.exactHeight(c) ?: of(c, c.measuredHeight) else Double.NaN
                 if (exact.isNaN()) exactRun = false
                 val by = if (exactRun) ExactOrigin.snap(fy, top + extra) - top else -pastMain
-                if (by != 0) c.offsetTopAndBottom(by)
+                place(c, by)
                 if (exactRun) extra += exact - c.measuredHeight
-                pastMain += c.measuredHeight - mainOf(c, c.measuredHeight)
+                pastMain += c.measuredHeight - (params?.mainHeight(c) ?: mainOf(c, c.measuredHeight))
+                // LocalRelayout can change both heights without another column measure.
+                params?.forgetHeights()
             }
         }
 
         /**
-         * [giveFractionsY], and [measure] again after each change, until none changes: a child that reads its fraction as it
-         * measures (a Markdown card) can come back another height, which moves every child under it, so their fractions are
-         * given again, as [HaGridLayout] does its cells' (#3235 review). A change only moves what's under it, so it
-         * settles within a pass a child.
+         * [giveFractionsY], and [measure] again after each change that affects a child reading its fraction in measure
+         * ([readsFractionInMeasure]), until none changes: a child that reads its fraction as it measures (a Markdown
+         * card) can come back another height, which moves every child under it, so their fractions are given again, as
+         * [HaGridLayout] does its cells' (#3235 review). A change only moves what's under it, so it settles within a
+         * pass a child.
          */
-        inline fun settleFractionsY(group: ViewGroup, fy: Float = 0f, measure: () -> Unit) {
+        internal inline fun settleFractionsY(
+            group: ViewGroup,
+            fy: Float = 0f,
+            onLayOutAgain: (View) -> Unit = {},
+            onRemeasure: (View) -> Unit = {},
+            measure: () -> Unit,
+        ) {
             var passes = 0
-            while (giveFractionsY(group, fy)) {
+            while (giveFractionsY(group, fy, onLayOutAgain, onRemeasure)) {
                 measure()
                 if (++passes > group.childCount) break
             }
@@ -110,28 +171,40 @@ interface ExactHeight {
          * as [stack] places it, its whole-px top plus the fractions of the [ExactHeight]s above it, while every child up
          * to it reports one; 0 from the first that doesn't (main's whole px). [fy] is the stack's own fraction, added to
          * each: a stack card's cards at 74.4 px round from 0.4 (#2475), and past the exact run they keep it, as they'd
-         * read it from the cell over them. Whether any changed: a new one lays the child out again, and the stack measures
-         * again. Right after the stack's own measure, no allocation.
+         * read it from the cell over them. Returns whether any child whose fraction changed reads it as it measures
+         * ([readsFractionInMeasure]), marking each such child with [onRemeasure]; a child that reads it only in layout
+         * ([LaysOutFromOriginY]) and was already laid out is passed to [onLayOutAgain] so no extra measure runs.
+         * Right after the stack's own measure, no allocation.
          */
-        fun giveFractionsY(group: ViewGroup, fy: Float = 0f): Boolean {
+        internal inline fun giveFractionsY(
+            group: ViewGroup,
+            fy: Float = 0f,
+            onLayOutAgain: (View) -> Unit = {},
+            onRemeasure: (View) -> Unit = {},
+        ): Boolean {
             var extra = 0.0
             var exactRun = true
-            var changed = false
+            var remeasure = false
             for (i in 0 until group.childCount) {
                 val c = group.getChildAt(i)
                 if (c.visibility == View.GONE) continue
-                val exact = if (exactRun) of(c, c.measuredHeight) else Double.NaN
+                val exact = if (exactRun) measured(group, c) else Double.NaN
                 if (exact.isNaN()) exactRun = false
                 val f = ExactOrigin.fraction(fy + if (exactRun) extra else 0.0)
                 val p = c.layoutParams as? ExactOrigin.CarrierY
                 if (p != null && p.originFractionY != f) {
                     p.originFractionY = f
-                    ExactOrigin.relayoutY(c)
-                    changed = true
+                    val reads = ExactOrigin.relayoutY(c)
+                    if (readsFractionInMeasure(c)) {
+                        onRemeasure(c)
+                        remeasure = true
+                    } else if (reads && c.isLaidOut) {
+                        onLayOutAgain(c)
+                    }
                 }
                 if (exactRun) extra += exact - c.measuredHeight
             }
-            return changed
+            return remeasure
         }
 
         /**
@@ -148,9 +221,9 @@ interface ExactHeight {
             for (i in 0 until group.childCount) {
                 val c = group.getChildAt(i)
                 if (c.visibility == View.GONE) continue
-                pastMain += c.measuredHeight - mainOf(c, c.measuredHeight)
+                pastMain += c.measuredHeight - mainMeasured(group, c)
                 if (broken) continue
-                val exact = of(c, c.measuredHeight)
+                val exact = measured(group, c)
                 if (exact.isNaN()) {
                     broken = true
                     continue
@@ -185,6 +258,47 @@ interface ExactHeight {
                 if (c.visibility != View.GONE) past += c.measuredHeight - mainOf(c, c.measuredHeight)
             }
             return past
+        }
+    }
+}
+
+/**
+ * A card's height as its row measured it before stretching it: [px], main's ([ExactHeight.mainOf]) and the exact one
+ * ([ExactHeight.of], NaN when it reports none). Kept for each width and height spec until the card asks for a layout, as
+ * View keeps its measures: it answers one it had before from its cache, and what's in the card is then still as the
+ * stretch left it.
+ */
+internal class OwnHeight {
+    private class Reading(val width: Int, val heightSpec: Int, val px: Int, val main: Int, val exact: Double)
+
+    private val readings = ArrayList<Reading>(1)
+    private var now: Reading? = null
+    val px: Int get() = now?.px ?: 0
+    val main: Int get() = now?.main ?: 0
+    val exact: Double get() = now?.exact ?: Double.NaN
+
+    /** Whether nothing is kept for [card] at its own height, [w] px wide under [heightSpec]: [read] it after that measure only. */
+    fun stale(card: View, w: Int, heightSpec: Int): Boolean {
+        if (card.isLayoutRequested) readings.clear()
+        now = readings.firstOrNull { it.width == w && it.heightSpec == heightSpec }
+        return now == null
+    }
+
+    fun read(card: View, w: Int, heightSpec: Int) {
+        val px = card.measuredHeight
+        now = Reading(w, heightSpec, px, ExactHeight.mainOf(card, px), ExactHeight.of(card, px)).also { readings += it }
+    }
+
+    companion object {
+        /**
+         * The exact height of a row of [cards]: its tallest one's, and at least [least]. NaN when one that reports none, or
+         * a [least] that's only known to be about [leastPx], could be the tallest: none of the others is a px more.
+         */
+        fun tallest(cards: List<OwnHeight>, least: Double = 0.0, leastPx: Double = 0.0): Double {
+            var tallest = if (least.isNaN()) 0.0 else least
+            for (c in cards) if (!c.exact.isNaN() && c.exact > tallest) tallest = c.exact
+            if (least.isNaN() && tallest < leastPx + 1) return Double.NaN
+            return if (cards.any { it.exact.isNaN() && tallest < it.px + 1 }) Double.NaN else tallest
         }
     }
 }

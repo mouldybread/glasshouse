@@ -4,11 +4,13 @@
 
 package dev.glassworks.engine.vitro.cards
 
-import android.graphics.Rect
+import android.content.Context
+import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.text.SpannableString
 import android.text.Spanned
 import android.text.TextUtils
+import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -16,23 +18,30 @@ import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.widget.LinearLayout
 import android.widget.TextView
+import dev.glassworks.engine.vitro.data.EntityState
 import dev.glassworks.engine.vitro.data.HaText
 import dev.glassworks.engine.vitro.model.ActionConfig
 import dev.glassworks.engine.vitro.model.CardConfig
 import dev.glassworks.engine.vitro.model.EntityRowConfig
 import dev.glassworks.engine.vitro.model.RowStateColor
+import dev.glassworks.engine.vitro.model.defaultOn
+import dev.glassworks.engine.vitro.model.text
+import dev.glassworks.engine.vitro.ui.A11yRole
 import dev.glassworks.engine.vitro.ui.GeckoCutText
 import dev.glassworks.engine.vitro.ui.LaysOutFromOriginY
 import dev.glassworks.engine.vitro.ui.NativeCut
 import dev.glassworks.engine.vitro.ui.GeckoTextCut
 import dev.glassworks.engine.vitro.ui.ExactHeight
 import dev.glassworks.engine.vitro.ui.ExactOrigin
+import dev.glassworks.engine.vitro.ui.CardSpill
 import dev.glassworks.engine.vitro.ui.CardSurface
 import dev.glassworks.engine.vitro.ui.haWarningColor
 import dev.glassworks.engine.vitro.ui.setGuardedClickListener
 import dev.glassworks.engine.vitro.ui.showTimestampOr
+import dev.glassworks.engine.vitro.ui.LocalRelayout
 import dev.glassworks.engine.vitro.ui.MdiIconView
 import dev.glassworks.engine.vitro.ui.MdiIcons
+import dev.glassworks.engine.vitro.ui.VitroAccess
 import dev.glassworks.engine.vitro.ui.VitroCardContext
 import dev.glassworks.engine.vitro.ui.bindHoldAction
 import dev.glassworks.engine.vitro.ui.bindDoubleTapAction
@@ -44,22 +53,47 @@ import dev.glassworks.engine.vitro.ui.setCssLetterSpacing
 import dev.glassworks.engine.vitro.ui.cssTypeface
 import dev.glassworks.engine.vitro.ui.pageRtl
 import dev.glassworks.engine.vitro.ui.MirrorLinearLayout
+import dev.glassworks.engine.vitro.ui.showRelativeOr
+import dev.glassworks.engine.vitro.ui.StateDraws
 
 private const val GRID_BOTTOM_CSS = 4f
-private const val TITLE_SIZE_CSS = 24f
+
+/** `.entity`'s `margin-bottom`. */
+private const val ITEM_BOTTOM_CSS = 12f
 private const val TITLE_TOP_CSS = 20f
 private const val TITLE_LINE_HEIGHT = 1.2f
 
 /** Native HA `glance` card, in `hui-glance-card`'s order: name on top, icon in the middle, state at the bottom. */
-class GlanceCardView(ctx: VitroCardContext, config: CardConfig) : CardSurface(ctx), ExactHeight {
+class GlanceCardView(ctx: VitroCardContext, config: CardConfig) : CardSurface(ctx), ExactHeight, LaysOutFromOriginY {
+    // Null during the superclass constructor. Warnings can rewrap whole rows and stay outside run.
+    private var local: LocalRelayout? = LocalRelayout(this)
+
+    override fun requestLayout() {
+        if (local?.take() != true) super.requestLayout()
+    }
+
+    override fun measureCard(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        local?.onMeasure(widthMeasureSpec, heightMeasureSpec)
+        super.measureCard(widthMeasureSpec, heightMeasureSpec)
+    }
+
+    private val root = Content(ctx.context)
     private val grid: GlanceGrid
     private val titleText = config.title
     private val header: TextView?
-    private val titleBaselineAu: Int
+    private var titleBaselineAu = 0
     private var wrappedOffsetAu = 0
+
+    /** What the card's items do past its edge ([layoutCard]). */
+    private val spill by lazy(LazyThreadSafetyMode.NONE) { CardSpill(grid) }
 
     override val exactHeightPx: Float
         get() = paddingTop + grid.rowsEnd + GRID_BOTTOM_CSS * ctx.dp + paddingBottom
+
+    override fun onTitleFont() {
+        val title = header ?: return
+        titleBaselineAu = GeckoSnap.baselineInLine(title.paint, GeckoSnap.au(title.textSize * TITLE_LINE_HEIGHT, ctx.dp), ctx.dp)
+    }
 
     /**
      * hui-glance-card (frontend 20261028.5): ha-card's `.card-header` (20 / 16 / 24 px padding, a 24 px title on
@@ -68,33 +102,31 @@ class GlanceCardView(ctx: VitroCardContext, config: CardConfig) : CardSurface(ct
      * the state (as HA formats it, no tile extras) on 22.4 px. [GlanceGrid] puts each edge where the browser does.
      */
     init {
-        val root = LinearLayout(ctx.context).apply { orientation = LinearLayout.VERTICAL }
+        root.orientation = LinearLayout.VERTICAL
         // A word of the title wider than the card stays whole and runs past the title's box ([CssBlockText]).
         header = titleText?.let {
-            cssBlockText(ctx, TITLE_SIZE_CSS, ctx.theme.primaryTextColor).apply {
+            cssBlockText(ctx.headerText(), ctx.titleSize(), ctx.titleColor()).apply {
+                tag = CARD_TITLE
                 text = it
                 setCssLetterSpacing(-0.012f)
                 setPadding(ctx.px(16f), ctx.px(TITLE_TOP_CSS), ctx.px(16f), ctx.px(24f))
-                lineBox(ctx, this, TITLE_SIZE_CSS, TITLE_LINE_HEIGHT, gecko = true)
+                lineBox(ctx, this, ctx.titleSize(), TITLE_LINE_HEIGHT, gecko = true)
             }
         }
         if (header != null) {
-            val line = GeckoSnap.au(header.textSize * TITLE_LINE_HEIGHT, ctx.dp)
-            titleBaselineAu = GeckoSnap.baselineInLine(header.paint, line, ctx.dp)
+            onTitleFont()
             root.addView(header, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
-        } else {
-            titleBaselineAu = 0
         }
-        val showName = config.raw.optBoolean("show_name", true)
-        val showState = config.raw.optBoolean("show_state", true)
-        val showIcon = config.raw.optBoolean("show_icon", true)
+        val showName = config.raw.defaultOn("show_name")
+        val showState = config.raw.defaultOn("show_state")
+        val showIcon = config.raw.defaultOn("show_icon")
         // Where the grid starts in the browser, device px under the card's content top: under the header's exact
         // height (its lines are 28.8 px, scaled by the theme's font scale as [lineBox] scales them), or under the 16 px
         // `.no-header` padding.
         grid = GlanceGrid(ctx, showName, showIcon, showState) {
             if (header == null) 16f * ctx.dp else {
-                val line = TITLE_SIZE_CSS * TITLE_LINE_HEIGHT * ctx.theme.fontScale
-                (TITLE_TOP_CSS + 24f + line * header.lineCount.coerceAtLeast(1)) * ctx.dp
+                val line = ctx.titleSize() * TITLE_LINE_HEIGHT * ctx.theme.fontScale
+                (TITLE_TOP_CSS + 24f + if (titleText.orEmpty().collapses()) 0f else line * header.lineCount.coerceAtLeast(1)) * ctx.dp
             }
         }.apply {
             orientation = LinearLayout.VERTICAL
@@ -109,17 +141,14 @@ class GlanceCardView(ctx: VitroCardContext, config: CardConfig) : CardSurface(ct
         // which colors only lights by default. An entity's own color takes precedence over the card's.
         val cardColor = EntityRowConfig.explicitStateColor(config.raw) ?: RowStateColor.STATE
         val entities = config.entities().filter { it.isEntity }
-        val cols = config.raw.optInt("columns", minOf(entities.size.coerceAtLeast(1), 5)).coerceIn(1, 6)
+        val cols = config.raw.optInt("columns", minOf(entities.size.coerceAtLeast(1), 5)).coerceAtLeast(1)
 
+        grid.columns = cols
         entities.chunked(cols).forEach { chunk ->
-            // `.entities` is a flex row: from the right in a right-to-left page (#3104).
-            val row = MirrorLinearLayout(ctx.context).apply {
-                orientation = LinearLayout.HORIZONTAL
-                weightSum = cols.toFloat()
-                clipChildren = false
-            }
+            val row = grid.addRow()
             for (e in chunk) {
-                val cell = LinearLayout(ctx.context).apply {
+                val icon = MdiIconView(ctx.context)
+                val cell = GlanceItem(ctx, icon).apply {
                     orientation = LinearLayout.VERTICAL
                     gravity = Gravity.CENTER_HORIZONTAL
                     setPadding(ctx.px(4f), 0, ctx.px(4f), 0)
@@ -131,7 +160,6 @@ class GlanceCardView(ctx: VitroCardContext, config: CardConfig) : CardSurface(ct
                     isClickable = true
                     applyHaRipple(this, 8f * ctx.dp, ctx.theme.dark)
                 }
-                val icon = MdiIconView(ctx.context)
                 val name = GlanceLine(ctx)
                 val state = GlanceLine(ctx)
                 val line = name.lineHeightPx.roundToInt()
@@ -146,25 +174,38 @@ class GlanceCardView(ctx: VitroCardContext, config: CardConfig) : CardSurface(ct
                     ctx.performAction(e.tapAction ?: ActionConfig("more-info"), e.entity)
                 }
                 cell.bindHoldAction(ctx, e.holdAction ?: ActionConfig("more-info"), e.entity)
+                // Without its name on screen an item has no text, or its state alone: TalkBack is told both, as they are when
+                // it asks. An item that shows its name is read from its texts.
+                if (!showName) VitroAccess.role(cell, A11yRole.BUTTON, name = {
+                    listOfNotNull(name.text, state.text.takeIf { showState && !e.hidesState }).filter { it.isNotBlank() }.joinToString(", ")
+                })
                 cell.bindDoubleTapAction(ctx, e.doubleTapAction, e.entity)
-                val cellLp = LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { bottomMargin = ctx.px(12f) }
-                val glanceCell = GlanceGrid.Cell(cellLp, name.takeIf { showName }, icon.takeIf { showIcon }, state.takeIf { showState })
+                val cellLp = LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { bottomMargin = ctx.px(ITEM_BOTTOM_CSS) }
+                val glanceCell = GlanceGrid.Cell(cellLp, name.takeIf { showName }, icon.takeIf { showIcon }, state.takeIf { showState }, !e.hidesState)
+                if (e.hidesState) state.visibility = View.GONE
                 grid.cells += glanceCell
                 val cellRipple = cell.background
-                var warned = false
+                fun warning() = ctx.colorOverride("warning-color") ?: haWarningColor(ctx)
+                fun updateColors() {
+                    // The positioned .warning::before also covers the text (#4408).
+                    val ink = if (glanceCell.warned) {
+                        val tint = warning()
+                        (cell.background as GradientDrawable).setColor(inkOpacity(tint, 0.12f))
+                        ButtonCardColors.mixColors(ctx.cardInk, tint or Color.BLACK, 12f * Color.alpha(tint) / 255f)
+                    } else ctx.cardInk
+                    name.setTextColor(ink)
+                    state.setTextColor(ink)
+                }
+                ctx.onColors(cell) { updateColors() }
                 // The cell's tap and hold as built, put aside while it warns and given back as they were.
                 var actionsAside: Pair<Boolean, Boolean>? = null
-                /**
-                 * hui-glance-card's `.entity.warning` while the entity doesn't exist: no action, 8 px all round, 2 px
-                 * in from its column (`margin: 0 2px`, none below), `--warning-color` at 12% behind it (4 px corners),
-                 * centered in its row (`.entities { align-items: center }`); "Entity not found" for the name,
-                 * hui-warning-element's 24 px icon (measured on HA's render: its 8 px padding adds no height there) and
-                 * the entity id for the state. Back to the entity once it exists.
-                 */
+                // hui-glance-card's .entity.warning centers the missing entity in its row and disables actions.
+                // hui-warning-element's 8 px padding adds no height to its 24 px icon on HA's page.
                 fun warn(missing: Boolean) {
-                    if (missing == warned) return
-                    warned = missing
+                    if (missing == glanceCell.warned) return
                     glanceCell.warned = missing
+                    // A warning says its entity id whatever the entity's own `show_state`.
+                    if (e.hidesState) state.visibility = if (missing) View.VISIBLE else View.GONE
                     if (missing) {
                         actionsAside = cell.isClickable to cell.isLongClickable
                         cell.isClickable = false
@@ -173,10 +214,8 @@ class GlanceCardView(ctx: VitroCardContext, config: CardConfig) : CardSurface(ct
                         actionsAside?.let { (tap, hold) -> cell.isClickable = tap; cell.isLongClickable = hold }
                         actionsAside = null
                     }
-                    cell.background = if (missing) GradientDrawable().apply {
-                        cornerRadius = 4f * ctx.dp
-                        setColor(withAlpha(haWarningColor(ctx), 0.12f))
-                    } else cellRipple
+                    cell.background = if (missing) GradientDrawable().apply { cornerRadius = 4f * ctx.dp } else cellRipple
+                    updateColors()
                     if (missing) cell.setPadding(ctx.px(8f), ctx.px(8f), ctx.px(8f), ctx.px(8f)) else cell.setPadding(ctx.px(4f), 0, ctx.px(4f), 0)
                     cellLp.leftMargin = if (missing) ctx.px(2f) else 0
                     cellLp.rightMargin = cellLp.leftMargin
@@ -190,35 +229,66 @@ class GlanceCardView(ctx: VitroCardContext, config: CardConfig) : CardSurface(ct
                         icon.layoutParams = lp
                     }
                 }
+                // `image`: state-badge's `overrideImage`, over the entity's own picture and any icon.
+                val own = e.raw?.text("image")
                 val color = e.stateColor ?: cardColor
-                observe(e.entity) { s ->
+                // hui-glance-card: a timestamp state through hui-timestamp-display ("In 3 hours"), else with
+                // `show_last_changed` how long ago the state changed.
+                val since: (EntityState, Long) -> String? = { s, now ->
+                    s.timestampDisplay(now, e.timeFormat) ?: if (e.lastChanged) s.relativeLastChanged(now / 1000.0) else null
+                }
+                fun tintOf(s: EntityState?) = HaStateColor.badge(ctx, s, color) {
+                    stateColorBrightness(s, HaStateColor.icon(ctx, s, hvacOverRgb = true))
+                }
+                ctx.onColors(icon) { icon.tintColor = if (glanceCell.warned) warning() else tintOf(ctx.store[e.entity]) }
+                observe(e.entity, { StateDraws.mayWait(config) }) { s ->
                     warn(s == null && ctx.store.isMissing(e.entity))
-                    if (warned) {
-                        icon.setIcon("mdi:alert-outline", haWarningColor(ctx))
+                    if (glanceCell.warned) {
+                        cell.setPicture(null, e.entity)
+                        icon.setIcon("mdi:alert-outline", warning())
                         name.setTextIfChanged(HaText.ui("ui.card.common.entity_not_found"))
                         ctx.showTimestampOr(state, null, e.entity)
                         return@observe
                     }
-                    val tint = HaStateColor.badge(ctx, s, color) {
-                        stateColorBrightness(s, HaStateColor.icon(ctx, s, hvacOverRgb = true))
+                    checkNotNull(local).run {
+                        // Set with a picture too, which it shows until one comes.
+                        icon.setIcon(MdiIcons.resolveIconName(e.icon, s), tintOf(s))
+                        if (showIcon) cell.setPicture(own ?: EntityRowSupport.rowPictureUrl(e, s), e.entity)
+                        val label = e.nameFor(s) ?: s?.displayName ?: e.entity
+                        // A fixed-height line: new text never lays the card out, but setting the same one builds its layout again.
+                        name.setTextIfChanged(label)
+                        ctx.showRelativeOr(state, s, s?.plainState() ?: "…", since)
                     }
-                    icon.setIcon(MdiIcons.resolveIconName(e.icon, s), tint)
-                    val label = e.nameFor(s) ?: s?.displayName ?: e.entity
-                    // A fixed-height line: new text never lays the card out, but setting the same one builds its layout again.
-                    name.setTextIfChanged(label)
-                    // hui-glance-card: a timestamp state through hui-timestamp-display ("In 3 hours").
-                    ctx.showTimestampOr(state, s, s?.plainState() ?: "…")
                 }
                 row.addView(cell, cellLp)
             }
-            grid.addView(row, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         }
         addView(root, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
     }
 
+    /** The title and the items, each as tall as it is by itself, also in a card with less room (a section's `rows`). */
+    private class Content(context: Context) : LinearLayout(context) {
+        override fun measureChildWithMargins(child: View, parentWidthMeasureSpec: Int, widthUsed: Int, parentHeightMeasureSpec: Int, heightUsed: Int) =
+            super.measureChildWithMargins(child, parentWidthMeasureSpec, widthUsed, View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED), heightUsed)
+    }
+
     override fun layoutCard(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
         super.layoutCard(changed, left, top, right, bottom)
-        val title = header ?: return
+        snapTitle()
+        // `ha-card` has no `overflow: hidden`: in a card lower than its title and items they run on past its edge, under
+        // the card after it (#4235). Only then: a card that spills has no layer of its own to scroll with.
+        val drawn = root.top + grid.bottom - ctx.px(GRID_BOTTOM_CSS) - ctx.px(ITEM_BOTTOM_CSS)
+        if (drawn > height - paddingBottom) spill.spill() else spill.unspill()
+    }
+
+    /** The title reads the fraction as well as the items: a stack's new one can move it with nothing else changed. */
+    override fun layOutFromOriginY() {
+        snapTitle()
+        grid.layOutFromOriginY()
+    }
+
+    private fun snapTitle() {
+        val title = header?.takeUnless { titleText.orEmpty().collapses() } ?: return
         val dp = ctx.dp
         val start = GeckoSnap.au(ExactOrigin.ofY(this) + TITLE_TOP_CSS * dp, dp)
         if (title.lineCount == 1) {
@@ -247,6 +317,9 @@ class GlanceCardView(ctx: VitroCardContext, config: CardConfig) : CardSurface(ct
         // setText can discard the layout. Refit it at the offered width, even when a long word
         // made the previous view wider than its parent.
         fun fixed(px: Int) = View.MeasureSpec.makeMeasureSpec(px, View.MeasureSpec.EXACTLY)
+        // The same size as at the last fraction, and a text as tall asks for no layout: Android would answer from its
+        // measure cache, and the title keep neither its breaks nor its direction mark (#3487).
+        title.forceLayout()
         title.measure(fixed((title.parent as View).width), fixed(title.height))
     }
 }
@@ -264,17 +337,70 @@ internal class GlanceGrid(
     private val showState: Boolean,
     private val start: () -> Float,
 ) : LinearLayout(ctx.context), LaysOutFromOriginY {
-    /** One item: its layout params in its row, and the views it shows. A [warned] item lays itself out. */
-    class Cell(val lp: LinearLayout.LayoutParams, val name: GlanceLine?, val icon: View?, val state: GlanceLine?) {
+    /**
+     * One item: its layout params in its row, and the views it shows; its [state] only as a warning unless it's [stated]. A
+     * [warned] item lays itself out.
+     */
+    class Cell(val lp: LinearLayout.LayoutParams, val name: GlanceLine?, val icon: View?, val state: GlanceLine?, private val stated: Boolean = true) {
         var warned = false
         var nameTop = 0f
         var iconTop = 0f
         var stateTop = 0f
-        /** The item's share of its row (`calc(100% / columns)`), which [lp] gives up while a warning in the row sets exact widths. */
-        val weight = lp.weight
+        val showsState: Boolean get() = state != null && (stated || warned)
+        /**
+         * The columns the item takes of its row, which [lp] gives up while a warning in the row sets exact widths: one
+         * (`calc(100% / columns)`), or more where a column is narrower than the item's own padding ([wrapRows]).
+         */
+        var weight = lp.weight
+
+        /** The item's view, null when it shows no line at all. */
+        val view: View? get() = (name ?: icon ?: state)?.parent as? View
     }
 
     val cells = ArrayList<Cell>()
+
+    /** The card's `columns`. */
+    var columns = 1
+
+    /** Another row of `.entities`, a flex row: from the right in a right-to-left page (#3104). */
+    fun addRow(): LinearLayout = MirrorLinearLayout(ctx.context).also { row ->
+        row.orientation = HORIZONTAL
+        row.weightSum = columns.toFloat()
+        row.clipChildren = false
+        addView(row, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+    }
+
+    /**
+     * `.entities { flex-wrap: wrap }`: an `.entity` is `border-box`, so in a very narrow card, where a column is less than its
+     * 4 px of padding on both sides, it's those 8 px wide, and as many go on a line as fit (#3712). A warning's own are 16, and
+     * 2 px of margin on each side.
+     */
+    private fun wrapRows(rowWidth: Int) {
+        val column = maxOf(rowWidth, 1).toFloat() / columns
+        val lines = ArrayList<MutableList<View>>()
+        var free = 0f
+        for (c in cells) {
+            val view = c.view ?: return
+            val width = maxOf(column, (if (c.warned) 20f else 8f) * ctx.dp)
+            val weight = if (width == column) 1f else width / column
+            if (c.weight != weight) {
+                c.weight = weight
+                if (c.lp.weight != 0f) c.lp.weight = weight
+            }
+            if (lines.isEmpty() || width > free + 0.01f) {
+                lines += ArrayList<View>()
+                free = maxOf(rowWidth, 1).toFloat()
+            }
+            lines.last() += view
+            free -= width
+        }
+        if (lines.size == childCount && lines.indices.all { (getChildAt(it) as ViewGroup).childCount == lines[it].size }) return
+        for (r in 0 until childCount) (getChildAt(r) as ViewGroup).removeAllViews()
+        while (childCount > lines.size) removeViewAt(childCount - 1)
+        while (childCount < lines.size) addRow()
+        for ((r, line) in lines.withIndex()) for (view in line) (getChildAt(r) as ViewGroup).addView(view)
+    }
+
     var rowsEnd = Float.NaN
         private set
 
@@ -285,6 +411,7 @@ internal class GlanceGrid(
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         if (MeasureSpec.getMode(widthMeasureSpec) != MeasureSpec.UNSPECIFIED) {
             columnPasses++
+            wrapRows(MeasureSpec.getSize(widthMeasureSpec) - paddingLeft - paddingRight)
             columns(MeasureSpec.getSize(widthMeasureSpec) - paddingLeft - paddingRight)
         }
         place()
@@ -486,19 +613,15 @@ internal class GlanceGrid(
         for (r in 0 until childCount) {
             val row = getChildAt(r) as? ViewGroup ?: continue
             val rowCells = cells.filter { c -> (c.name ?: c.icon ?: c.state)?.parent?.parent === row }
-            // The item's edges, top to bottom: the name's line, the badge's 8 px margin and 8 px inside it, the 24 px
-            // icon, the same under it, the state's line and the item's 12 px margin.
-            val nameEnd = y + if (showName) line else 0f
-            val iconTop = nameEnd + if (showIcon) 16f * dp else 0f
-            val iconEnd = iconTop + if (showIcon) 24f * dp else 0f
-            val badgeEnd = iconEnd + if (showIcon) 16f * dp else 0f
-            val stateEnd = badgeEnd + if (showState) line else 0f
-            val end = stateEnd + 12f * dp
             fun px(f: Float) = Math.round(f)
+            // An item: the name's line, the badge's 8 px margin and 8 px inside it, the 24 px icon, the same under it, the
+            // state's line and the item's 12 px margin.
+            fun height(c: Cell) = (if (showName) line else 0f) + (if (showIcon) 56f * dp else 0f) + (if (c.showsState) line else 0f) + 12f * dp
             // A warning item: 8 px round its name, its 24 px icon and its entity id ([c]'s lines are those the card shows).
             val warnedHeight = 2 * 8f * dp + (if (showName) line else 0f) + (if (showIcon) 24f * dp else 0f) + (if (showState) line else 0f)
-            // The row is as tall as its tallest item, a warning's margin-box being its own height.
-            val rowHeight = if (rowCells.any { !it.warned }) end - y else warnedHeight
+            // The row is as tall as its tallest item, a warning's margin-box being its own height, and the others are
+            // centered in it (`.entities { align-items: center }`): one without its state sits half a line lower.
+            val rowHeight = rowCells.maxOfOrNull { if (it.warned) warnedHeight else height(it) } ?: warnedHeight
             for (c in rowCells) {
                 if (c.warned) {
                     // A warning lays itself out (8 px all round, centered in its row): the same lines however it came
@@ -519,13 +642,21 @@ internal class GlanceGrid(
                     (c.state?.layoutParams as? LinearLayout.LayoutParams)?.height = px(warnStateEnd) - px(warnIconEnd)
                     continue
                 }
-                (c.name?.layoutParams as? LinearLayout.LayoutParams)?.height = px(nameEnd) - px(y)
+                val top = y + (rowHeight - height(c)) / 2f
+                val nameEnd = top + if (showName) line else 0f
+                val iconTop = nameEnd + if (showIcon) 16f * dp else 0f
+                val iconEnd = iconTop + if (showIcon) 24f * dp else 0f
+                val badgeEnd = iconEnd + if (showIcon) 16f * dp else 0f
+                val stateEnd = badgeEnd + if (c.showsState) line else 0f
+                val end = stateEnd + 12f * dp
+                c.lp.topMargin = px(top) - px(y)
+                (c.name?.layoutParams as? LinearLayout.LayoutParams)?.height = px(nameEnd) - px(top)
                 (c.icon?.layoutParams as? LinearLayout.LayoutParams)?.let {
                     it.topMargin = px(iconTop) - px(nameEnd)
                     it.height = px(iconEnd) - px(iconTop)
                     it.bottomMargin = px(badgeEnd) - px(iconEnd)
                 }
-                c.nameTop = y
+                c.nameTop = top
                 c.iconTop = iconTop
                 c.stateTop = badgeEnd
                 (c.state?.layoutParams as? LinearLayout.LayoutParams)?.height = px(stateEnd) - px(badgeEnd)
@@ -554,8 +685,8 @@ internal class GlanceLine(ctx: VitroCardContext) : GeckoCutText(ctx.context) {
         // A name and a state take the page's paragraph: "C° 21.4" in a right-to-left page.
         pageParagraph = true
         val scaled = ctx.scaledSp(14f)
-        textSize = scaled
-        setTextColor(ctx.theme.primaryTextColor)
+        setTextSize(TypedValue.COMPLEX_UNIT_DIP, scaled)
+        setTextColor(ctx.cardInk)
         cssTypeface = VitroFonts.typeface(ctx.context, Inter.REGULAR, scaled)
         includeFontPadding = false
         // GeckoView sets these lines without Roboto's "ff" and "ffi" ligatures though the card gives them no letter
@@ -568,7 +699,11 @@ internal class GlanceLine(ctx: VitroCardContext) : GeckoCutText(ctx.context) {
     }
 
     // Reserve the same scaled line box used to compute the baseline, down to Gecko's app unit.
-    val lineHeightPx = GeckoSnap.lineAu(paint, ctx.dp).toFloat() / GeckoSnap.perPx(ctx.dp)
+    val lineHeightPx = if (ctx.scope.normalLines) {
+        paint.fontMetrics.let { CssLineBoxSpan.normalLine(-it.ascent, it.descent, paint.textSize, paint.typeface)[0] }
+    } else {
+        GeckoSnap.lineAu(paint, ctx.dp).toFloat() / GeckoSnap.perPx(ctx.dp)
+    }
 
     private fun squeeze(on: Boolean) {
         squeezed = on
@@ -636,7 +771,7 @@ internal object GlanceCardSpec : CardSpec(
     type = "glance",
     build = { GlanceCardView(ctx, card) },
     masonry = MasonrySize.Static {
-        val lines = listOf("show_icon", "show_name", "show_state").count { raw.optBoolean(it, true) }
+        val lines = listOf("show_icon", "show_name", "show_state").count { raw.defaultOn(it) }
         val rows = Math.ceil(card.entities().size / raw.optInt("columns", 5).coerceAtLeast(1).toDouble()).toInt()
         (if (titled()) 2 else 0) + lines * rows
     },

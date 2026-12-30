@@ -1,3 +1,7 @@
+/* This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+
 package dev.glassworks.auth
 
 import dev.glassworks.net.HappyEyeballs
@@ -10,6 +14,8 @@ interface HaSocket {
     /** The next text message, or null when the connection closed. */
     fun receive(): String?
     fun close()
+    /** Known to be closed, by either side: a write that fails now is no news. */
+    val isClosed: Boolean get() = false
 }
 
 object HaWebSocket {

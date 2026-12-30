@@ -34,17 +34,19 @@ class ModCardView(
     /** The wrapped child card view, or an empty view when `card` is missing (HA renders an empty transparent `<ha-card modcard>`). */
     val child: View
 
-    override val defaultCardModCss: String get() = NO_STYLE
+    /** Its own comes first: the same `<style>` holds both. */
+    override fun withOwnCss(style: String?): String = if (style == null) NO_STYLE else "$NO_STYLE\n$style"
 
     init {
         // HA's ha-card has no `overflow: hidden`; children painting past their slot aren't clipped by the wrapper.
         clipChildren = false
         clipToPadding = false
-        // Start at NO_STYLE immediately (even standalone or before a templated card_mod resolves).
-        applyStyleCss(NO_STYLE)
         // Without `card:`, mod-card calls createCardElement(undefined), which throws before assigning `this.card`,
         // leaving an empty transparent `<ha-card modcard>` that draws nothing.
         child = config.childCards.firstOrNull()?.let(build) ?: EmptyCardView(ctx.context)
+        // Build the child while it can still inherit the wrapper's color. The base style clears it
+        // until the builder applies the full card_mod (or its template resolves).
+        applyStyleCss(NO_STYLE)
         addView(child, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
     }
 

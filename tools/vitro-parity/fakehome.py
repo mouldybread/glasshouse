@@ -10,9 +10,10 @@ HTTP on 127.0.0.1:
                             corpus's fixtures/ folder is (served at /local/vitro-harness-fixtures/). Answers {"now", "release", "ha"}:
                             the HA release this fake serves (#2882)
   POST /vitro-parity/transition {"states": {entity_id: state | null}}: a transition case's change, pushed to the page
-  POST /vitro-parity/case   {"id", "fixture", "resources"?}: the case whose fixture the home serves from now on (its
-                            states, registries, history, statistics, to-do items, logbook, forecast, calendar events),
-                            and its own stylesheets (device.mjs: a screen's `resources`, `type: css` files under
+  POST /vitro-parity/case   {"id", "fixture", "resources"?, "themes"?}: the case whose fixture the home serves from now
+                            on (its states, registries, history, statistics, to-do items, logbook, forecast, calendar
+                            events), its own theme (`themes`: {name: variables}, lib/batches.mjs caseTheme), one of HA's
+                            themes beside the shared ones until the next case (#3438), and its own stylesheets (device.mjs: a screen's `resources`, `type: css` files under
                             /local/vitro-harness-fixtures/), listed after the cards' as Lovelace resources until the
                             next case; the host capture adds them to its page itself and sends none
   POST /vitro-parity/held   {"now"}: the instant (ms) the device run holds the current screen's clocks at, or null
@@ -38,6 +39,7 @@ runs: a number is seconds from now (`-3600`), a string "@<spec>" (in an attribut
 time ("@-2h", "@+30m", "@-1d"), a local date ("@D+1"), or a local date and time ("@D+1 14:30"). See
 tools/vitro-parity/README.md.
 """
+import ast
 import datetime
 import hashlib
 import json
@@ -54,6 +56,7 @@ import dashboards as _clarity  # noqa: E402
 import cards as _cards  # noqa: E402
 import frontend_pin as _frontend  # noqa: E402  (the harness's frontend pin, not Clarity's)
 import oracle_patches  # noqa: E402
+import svg_still as _svg_still  # noqa: E402
 
 DASHBOARD = "vitro-harness"
 # The HA core release whose frontend the harness serves (frontend_pin.py, GW_VITRO_PARITY_HA): what the fake reports
@@ -70,7 +73,7 @@ CARDS = _cards.load()
 # The home's shared inputs (POST /vitro-parity/home) and the current case (POST /vitro-parity/case).
 HOME = {"now": 1794500880.0, "config": {}, "themes": {"themes": {}, "default_theme": "default", "default_dark_theme": None},
         "user": {"id": "parity-user", "name": "Parity"}, "fixtures_dir": None, "dashboard": {"views": []}}
-CASE = {"id": None, "fixture": {}, "resources": []}
+CASE = {"id": None, "fixture": {}, "resources": [], "themes": {}}
 FAKE_BRANDS_TOKEN = "fixture"  # nosec B105 - Test-only marker shared with the fake brands proxy, not a credential.
 # The instant (ms) the device run holds the current screen's clocks at (POST /vitro-parity/held), or None.
 HELD = {"now": None}
@@ -174,15 +177,15 @@ def fixture():
 
 
 def case_resources(items):
-    """A case's own stylesheets as HA's `lovelace/resources` lists them (`{id, type, url}`): only `type: css` files
-    under FIXTURE_PREFIX, with no query and no step out of it (lib/fixtures.mjs checks the corpus the same way)."""
+    """A case's own stylesheets and scripts as HA's `lovelace/resources` lists them (`{id, type, url}`): only `type: css`
+    files and `type: module` ones (`.js`, #3350) under FIXTURE_PREFIX, with no query and no step out of it (lib/fixtures.mjs checks the corpus the same way)."""
     out = []
     for i, r in enumerate(items or []):
         url = r.get("url") if isinstance(r, dict) else None
         rest = url[len(FIXTURE_PREFIX):] if isinstance(url, str) and url.startswith(FIXTURE_PREFIX) else ""
-        if not isinstance(r, dict) or r.get("type") != "css" or not rest or any(c in url for c in "?#%\\") or any(p in ("", ".", "..") for p in rest.split("/")):
-            raise ValueError(f"a case resource is a type: css file under {FIXTURE_PREFIX}, not {r!r}")
-        out.append({"id": f"vitro-parity-case-{i}", "type": "css", "url": url})
+        if not isinstance(r, dict) or r.get("type") not in ("css", "module") or (r["type"] == "module") != rest.endswith(".js") or not rest or any(c in url for c in "?#%\\") or any(p in ("", ".", "..") for p in rest.split("/")):
+            raise ValueError(f"a case resource is a type: css file or a type: module .js file under {FIXTURE_PREFIX}, not {r!r}")
+        out.append({"id": f"vitro-parity-case-{i}", "type": r["type"], "url": url})
     return out
 
 
@@ -218,7 +221,7 @@ def states():
 
 def transition(changes, hub):
     """A transition case's change (its `transition.states`): each entity id to its new state as a fixture writes
-    one, or None to remove it. Applied to the served states and pushed to every subscribe_entities subscriber as HA
+    one, or None to remove it. Applied to the served states and pushed to matching subscribe_entities subscribers as HA
     does: a changed or added entity in full (`a`), a removed one by id (`r`); then each open subscribe_condition is
     checked again and told when its answer changed."""
     import fakeha
@@ -237,17 +240,20 @@ def transition(changes, hub):
             added[eid] = fakeha.compressed(hub.states[eid])
         conns = list(hub.conns)
         after = {e: dict(s) for e, s in hub.states.items()}
-    event = {}
-    if added:
-        event["a"] = added
-    if removed:
-        event["r"] = removed
-    for c in conns:
-        for mid in list(c.entity_subs):
-            try:
-                c.event(mid, event)
-            except OSError:
-                pass
+        for c in conns:
+            for mid, wanted in c.entity_subs.items():
+                additions = fakeha.selected_entities(added, wanted)
+                removals = [eid for eid in removed if not wanted or eid in wanted]
+                event = {}
+                if additions:
+                    event["a"] = additions
+                if removals:
+                    event["r"] = removals
+                if event:
+                    try:
+                        c.event(mid, event)
+                    except OSError:
+                        pass
     # Core re-checks every subscribed condition on the change (handle_subscribe_condition), after the state event.
     recheck_conditions(conns, after)
     return {"added": sorted(added), "removed": removed}
@@ -329,6 +335,25 @@ def panels():
                       "url_path": "history", "require_admin": False, "config_panel_domain": None}
     out["logbook"] = {"component_name": "logbook", "icon": "mdi:format-list-bulleted", "title": "logbook", "config": None,
                       "url_path": "logbook", "require_admin": False, "config_panel_domain": None}
+    # HA's energy dashboard, in a home that has its energy set up (`energy-distribution`'s `link_dashboard` asks for it).
+    if fixture().get("energy_prefs") is not None:
+        out["energy"] = {"component_name": "energy", "icon": "mdi:lightning-bolt", "title": "energy", "config": None,
+                         "url_path": "energy", "require_admin": False, "config_panel_domain": None}
+    extra_panels = {
+        "todo": {"component_name": "todo", "icon": "mdi:clipboard-list", "title": "todo", "config": None,
+                 "url_path": "todo", "require_admin": False, "config_panel_domain": None},
+        "light": {"component_name": "light", "icon": "mdi:lamps", "title": "light", "config": None,
+                  "url_path": "light", "require_admin": False, "config_panel_domain": None},
+        "climate": {"component_name": "climate", "icon": "mdi:home-thermometer", "title": "climate", "config": None,
+                    "url_path": "climate", "require_admin": False, "config_panel_domain": None},
+        "maintenance": {"component_name": "maintenance", "icon": "mdi:wrench", "title": "maintenance", "config": None,
+                        "url_path": "maintenance", "require_admin": False, "config_panel_domain": None},
+        "security": {"component_name": "security", "icon": "mdi:security", "title": "security", "config": None,
+                     "url_path": "security", "require_admin": False, "config_panel_domain": None},
+    }
+    for name in fixture().get("panels") or ():
+        if name in extra_panels:
+            out[name] = dict(extra_panels[name])
     return out
 
 
@@ -384,6 +409,23 @@ def registry_full():
                     "options": e.get("op") or {}, "original_name": e.get("en"), "platform": e.get("pl"),
                     "translation_key": e.get("tk"), "unique_id": eid.removeprefix("script.")})
     return out
+
+
+def registry_extended():
+    """The entries as `config/entity_registry/get` and `get_entries` answer them (core's RegistryEntry.extended_dict), by
+    entity: registry_full()'s, which is also all that `list` has (as_partial_dict), and what only these two add. An
+    integration registers its entity's device class, so `original_device_class` is the fixture entry's own, else the
+    state's `device_class`; `device_class` is one the user set, which only a fixture entry can name."""
+    given = {e["ei"]: e for e in fixture().get("entities") or []}
+    states = fixture().get("states") or {}
+
+    def original(eid):
+        if "original_device_class" in given[eid]:
+            return given[eid]["original_device_class"]
+        return ((states.get(eid) or {}).get("attributes") or {}).get("device_class")
+
+    return {e["entity_id"]: dict(e, aliases=[], capabilities=None, device_class=given[e["entity_id"]].get("device_class"),
+                                 original_device_class=original(e["entity_id"]), original_icon=None) for e in registry_full()}
 
 
 def devices():
@@ -591,7 +633,9 @@ def history(entity_ids, start, end, no_attributes=True, minimal=True):
         # One timeline: the live state comes from the series too (states()), so the series is the history as it is.
         # Without a series, the history is the current state from its last change (or the window's start).
         if s:
-            pts = s.changes_between(t0, t1)
+            # `"kept": "-3d"`: the recorder has purged the states before that, and only the statistics go back further.
+            since = max(t0, at(s.spec["kept"])) if s.spec.get("kept") else t0
+            pts = s.changes_between(since, t1) if since <= t1 else []
         elif cur and cur["last_changed"] <= t1:
             pts = [(max(cur["last_changed"], t0), cur["state"])]
         else:
@@ -664,6 +708,7 @@ def _meta(eid):
         return None
     unit = a.get("unit_of_measurement")
     unit_class = {"temperature": "temperature", "pressure": "pressure", "energy": "energy", "power": "power",
+                  "gas": "volume", "water": "volume",
                   "humidity": None, "carbon_dioxide": None}.get(a.get("device_class"))
     has_mean = sc == "measurement"
     return {"statistic_id": eid, "display_unit_of_measurement": unit, "has_mean": has_mean, "mean_type": 1 if has_mean else 0,
@@ -685,24 +730,34 @@ def _held(s, b, e):
     return [(t, float(v), w) for t, v, w in spans if v is not None and _num(v)]
 
 
+def _month(t, n):
+    """The start, in the home's time zone, of the month [n] after the one t is in."""
+    d = datetime.datetime.fromtimestamp(t, tz())
+    m = d.year * 12 + d.month - 1 + n
+    return datetime.datetime(m // 12, m % 12 + 1, 1, tzinfo=tz()).timestamp()
+
+
 def statistics(ids, start, end, period, types):
-    """recorder/statistics_during_period: hourly (or 5-minute, daily, ...) buckets of each entity's series."""
-    step = {"5minute": 300, "hour": 3600, "day": 86400, "week": 604800, "month": 2592000}.get(period or "hour", 3600)
+    """recorder/statistics_during_period: hourly (or 5-minute, daily, ...) buckets, or calendar months, of each entity's series."""
+    step = {"5minute": 300, "hour": 3600, "day": 86400, "week": 604800}.get(period or "hour", 3600)
     t0 = parse_time(start) if start else NOW - 86400
     t1 = min(parse_time(end), NOW) if end else NOW
+    by_month = period == "month"
     types = set(types or ["change", "state", "sum", "min", "max", "mean"])
     out = {}
     for eid in ids or []:
         m, s = _meta(eid), _series(eid)
         if not m or not s:
             continue
-        rows, b = [], math.floor(t0 / step) * step
+        rows, b = [], _month(t0, 0) if by_month else math.floor(t0 / step) * step
         total = 0.0
-        while b + step <= t1 + 1e-6:
-            held = _held(s, b, b + step)
+        # The month that's on has its statistics so far; a shorter bucket comes once it's over.
+        while (b < t1) if by_month else (b + step <= t1 + 1e-6):
+            e = _month(b, 1) if by_month else b + step
+            held = _held(s, b, min(e, t1))
             if held:
                 samples = [v for _, v, _ in held]
-                row = {"start": int(b * 1000), "end": int((b + step) * 1000)}
+                row = {"start": int(b * 1000), "end": int(e * 1000)}
                 if m["has_mean"]:
                     # HA's mean is weighted by how long each value held; min and max are over every value held.
                     mean = sum(v * w for _, v, w in held) / sum(w for _, _, w in held)
@@ -724,9 +779,34 @@ def statistics(ids, start, end, period, types):
                         if k in types:
                             row[k] = round(v, 6)
                 rows.append(row)
-            b += step
+            b = e
         if rows:
             out[eid] = rows
+    return out
+
+
+def solar_forecast():
+    """energy/solar_forecast: the fixture's `solar_forecast`, each entry's watt-hours by time (from now, "-2h" or "+90m")."""
+    out = {}
+    for entry, forecast in (fixture().get("solar_forecast") or {}).items():
+        hours = {datetime.datetime.fromtimestamp(NOW + (1 if t[0] == "+" else -1) * int(t[1:-1]) * _UNITS[t[-1]], tz()).isoformat(): wh
+                 for t, wh in forecast["wh_hours"].items()}
+        out[entry] = {"wh_hours": hours}
+    return out
+
+
+def fossil_consumption(m):
+    """energy/fossil_energy_consumption (HA core's energy/websocket_api.py): the energy the meters took in each period
+    of the range, times the share of fossil fuel then (the CO2 signal's mean, in percent), by the period's start."""
+    args = (m.get("start_time"), m.get("end_time"), m.get("period") or "hour")
+    share = statistics([m.get("co2_statistic_id")], *args, ["mean"]).get(m.get("co2_statistic_id")) or []
+    share = {r["start"]: r["mean"] for r in share}
+    out = {}
+    for rows in statistics(m.get("energy_statistic_ids"), *args, ["change"]).values():
+        for r in rows:
+            if r["start"] in share:
+                key = datetime.datetime.fromtimestamp(r["start"] / 1000, datetime.timezone.utc).isoformat()
+                out[key] = round(out.get(key, 0.0) + r["change"] * share[r["start"]] / 100, 6)
     return out
 
 
@@ -875,12 +955,35 @@ class _States:
         return iter(sorted((_TemplateState(s) for s in self._sts.values()), key=lambda x: x.entity_id))
 
 
-def render_template(template, variables=None):
+# helpers/template/__init__.py, _IS_NUMERIC: "047" and "1e3" aren't numbers.
+_NUMERIC = re.compile(r"^[+-]?(?!0\d)\d*(?:\.\d*)?$", re.ASCII)
+
+
+def _parse_result(text):
+    """A template's trimmed answer as HA's render_template gives it (helpers/template/__init__.py, _parse_result): a number,
+    a boolean, None, a list or a dict that is written as one in Python, else the text."""
+    try:
+        result = ast.literal_eval(text)
+    except (ValueError, TypeError, SyntaxError, MemoryError, RecursionError):
+        return text
+    if isinstance(result, (str, complex)):
+        return text
+    if isinstance(result, (int, float)) and not isinstance(result, bool) and not _NUMERIC.match(text):
+        return text
+    return list(result) if isinstance(result, set) else result
+
+
+def render_template(template, variables=None, *, strict=False):
+    """HA's Template.async_render: the template and its answer trimmed, the answer parsed ([_parse_result])."""
     import jinja2
+    template = template.strip()
+    if not any(mark in template for mark in ("{%", "{{", "{#")):
+        return template
     sts = states()
     from jinja2.sandbox import SandboxedEnvironment
     # Sandboxed: anything that reaches the fake's port can send a template, and a plain environment would run Python.
-    env = SandboxedEnvironment(undefined=jinja2.ChainableUndefined, extensions=["jinja2.ext.loopcontrols"])
+    undefined = jinja2.StrictUndefined if strict else jinja2.ChainableUndefined
+    env = SandboxedEnvironment(undefined=undefined, extensions=["jinja2.ext.loopcontrols"])
     attr = lambda e, a: (sts.get(e) or {}).get("attributes", {}).get(a)  # noqa: E731
     now = lambda: datetime.datetime.fromtimestamp(NOW, tz())  # noqa: E731
     helpers = {
@@ -894,16 +997,7 @@ def render_template(template, variables=None):
     env.globals.update(helpers)
     env.filters.update({"as_timestamp": helpers["as_timestamp"], "iif": helpers["iif"], "is_state": helpers["is_state"],
                         "state_attr": helpers["state_attr"], "bitwise_and": lambda v, b: int(v) & int(b)})
-    result = env.from_string(template).render(**(variables or {}))
-    # As HA's render_template parses a result that is a plain number or boolean into one.
-    stripped = result.strip()
-    if re.fullmatch(r"-?\d+", stripped) and str(int(stripped)) == stripped:
-        return int(stripped)
-    if re.fullmatch(r"-?\d+\.\d+", stripped) and repr(float(stripped)) == stripped:
-        return float(stripped)
-    if stripped in ("True", "False"):
-        return stripped == "True"
-    return result
+    return _parse_result(env.from_string(template).render(**(variables or {})).strip())
 
 
 # ---- websocket commands
@@ -916,11 +1010,15 @@ def _sub(c, m, *events):
 
 def _render_template(c, m):
     try:
-        out = render_template(m["template"], m.get("variables"))
-    except Exception as e:     # noqa: BLE001 - HA answers a broken template with an error, not a dropped socket
+        out = render_template(m["template"], m.get("variables"), strict=m.get("strict", False))
+    except Exception as e:     # noqa: BLE001 - HA takes whatever a template raises for a TemplateError
+        # HA accepts the subscription of a template that fails, whatever the failure (websocket_api/commands.py,
+        # handle_render_template), and tells what it was only to who asked for `report_errors`.
         if m.get("report_errors"):
-            return c.result(m["id"], None, success=False, error={"code": "template_error", "message": str(e)})
-        return _sub(c, m, {"error": str(e), "level": "ERROR"})
+            return _sub(c, m, {"error": f"{type(e).__name__}: {e}", "level": "ERROR"})
+        # Else no event comes. A page can't tell that from a slow result; `no_event`, which it ignores, tells the
+        # capture's recorder (lib/wsdata.mjs).
+        return c.send({"id": m["id"], "type": "result", "success": True, "result": None, "no_event": True})
     _sub(c, m, {"result": out, "listeners": {"all": False, "domains": [], "entities": sorted(states()), "time": False}})
 
 
@@ -952,11 +1050,26 @@ def _logbook(c, m):
     events = []
     for e in fixture().get("logbook") or []:
         when = at(e["when"])
-        if t0 <= when <= min(t1, NOW) and (not want or e.get("entity_id") in want):
+        # HA sends an entry without an entity (a finished backup) only to who follows the whole home. Here a card gets it
+        # too, so a case can open its detail (`dialog`: "logbook-detail").
+        if t0 <= when <= min(t1, NOW) and (not want or e.get("entity_id") in want | {None}):
             events.append(dict(resolve({k: v for k, v in e.items() if k != "when"}), when=when))
     events.sort(key=lambda e: e["when"])
     _sub(c, m, {"events": events, "start_time": t0, "end_time": NOW, "partial": True},
          {"events": [], "start_time": t0, "end_time": NOW})
+
+
+def _logbook_events(c, m):
+    """logbook/get_events, what an opened entry's detail reads: the fixture's entries of a time, by entity or by context."""
+    t0 = parse_time(m.get("start_time")) or NOW - 86400
+    t1 = parse_time(m.get("end_time")) or NOW
+    want, context = m.get("entity_ids"), m.get("context_id")
+    events = []
+    for e in fixture().get("logbook") or []:
+        when = at(e["when"])
+        if t0 <= when <= t1 and (not want or e.get("entity_id") in want) and (not context or e.get("context_id") == context):
+            events.append(dict(resolve({k: v for k, v in e.items() if k != "when"}), when=when))
+    c.result(m["id"], sorted(events, key=lambda e: e["when"]))
 
 
 def _todo(c, m):
@@ -1091,21 +1204,34 @@ def _const(fn):
     return lambda c, m: c.result(m["id"], fn())
 
 
+def themes():
+    """frontend/get_themes: the shared themes (home.json), and the current case's own beside them (#3438)."""
+    own = CASE.get("themes") or {}
+    if not own:
+        return HOME["themes"]
+    return {**HOME["themes"], "themes": {**(HOME["themes"].get("themes") or {}), **own}}
+
+
 HANDLERS = {
     "auth/current_user": _const(user),
     "config/auth/list": _const(users),
-    "frontend/get_themes": _const(lambda: HOME["themes"]),
+    "frontend/get_themes": _const(themes),
     "lovelace/resources": _const(lambda: _cards.resources(CARDS) + CASE["resources"]),
     "config/entity_registry/list_for_display": _const(registry),
     "config/entity_registry/list": _const(registry_full),
+    # Some entries at once, by entity: none for an id the registry doesn't have (Vitro's calendar card reads its colors).
+    # A vacuum's More Info finds its battery by their device classes.
+    "config/entity_registry/get_entries": lambda c, m: (lambda all_: c.result(m["id"], {
+        eid: all_.get(eid) for eid in m.get("entity_ids") or []}))(registry_extended()),
     # The more-info dialog and some cards ask for one entry; the fixture's, or HA's answer for an entity without one.
     "config/entity_registry/get": lambda c, m: (lambda hit: c.result(m["id"], hit) if hit else c.result(
         m["id"], None, success=False, error={"code": "not_found", "message": "Entity not found"}))(
-        next((dict(e, aliases=[], capabilities=None, device_class=None, original_device_class=None, original_icon=None)
-              for e in registry_full() if e["entity_id"] == m.get("entity_id")), None)),
+        registry_extended().get(m.get("entity_id"))),
     # An admin's page reads HA's HTTP settings (a banner about a proxy); the fake has no proxy and no pending change.
     "http/config": _const(lambda: {"config": {}, "pending_config": None}),
     "config/device_registry/list": _const(devices),
+    # The devices Home Assistant split into one per integration: the fixture's, by the old id ({"split_ids": [...]}).
+    "config/device_registry/list_composite_splits": _const(lambda: fixture().get("composite_splits") or {}),
     "config/area_registry/list": _const(areas),
     "config/floor_registry/list": _const(lambda: fixture().get("floors") or []),
     "config/label_registry/list": _const(labels),
@@ -1113,11 +1239,14 @@ HANDLERS = {
     # HA's admin tiles (the Home dashboard's repairs and discovered-devices cards): the fixture's open repairs issues,
     # and its config flows in progress, sent as HA's first, whole-list event (`type: null`). None in a made-up home.
     "repairs/list_issues": _const(lambda: {"issues": fixture().get("repairs") or []}),
+    "frontend/get_system_data": lambda c, m: c.result(m["id"], {"value": (fixture().get("system_data") or {}).get(m.get("key"))}),
     # HA's energy preferences: the fixture's `energy_prefs`, else what Home Assistant answers a home without them.
     "energy/get_prefs": lambda c, m: (c.result(m["id"], fixture()["energy_prefs"]) if fixture().get("energy_prefs") is not None
                                       else c.result(m["id"], None, success=False, error={"code": "not_found", "message": "No prefs"})),
     # The cost statistics Home Assistant made for priced sources: none in a made-up home without prices.
     "energy/info": _const(lambda: {"cost_sensors": {}, "solar_forecast_domains": []}),
+    "energy/solar_forecast": lambda c, m: c.result(m["id"], solar_forecast()),
+    "energy/fossil_energy_consumption": lambda c, m: c.result(m["id"], fossil_consumption(m)),
     "config_entries/flow/subscribe": lambda c, m: (c.result(m["id"]), c.event(m["id"], [
         {"type": None, "flow_id": f["flow_id"], "flow": f} for f in fixture().get("flows") or []])),
     # In the language the page asks for (the user's profile, user_data below), English filling the rest.
@@ -1130,8 +1259,8 @@ HANDLERS = {
     "render_template": _render_template,
     "subscribe_condition": _subscribe_condition,
     "unsubscribe_events": _unsubscribe,
-    # The logbook asks which automation runs it has traces for: none in a made-up home.
-    "trace/contexts": _const(lambda: {}),
+    # The logbook asks which runs it has traces for: the case's `traces`, by context id; none by default.
+    "trace/contexts": _const(lambda: fixture().get("traces") or {}),
     # Bubble Card asks for its optional companion integration's modules: not installed, so HA's unknown-command error.
     "bubble_card_tools/list_modules": lambda c, m: c.result(m["id"], None, success=False, error={
         "code": "unknown_command", "message": "Unknown command."}),
@@ -1149,6 +1278,7 @@ HANDLERS = {
     "recorder/statistics_during_period": lambda c, m: c.result(m["id"], statistics(
         m.get("statistic_ids"), m.get("start_time"), m.get("end_time"), m.get("period"), m.get("types"))),
     "logbook/event_stream": _logbook,
+    "logbook/get_events": _logbook_events,
     # An update entity's release notes (`update/release_notes`): the fixture's Markdown (or null), and from HA 2026.12
     # in its new shape with the entity's messages (none in the corpus).
     "update/release_notes": lambda c, m: c.result(m["id"], _release_notes(m)),
@@ -1379,6 +1509,8 @@ def http_get(path, query):
             return 404, b"", "text/plain"
         with open(p, "rb") as f:
             body = f.read()
+        if parts[0] == "clock-weather-card" and p.endswith(".svg"):
+            body = _svg_still.still(body)  # icons that never stop, standing at one moment
         ctype = "application/javascript" if p.endswith(".js") else (mimetypes.guess_type(p)[0] or "application/octet-stream")
         return 200, body, ctype
     if path.startswith("/api/brands/"):
@@ -1393,6 +1525,11 @@ def http_get(path, query):
         # A camera's snapshot (HA's poster for a live camera, Vitro's still and its snapshot polling): the camera's
         # one still (camera_still). Without a fixtures folder, Clarity's.
         still = camera_still(urllib_unquote(path[len("/api/camera_proxy/"):]))
+        if still:
+            return 200, still[0], still[1]
+    if path.startswith("/api/image_proxy/"):
+        # An image entity's own picture (HA's computeImageUrl): its fixture picture, as a camera's still is found.
+        still = camera_still(urllib_unquote(path[len("/api/image_proxy/"):]))
         if still:
             return 200, still[0], still[1]
     if path.startswith(FIXTURE_PREFIX) and HOME.get("fixtures_dir"):
@@ -1433,6 +1570,7 @@ def http_post(path, body):
         HELD["now"] = None
         CASE["resources"] = case_resources(doc.get("resources"))
         CASE["dashboard"] = doc.get("dashboard")
+        CASE["themes"] = doc.get("themes") or {}
         set_case(doc["id"], doc.get("fixture"), _hub(), chunks=chunks)
         return 200, json.dumps({"case": CASE["id"], "states": len(_hub().states), **stamp}).encode(), "application/json"
     if path == "/vitro-parity/transition":

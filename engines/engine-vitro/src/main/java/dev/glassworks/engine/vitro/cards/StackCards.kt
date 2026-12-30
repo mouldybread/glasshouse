@@ -8,6 +8,9 @@ import org.json.JSONArray
 
 // HA's stacks, grid and conditional card: VitroView builds them (it owns their gaps and padding).
 
+/** What HA's stacks and its grid say of a config without a list of cards. */
+private const val NO_CARDS = "Invalid configuration"
+
 internal object ConditionalCardSpec : CardSpec(
     type = "conditional",
     build = { conditional() },
@@ -25,13 +28,14 @@ internal object GridCardSpec : CardSpec(
         if (raw.optBoolean("square", true)) {
             val rowHeight = when (cols) { 1 -> 5.0; 2 -> 3.0; 3 -> 2.0; else -> 1.0 }
             val n = card.childCards.size
-            (if (n < cols) rowHeight else n.toDouble() / cols * rowHeight) + title
+            val rows = (n.toDouble() / cols).coerceAtLeast(1.0)
+            (if (revisedEstimates) kotlin.math.ceil(rows) else rows) * rowHeight + title
         } else {
             title + card.childCards.chunked(cols).sumOf { row -> row.maxOf { of(it) } }
         }
     },
     // hui-stack-card's setConfig (hui-grid-card is one).
-    configError = { if (raw.opt("cards") !is JSONArray) "Invalid configuration" else null },
+    configError = { if (raw.opt("cards") !is JSONArray) NO_CARDS else null },
 )
 
 internal object HorizontalStackCardSpec : CardSpec(
@@ -39,7 +43,7 @@ internal object HorizontalStackCardSpec : CardSpec(
     build = { horizontalStack() },
     masonry = MasonrySize.Live { card.childCards.maxOfOrNull { of(it) } ?: 0.0 },
     // hui-stack-card's setConfig (hui-grid-card is one).
-    configError = { if (raw.opt("cards") !is JSONArray) "Invalid configuration" else null },
+    configError = { if (raw.opt("cards") !is JSONArray) NO_CARDS else null },
 )
 
 internal object VerticalStackCardSpec : CardSpec(
@@ -47,5 +51,5 @@ internal object VerticalStackCardSpec : CardSpec(
     build = { verticalStack() },
     masonry = MasonrySize.Live { card.childCards.sumOf { of(it) } },
     // hui-stack-card's setConfig (hui-grid-card is one).
-    configError = { if (raw.opt("cards") !is JSONArray) "Invalid configuration" else null },
+    configError = { if (raw.opt("cards") !is JSONArray) NO_CARDS else null },
 )

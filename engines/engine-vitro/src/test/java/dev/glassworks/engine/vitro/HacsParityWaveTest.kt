@@ -65,6 +65,7 @@ class HacsParityWaveTest {
         haBase = FakeHaServer.BASE,
         store = store,
         theme = theme,
+        haConfig = { JSONObject("""{"unit_system": {"temperature": "°C"}}""") },
         resources = emptyList(),
         accessToken = { FakeHaServer.TOKEN },
         callService = { domain, service, data, _ -> calls += Call("$domain.$service", data ?: JSONObject()) },
@@ -112,7 +113,7 @@ class HacsParityWaveTest {
         assertEquals("M12,2A10,10 0 0,0 2,12A10,10 0 0,0 12,22A10,10 0 0,0 22,12A10,10 0 0,0 12,2Z", MdiIcons.pathDataFor("mdi:circle"))
         assertTrue(MdiIcons.names().size >= 7447)
         assertFalse(MdiIcons.has("mdi:definitely-not-an-icon"))
-        assertEquals(MdiIcons.pathDataFor("home"), MdiIcons.pathDataFor("mdi:definitely-not-an-icon"))
+        assertEquals("", MdiIcons.pathDataFor("mdi:definitely-not-an-icon"))
         // Registered glyphs still win over the catalog.
         MdiIcons.register("mdi:vitro-wave-test", "M0 0L24 24H0Z")
         assertEquals("M0 0L24 24H0Z", MdiIcons.pathDataFor("vitro-wave-test"))
@@ -159,7 +160,9 @@ class HacsParityWaveTest {
 
     @Test
     fun mushroomVacuumRunsItsCommands() {
-        val st = store(entity("vacuum.robo", "docked", "battery_level" to 85))
+        // START, PAUSE, STOP, RETURN_HOME, LOCATE and CLEAN_SPOT: Mushroom shows a button only for what the vacuum can do.
+        val features = 8192 or 4 or 8 or 16 or 512 or 1024
+        val st = store(entity("vacuum.robo", "docked", "battery_level" to 85, "supported_features" to features))
         val card = MushroomVacuumCardView(
             context(st),
             card("""{"type": "custom:mushroom-vacuum-card", "entity": "vacuum.robo", "commands": ["start_pause", "stop", "locate", "clean_spot", "return_home"]}"""),
@@ -169,7 +172,7 @@ class HacsParityWaveTest {
         assertTrue(card.texts().toString(), card.texts().any { it == "Docked" })
         card.click("Start")
         assertEquals("vacuum.start", calls.last().service)
-        st.putLocal(entity("vacuum.robo", "cleaning", "battery_level" to 80))
+        st.putLocal(entity("vacuum.robo", "cleaning", "battery_level" to 80, "supported_features" to features))
         idle()
         card.click("Pause")
         assertEquals("vacuum.pause", calls.last().service)
@@ -298,12 +301,13 @@ class HacsParityWaveTest {
     @Test
     fun mushroomClimateStepsTheTargetAndSwitchesToTheModes() {
         val st = store(entity("climate.ac", "heat", "temperature" to 22.0, "current_temperature" to 19.5, "target_temp_step" to 0.5,
-            "temperature_unit" to "°C", "hvac_action" to "heating", "hvac_modes" to listOf("off", "heat", "cool", "auto")))
+            "hvac_action" to "heating", "hvac_modes" to listOf("off", "heat", "cool", "auto")))
         val card = dev.glassworks.engine.vitro.cards.MushroomClimateCardView(context(st),
             card("""{"type": "custom:mushroom-climate-card", "entity": "climate.ac", "show_temperature_control": true, "hvac_modes": ["heat", "cool", "off"]}"""))
         idle()
-        assertTrue(card.texts().toString(), "Heat \u2E31 19.5 °C" in card.texts() && "22.0" in card.texts())
+        assertTrue(card.texts().toString(), "Heat \u2E31 19.5\u00A0°C" in card.texts() && "22.0" in card.texts())
         card.click("Increase")
+        org.robolectric.shadows.ShadowLooper.idleMainLooper(2, java.util.concurrent.TimeUnit.SECONDS)
         assertEquals("climate.set_temperature", calls.last().service)
         assertEquals(22.5, calls.last().data.getDouble("temperature"), 0.0)
         // The other control's button: the modes the entity has and the card lists, in HA's order (no auto).
@@ -406,7 +410,7 @@ class HacsParityWaveTest {
         assertEquals(listOf("light.attic", "light.bedroom", "light.kitchen"), view.matchedEntities)
 
         for (id in listOf("light.attic", "light.bedroom", "light.kitchen")) st.putLocal(entity(id, "off"))
-        idle()
+        ShadowLooper.idleMainLooper(AutoEntitiesCardView.REFRESH_COOLDOWN_MS, java.util.concurrent.TimeUnit.MILLISECONDS)
         assertEquals(emptyList<String>(), view.matchedEntities)
         assertEquals(View.GONE, view.visibility)
     }
@@ -558,13 +562,13 @@ class HacsParityWaveTest {
 
         st.putLocal(entity("light.desk", "off"))
         st.putLocal(entity("light.hall", "off"))
-        idle()
+        ShadowLooper.idleMainLooper(AutoEntitiesCardView.REFRESH_COOLDOWN_MS, java.util.concurrent.TimeUnit.MILLISECONDS)
         assertTrue(always.matchedEntities.isEmpty())
         assertSame(rows, always.getChildAt(0))
         assertEquals(View.GONE, conditional.visibility)
 
         st.putLocal(entity("light.hall", "on"))
-        idle()
+        ShadowLooper.idleMainLooper(AutoEntitiesCardView.REFRESH_COOLDOWN_MS, java.util.concurrent.TimeUnit.MILLISECONDS)
         assertSame(rows, always.getChildAt(0))
         assertEquals(listOf("light.hall"), conditional.matchedEntities)
         assertEquals(View.VISIBLE, conditional.visibility)
@@ -599,11 +603,14 @@ class HacsParityWaveTest {
         assertEquals(listOf("sensor.b_temp", "sensor.c_temp"), matches.map { it.entityId })
         assertTrue(AutoEntitiesFilter.matchValue("/^sensor\\.[ab]_/", "sensor.a_temp"))
         assertTrue(AutoEntitiesFilter.matchValue("!= off", "on"))
-        assertTrue(AutoEntitiesFilter.matchValue(true, "on"))
-        // An attribute holding JSON true reads "true": the same boolean pattern matches it.
-        assertTrue(AutoEntitiesFilter.matchValue(true, "true"))
-        assertTrue(AutoEntitiesFilter.matchValue(false, "false"))
-        assertFalse(AutoEntitiesFilter.matchValue(true, "false"))
+        // auto-entities 1.16.1 (`match.ts:86`) uses strict `===` for non-string patterns: boolean rules match booleans,
+        // never string states like `"on"` or `"true"`.
+        assertTrue(AutoEntitiesFilter.matchValue(true, true))
+        assertTrue(AutoEntitiesFilter.matchValue(false, false))
+        assertFalse(AutoEntitiesFilter.matchValue(true, "on"))
+        assertFalse(AutoEntitiesFilter.matchValue(true, "true"))
+        assertFalse(AutoEntitiesFilter.matchValue(false, "false"))
+        assertFalse(AutoEntitiesFilter.matchValue(true, false))
         assertFalse(AutoEntitiesFilter.matchValue("<= 5", "unavailable"))
         // A key Vitro can't evaluate (here `area`) never widens an include to everything.
         assertTrue(AutoEntitiesFilter.evaluate(JSONObject("""{"filter": {"include": [{"area": "kitchen"}]}}"""), st.all().values, st::get).isEmpty())
@@ -789,7 +796,9 @@ class HacsParityWaveTest {
         val dp = activity.resources.displayMetrics.density
         v.measure(View.MeasureSpec.makeMeasureSpec((512 * dp).toInt(), View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED))
         v.layout(0, 0, v.measuredWidth, v.measuredHeight)
-        assertEquals(listOf(252f, 252f), v.tracks.map { it.width / dp })
+        // A column's view is as wide as its cards, 4 px in from the column's sides.
+        assertEquals(listOf(8f, 260f), v.tracks.map { it.left / dp + 4f })
+        assertEquals(listOf(244f, 244f), v.tracks.map { it.width / dp })
         val (b, c) = v.tracks[1].getChildAt(0) to v.tracks[1].getChildAt(1)
         assertEquals(8f, (c.top - b.bottom) / dp, 0.5f)
         assertEquals(244f, b.width / dp, 0.5f)
@@ -942,6 +951,6 @@ class HacsParityWaveTest {
         assertEquals(1, tiers[CardTier.WEB_ISLAND])
         assertTrue(CardRouter.followsAllEntities(view))
         assertTrue("lock.a" in CardRouter.referencedEntities(view))
-        assertEquals(31, CardRouter.NATIVE_HACS_TYPES.size)
+        assertEquals(34, CardRouter.NATIVE_HACS_TYPES.size)
     }
 }

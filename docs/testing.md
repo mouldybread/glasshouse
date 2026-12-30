@@ -35,25 +35,25 @@ $env:JAVA_TOOL_OPTIONS = "-Duser.timezone=UTC -Dfile.encoding=UTF-8"
 
 On Linux with `TZ=UTC` and a UTF-8 locale, the date, text and RTL failures seen on other machines pass. The `WebFontsTest` and network failures are specific to Windows and still fail there.
 
+## Small machines
+
+Vitro's build runs up to three test JVMs of 2 GB each, on top of the Gradle daemon. On a machine with 8 GB or less, cap it from the command line:
+
+```
+TZ=UTC LC_ALL=C.UTF-8 ./gradlew --max-workers=1 -PtestForks=1 :engine-vitro:testDebugUnitTest
+```
+
+With one JVM the run takes about 50 minutes, and a few late classes can run out of heap (`WarmedLayersTest`, `WeatherCardTest`, `WebFallbackTest`). They pass when run on their own with `--tests`.
+
 ## Known failures
 
-With UTC and UTF-8 set as above, the last full `testDebugUnitTest` run on Windows (after `b8afb58`) failed only in `engine-vitro`: 6648 tests, 3 failed, 27 skipped.
+After the sync with upstream `b6dca65a1c`, a full `engine-vitro` run on Linux (UTC, UTF-8) ran 11916 tests. Every module outside `engine-vitro` passes. These four Vitro tests fail by design, because each one tests an upstream feature Glasshouse removed:
 
-| Test | Failing |
+| Test | Why |
 |---|---|
-| `WebFontsTest` | 2 |
-| `ParityHarnessSelfTest` | 1 |
+| `VitroEngineTest.aPageKnowsTheWebContextItOpenedWith` | Upstream rotates a web context per Pocket home on sign-out. Glasshouse has one home, and `WebContexts` is a stub. |
+| `TodoPanelTest.aListPickedAfterTheSignOutIsNotTheNextSignInsChoice` | The same web context rotation. |
+| `VitroSignInTest.readingHaAuthSignInGenerationDoesNotBlockOnHomeLock` | Reaches into Pocket's `HaAuth.homeLock`, which Glasshouse doesn't have. The lock-free read it guards is covered by `LockOrderTest`, which passes. |
+| `VitroFallbackReturnTest.mutedHeaderTapShowsOneTranslatedMessageAndStartsNeitherRoute` | Expects upstream's on-screen panel message and a German translation. Glasshouse has no Assist pane, so the microphone is never muted, and it ships English only. |
 
-Both also fail on upstream's `a918e1186`, the merge-base with upstream `main`, so they come from the Vitro copy and not from this fork.
-
-An earlier full run, at `144a884`, ran 7394 tests: 11 failed, 34 were skipped, and `generic-android-debug.apk` built. Ten of the failures also fail on upstream's `a918e1186`:
-
-| Test | Failing |
-|---|---|
-| `LogbookCardTest` | 4 |
-| `CoreCardParityTest` | 2 |
-| `WebFontsTest` | 2 |
-| `NativeCardsAndRowsTest` | 1 |
-| `ParityHarnessSelfTest` | 1 |
-
-The eleventh, `IslandOriginAndBridgeTest.withoutMemoryEveryStartTakesAnEphemeralPort`, failed once and passed in three of three re-runs. A full run shows only failures from these lists when nothing else is wrong. See [Keeping Vitro in step with upstream](vitro-sync.md) for how the Vitro copy relates to upstream.
+`MainActivitySignInTest` is not compiled at all (root `build.gradle.kts`): it drives upstream's OAuth sign-in. A full run shows only failures from this list when nothing else is wrong. See [Keeping Vitro in step with upstream](vitro-sync.md) for how the Vitro copy relates to upstream.

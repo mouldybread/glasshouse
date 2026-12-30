@@ -213,6 +213,17 @@ class ButtonCardModelTest {
     }
 
     @Test
+    fun aDisabledHoldStillReadsTimingButNotItsPayload() {
+        val paths = ButtonCardJs.paths(JSONObject("""{
+            "triggers_update": "[[[ return 'all' ]]]",
+            "hold_action": {"action":"none", "repeat":"[[[ return 300 ]]]", "data":{"value":"[[[ return 1 ]]]"}},
+            "icon_hold_action": {"action":"none", "repeat_limit":"[[[ return 2 ]]]"},
+            "tap_action": {"action":"call-service", "data":{"triggers_update":"[[[ return 1 ]]]"}}
+        }"""))
+        assertEquals(listOf("hold_action.repeat", "icon_hold_action.repeat_limit", "tap_action.data.triggers_update"), paths)
+    }
+
+    @Test
     fun javascriptTemplatesAndTheirEscapes() {
         assertTrue(ButtonCardJs.isJs("[[[ return entity.state ]]]"))
         assertTrue(ButtonCardJs.isJs("  [[[\n  return 1;\n]]]  "))
@@ -372,6 +383,13 @@ class ButtonCardModelTest {
         assertEquals(2, swipe.childCards.size)
         assertTrue("custom:swipe-card" in CardRouter.CONTAINER_TYPES)
         assertEquals(CardRoute.ISLAND, card("""{"type": "custom:swipe-card", "parameters": {"effect": "cube"}, "cards": [{"type": "custom:button-card"}]}""").compat.route)
+        fun route(parameters: String) = card("""{"type": "custom:swipe-card", "parameters": $parameters, "cards": [{"type": "custom:button-card"}]}""").compat.route
+        for (p in listOf("""{"spaceBetween": 10}""", """{"spaceBetween": "10%"}""", """{"spaceBetween": " 2.5% "}""", """{"pagination": {"hideOnClick": false}}""",
+            """{"autoplay": {"delay": "2000", "enabled": false, "disableOnInteraction": false, "reverseDirection": true, "stopOnLastSlide": true, "waitForTransition": false}}""",
+        )) assertEquals(p, CardRoute.NATIVE, route(p))
+        for (p in listOf("""{"spaceBetween": "10"}""", """{"spaceBetween": "10px"}""", """{"spaceBetween": "%"}""", """{"pagination": {"hideOnClick": true}}""",
+            """{"autoplay": {"pauseOnMouseEnter": true}}""",
+        )) assertEquals(p, CardRoute.ISLAND, route(p))
         // A built-in card inside keeps it native: the island would draw that card as a summary.
         assertEquals(CardRoute.NATIVE, card("""{"type": "custom:swipe-card", "parameters": {"effect": "cube"}, "cards": [{"type": "tile"}]}""").compat.route)
     }
