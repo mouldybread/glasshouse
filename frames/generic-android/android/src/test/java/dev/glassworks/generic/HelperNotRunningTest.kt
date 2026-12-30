@@ -67,6 +67,8 @@ class HelperNotRunningTest {
     @Test
     fun `after a recovered launch, a crashed content process's new session loads its page once`() =
         harness(notRunning = true).use { h ->
+            // Glasshouse reloads the dashboard after a crash only when signed in (a signed-out panel shows setup).
+            h.signIn("http://192.0.2.10:8123")
             h.progress.onPageStart(h.session, dashboard)
             h.eventsDuring { GeckoShadows.install.complete(GeckoShadows.extension("moz-extension://helper/")) }
 
@@ -78,7 +80,7 @@ class HelperNotRunningTest {
                 h.progress.onPageStart(h.session, dashboard)
             }
 
-            assertEquals(listOf("s2.load $dashboard"), after.filter { ".load " in it })
+            assertEquals(listOf("s2.load $dashboard?external_auth=1"), after.filter { ".load " in it })
         }
 
     @Test
