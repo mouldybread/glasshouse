@@ -572,7 +572,7 @@ internal fun geckoPrefs(s: EngineSettings, guardPrefs: Map<String, Any>?, extraP
         // only less of it is visible: a dialog at its bottom stays hidden.
         "dom.interactive_widget_default_resizes_visual" to false,
     )
-    if (s.zoom > 0f) p["layout.css.devPixelsPerPx"] = s.zoom.toString()
+    if (s.densityDpi > 0) p["layout.css.devPixelsPerPx"] = (s.densityDpi / 160f).toString()
     guardPrefs?.let(p::putAll)
     p.putAll(extraPrefs)
     return p

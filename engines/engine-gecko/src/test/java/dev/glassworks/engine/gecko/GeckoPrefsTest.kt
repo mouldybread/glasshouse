@@ -39,4 +39,23 @@ class GeckoPrefsTest {
         val keys = p.keys.toList()
         assertEquals(true, keys.indexOf("gfx.canvas.accelerated") > keys.indexOf("network.proxy.type"))
     }
+
+    /** Vitro draws beside these pages at an Android density, whole 160ths (#4239). */
+    @Test
+    fun aZoomBetweenTwoDensitiesIsTheNearest() {
+        assertEquals("1.33125", geckoPrefs(settings.copy(zoom = 1.33f), null, emptyMap())["layout.css.devPixelsPerPx"])
+        assertFalse(geckoPrefs(settings.copy(zoom = 0.001f), null, emptyMap()).containsKey("layout.css.devPixelsPerPx"))
+    }
+
+    @Test
+    fun lowRamLimitsProcessesAndDisablesGpuProcess() {
+        val p = geckoPrefs(settings, null, emptyMap(), lowRam = true)
+        assertEquals(1, p["dom.ipc.processCount"])
+        assertEquals(false, p["dom.ipc.processPrelaunch.enabled"])
+        assertEquals(false, p["fission.autostart"])
+        assertEquals(false, p["layers.gpu-process.enabled"])
+        val normal = geckoPrefs(settings, null, emptyMap(), lowRam = false)
+        assertFalse(normal.containsKey("dom.ipc.processCount"))
+        assertFalse(normal.containsKey("layers.gpu-process.enabled"))
+    }
 }
