@@ -285,3 +285,12 @@ abstract class LicenceResources : DefaultTask() {
         if (notice.isPresent) notice.get().asFile.copyTo(File(own, "NOTICE"))
     }
 }
+
+// Upstream's Vitro is copied unmodified (docs/vitro-sync.md). One of its unit tests drives upstream's MainActivity
+// OAuth sign-in, which Glasshouse replaced with a long-lived token, so it can't compile here. Leave it out, here
+// rather than in Vitro.
+project(":engine-vitro") {
+    tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>().configureEach {
+        if (name.contains("UnitTest")) exclude("**/engine/vitro/MainActivitySignInTest.kt")
+    }
+}

@@ -7,6 +7,7 @@ package dev.glassworks.manage
 import android.app.Activity
 import android.os.Bundle
 import android.view.WindowManager
+import dev.glassworks.platform.Platform
 
 /**
  * Shows the panel's access code ([AccessCode]) full screen, as an ordinary activity: no overlay permission. Back
@@ -16,6 +17,7 @@ import android.view.WindowManager
 class CodeActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        Platform.guardAutofill(window)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         val access = AccessCode.forApp(this)
         // Only on the first create: a turn of the screen must not make another new code.
