@@ -1161,6 +1161,7 @@ open class MainActivity : Activity() {
         }
 
         override fun onContentGone(killed: Boolean) {
+            notDrawnAfterAll()
             Log.e(TAG, "Content process ${if (killed) "killed" else "crashed"}; restarting session")
             handler.post {
                 pageShown = false // a new session: the page is gone
@@ -1209,6 +1210,7 @@ open class MainActivity : Activity() {
         }
 
         override fun onPageStart(url: String) {
+            notDrawnAfterAll()
             handler.removeCallbacks(retryLoad)
             handler.removeCallbacks(hideLoading)
             frontendLoading = false
@@ -1240,6 +1242,7 @@ open class MainActivity : Activity() {
                 pageStoppedAt = SystemClock.uptimeMillis()
                 handler.postDelayed(hideLoading, READY_FALLBACK_MS)
             } else {
+                notDrawnAfterAll()
                 if (hasNetwork()) {
                     offlineShown = false
                     showLoadingScreen(LoadingOverlay.State.Unreachable(dashboardHost(), SystemClock.elapsedRealtime() + RETRY_MS))
@@ -1311,6 +1314,15 @@ open class MainActivity : Activity() {
         }
     }
 
+    /** What [onPageReady] still has to do for the page that said so; gone with that page ([notDrawnAfterAll]). */
+    private var pageDrawn: Runnable? = null
+
+    /** The page that said it's drawn failed, went, or starts over before that ran: the screen for what comes next stays. */
+    private fun notDrawnAfterAll() {
+        pageDrawn?.let(handler::removeCallbacks)
+        pageDrawn = null
+    }
+
     /**
      * `{type: "ready"}` from content.js: the top-level page is drawn (Home Assistant removed its own
      * launch screen), so the connecting screen cross-fades into it and the frontend's white splash never
@@ -1326,6 +1338,7 @@ open class MainActivity : Activity() {
             firstDashboardView = currentUrl
         }
         val drawn = Runnable {
+            pageDrawn = null
             frontendLoading = false
             handler.removeCallbacks(hideLoading)
             pageShown = shown
@@ -1333,7 +1346,9 @@ open class MainActivity : Activity() {
             // Vitro's dashboard is drawn, or a page it handed to the web engine: this start got going.
             VitroSentinel.pageDrawn()
         }
-        if (settleMs > 0L) handler.postDelayed(drawn, settleMs) else handler.post(drawn)
+        notDrawnAfterAll()
+        pageDrawn = drawn
+        if (settleMs > 0L) handler.postDelayed(drawn, settleMs.coerceAtMost(SETTLE_MAX_MS)) else handler.post(drawn)
     }
 
     /**
@@ -1494,6 +1509,8 @@ open class MainActivity : Activity() {
         private const val REQ_STARTUP = 1
         private const val REQ_GECKO = 2
         private const val RETRY_MS = 10_000L
+        /** The most a page may ask for between its "ready" and its frame on the glass (content.js asks 150 ms). */
+        private const val SETTLE_MAX_MS = 1_000L
         /** The connecting screen waits this long after the page loaded for the page to say it's drawn. Public for tests. */
         const val READY_FALLBACK_MS = 15_000L
         /** ... and this long while Home Assistant's frontend says it is still loading. Public for tests. */
