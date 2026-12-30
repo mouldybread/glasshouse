@@ -1255,9 +1255,7 @@ open class MainActivity : Activity() {
 
         // ---- page <-> app messaging (assets/extension/content.js)
 
-        override fun onConnect(port: PagePort) {
-            port.post(JSONObject().put("type", "state").put("state", stateJson()))
-        }
+        override fun onConnect(port: PagePort) = PageConnect.greet(port, stateJson(), configJson())
 
         override fun onPortMessage(port: PagePort, message: JSONObject) = onPortRequest(message, port)
     }
