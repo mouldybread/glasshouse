@@ -293,4 +293,10 @@ project(":engine-vitro") {
     tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>().configureEach {
         if (name.contains("UnitTest")) exclude("**/engine/vitro/MainActivitySignInTest.kt")
     }
+    // Vitro's build runs up to 3 test JVMs of 2 GB each. `-PtestForks=1` caps that on a small machine.
+    afterEvaluate {
+        findProperty("testForks")?.toString()?.toIntOrNull()?.let { forks ->
+            tasks.withType<Test>().configureEach { maxParallelForks = forks }
+        }
+    }
 }

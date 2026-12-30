@@ -59,9 +59,9 @@ class AccessTokenCache(private val marginMs: Long = 60_000L, private val clock: 
      * The sign-in the cached token is for: a new one starts with [replace], and [clear] ends one. A refresh reads it
      * before it reads the sign-in it refreshes, and caches its answer only while it still holds ([putIf]).
      */
-    private var generation = 0L
+    @Volatile private var generation = 0L
 
-    @Synchronized
+    /** Lock-free: Vitro's bridge, island server and warm start read it under their own locks (LockOrderTest). */
     fun generation(): Long = generation
 
     @Synchronized
