@@ -122,6 +122,11 @@ public final class GeckoShadows {
     }
 
     /** Sets a (final) instance field declared on {@code owner}. */
+    /** As the four-argument form, with the field declared on [target]'s own class. */
+    public static void setField(Object target, String field, Object value) {
+        setField(target, target.getClass(), field, value);
+    }
+
     public static void setField(Object target, Class<?> owner, String field, Object value) {
         try {
             Field f = owner.getDeclaredField(field);

@@ -157,10 +157,11 @@ class WindowAutofillGuardTest {
         val sources = RepoFiles.code(atLeast = 100, inModules = RepoFiles.appModules)
         val (problems, counts) = scan(sources.map { RepoFiles.rel(it) to it.readText() })
         assertEquals("unguarded windows found:\n${problems.joinToString("\n")}", emptyList<String>(), problems)
-        assertTrue("expected >= 7 activities, found ${counts.activities}", counts.activities >= 7)
-        assertTrue("expected >= 14 dialog sites, found ${counts.dialogs}", counts.dialogs >= 14)
+        // Glasshouse's own counts (upstream has more windows): a scan that finds fewer has stopped seeing some.
+        assertTrue("expected >= 3 activities, found ${counts.activities}", counts.activities >= 3)
+        assertTrue("expected >= 13 dialog sites, found ${counts.dialogs}", counts.dialogs >= 13)
         assertTrue("expected >= 6 popup sites, found ${counts.popups}", counts.popups >= 6)
-        assertTrue("expected >= 4 overlay sites, found ${counts.overlays}", counts.overlays >= 4)
+        assertTrue("expected >= 1 overlay sites, found ${counts.overlays}", counts.overlays >= 1)
     }
 
     @Test
