@@ -23,8 +23,7 @@ import dev.glassworks.ui.StackView
 
 /**
  * The settings menu's sidebar, drawn from [SettingsNav] as the Manage page draws its own: the mark with
- * "Settings" and the frame's name, then Overview, Panel, Panes and System. A pane has a dot in its
- * status colour at the row's end; one that can't run is greyed; the ones turned off fold under "Off · N".
+ * "Settings" and the frame's name, then Overview, Panel and System.
  * The list scrolls when it doesn't fit; [foot] stays at the bottom (the panel's Done). Main thread.
  */
 class SettingsSidebar(context: Context) : LinearLayout(context) {
@@ -80,11 +79,6 @@ class SettingsSidebar(context: Context) : LinearLayout(context) {
         list.removeAllViews()
         if (overview) add(row(SettingsNav.OVERVIEW, settingsText("settings.nav.overview"), selected))
         group(settingsText("settings.nav.panel"), nav.panel.map { row(it.id, it.title, selected) })
-        val off = if (nav.off.isEmpty()) emptyList() else {
-            val open = nav.off.any { it.id == selected }
-            listOf(fold(nav.off.size, open) { onTap?.invoke(nav.off.first().id) }) + if (open) nav.off.map { row(it.id, it.title, selected, it.state) } else emptyList()
-        }
-        group(settingsText("settings.nav.panes"), nav.panes.map { row(it.id, it.title, selected, it.state) } + off)
         group(settingsText("settings.nav.system"), nav.system.map { row(it.id, it.title, selected) })
         // A page picked from elsewhere (the Overview's list) brings its row into view; the refresh ticks don't move the list.
         if (moved) scroll.post {
@@ -112,22 +106,14 @@ class SettingsSidebar(context: Context) : LinearLayout(context) {
         list.addView(v, LayoutParams(-1, -2).apply { topMargin = g.px(2f) })
     }
 
-    private fun row(id: String, title: String, selected: String?, state: PaneState? = null) = LinearLayout(context).apply {
+    private fun row(id: String, title: String, selected: String?) = LinearLayout(context).apply {
         orientation = HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
         setPadding(g.px(12f), 0, g.px(12f), 0)
         val on = id == selected
-        val color = when {
-            state?.kind == PaneState.Kind.CANT_RUN -> Glass.FA
-            state?.kind == PaneState.Kind.OFF && !on -> Glass.MU
-            else -> Glass.TX
-        }
+        val color = Glass.TX
         // A long name ("Home Assistant & dashboard" in the S1's narrow sidebar) takes a second line.
         addView(g.text(16f, color).apply { text = title; maxLines = 2; ellipsize = TextUtils.TruncateAt.END; setLineSpacing(0f, 1.1f) }, LayoutParams(0, -2, 1f))
-        // The pane's state as a dot at the row's end, every name at the same x; its word is the Overview's chip.
-        state?.statusWord?.let { word ->
-            addView(g.dot(dotColor(state)).apply { contentDescription = settingsText("settings.nav.status", "word" to word) }, LayoutParams(g.px(8f), g.px(8f)).apply { marginStart = g.px(10f) })
-        }
         background = if (on) g.surface(Tokens.R_PANE.toFloat()) else null
         isSelected = on
         contentDescription = title
@@ -135,30 +121,9 @@ class SettingsSidebar(context: Context) : LinearLayout(context) {
         setOnClickListener { onTap?.invoke(id) }
     }
 
-    /** "Off · N" and a chevron, quieter than a row: right while folded, down while open. */
-    private fun fold(n: Int, open: Boolean, onClick: () -> Unit) = LinearLayout(context).apply {
-        orientation = HORIZONTAL
-        gravity = Gravity.CENTER_VERTICAL
-        setPadding(g.px(12f), 0, g.px(12f), 0)
-        addView(g.text(13f, Glass.FA, Inter.MEDIUM).apply { text = settingsText("settings.nav.off", "n" to n); isAllCaps = true; letterSpacing = 0.12f }, LayoutParams(0, -2, 1f))
-        addView(TextView(context).apply {
-            text = "›"; textSize = 20f; setTextColor(Glass.FA); includeFontPadding = false
-            rotation = if (open) 90f else 0f
-        })
-        contentDescription = settingsText("settings.nav.offLabel", "n" to n)
-        isClickable = true
-        setOnClickListener { onClick() }
-    }
-
     companion object {
         /** A sidebar row's height, in dp. */
         const val ROW_DP = 40f
 
-        /** A pane's status colour: green while it runs, rose for a problem, faint otherwise (#243). */
-        fun dotColor(state: PaneState): Int = when (state.chipTone) {
-            ChipTone.OK -> Glass.GREEN
-            ChipTone.PROBLEM -> Glass.ROSE
-            ChipTone.QUIET -> Glass.FA
-        }
     }
 }

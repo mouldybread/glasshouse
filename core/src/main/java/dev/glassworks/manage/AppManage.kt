@@ -23,9 +23,6 @@ import dev.glassworks.manage.ManagePage
 import dev.glassworks.manage.ManagePages
 import dev.glassworks.manage.ManageServer
 import dev.glassworks.manage.orWithout
-import dev.glassworks.manage.PaneRow
-import dev.glassworks.manage.paneRow
-import dev.glassworks.pane.CantRun
 import dev.glassworks.manage.PanelActions
 import dev.glassworks.manage.PanelStatus
 import dev.glassworks.manage.SessionStore
@@ -75,7 +72,6 @@ open class AppManage(
     /** What one app adds to the page. The defaults add nothing. */
     class Own(
         /** Extra links on a pane's row, by pane id: (text, path). */
-        val paneLinks: (String) -> List<Pair<String, String>> = { emptyList() },
         /** Paths the QR-code pages serve beyond the dashboard's sign-in. */
         val qrPaths: Set<String> = emptySet(),
         /** Lines the diagnostics file ends with. */
@@ -165,7 +161,6 @@ open class AppManage(
             val model = S1Settings.model(runtime, prefs, defs, S1Settings.hasDeviceSettings(runtime, app), fullScreen = ::fullScreen, version = version,
                 // Links in a new tab here: nothing opens on the panel.
                 blueprints = { id -> blueprints.item(id) {} }, context = app)
-            val panes = model.sections.filter { it.id in model.panes }
             return PanelStatus(
                 name = name,
                 frame = model.frame,
@@ -174,8 +169,6 @@ open class AppManage(
                 uptimeMs = Platform.processStartElapsedMs()?.let { SystemClock.elapsedRealtime() - it } ?: 0L,
                 haBase = prefs.haBase,
                 tiles = listOf(haTile(), wifiTile(), engineTile(), memoryTile()),
-                // The panes the panel's rail lists, no more: one the frame can't run has no section, so it isn't shown (#23).
-                panes = panes.map { paneRow(it.id, it, own.paneLinks(it.id)) },
                 sections = model.sections,
                 // After the About section's own items (the version, the licences).
                 about = listOf(
@@ -201,13 +194,6 @@ open class AppManage(
             appendLine("Device up: ${SystemClock.elapsedRealtime() / 1000} s; app up ${s.uptimeMs / 1000} s")
             appendLine("Home Assistant: ${s.haBase ?: "none"}; panel signed in: ${HaAuth.signedIn}${if (HaAuth.movedAway) " (moved)" else ""}; added: ${prefs.haSeen}")
             for (t in s.tiles) appendLine("${t.label}: ${t.value} (${t.detail})")
-            appendLine()
-            appendLine("Panes:")
-            for (p in s.panes) appendLine("  ${p.id}: ${p.state.kind} ${p.state.detail}")
-            // Not shown anywhere, so say here why each is missing.
-            for (d in runtime.paneDefinitions(app).filterIsInstance<CantRun>()) {
-                appendLine("  ${d.id}: HIDDEN, the frame lacks ${(d.requires - runtime.frame.provides).joinToString { it.id }}")
-            }
             appendLine()
             appendLine("Settings:")
             for (sec in s.sections) {

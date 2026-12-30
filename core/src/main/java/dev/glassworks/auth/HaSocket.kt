@@ -4,6 +4,9 @@
 
 package dev.glassworks.auth
 
+import dev.glassworks.platform.HaTls
+import dev.glassworks.sendspin.WsClient
+import javax.net.ssl.SSLSocketFactory
 import dev.glassworks.net.HappyEyeballs
 import java.io.IOException
 import java.net.URI
@@ -29,7 +32,7 @@ object HaWebSocket {
 }
 
 /** [HaSocket] over the kiosk's own RFC 6455 client (ws:// and wss://). */
-class WsHaSocket private constructor(private val ws: dev.glassworks.auth.WsClient) : HaSocket {
+class WsHaSocket private constructor(private val ws: WsClient) : HaSocket {
     override fun send(text: String) = ws.sendText(text)
 
     override fun receive(): String? {
@@ -42,7 +45,10 @@ class WsHaSocket private constructor(private val ws: dev.glassworks.auth.WsClien
     override fun close() = ws.close()
 
     companion object {
-        /** Connects as a browser does ([HappyEyeballs]), so an IPv6 address the panel can't reach doesn't stall it. */
+        /**
+         * Connects as a browser does ([HappyEyeballs]), so an IPv6 address the panel can't reach doesn't stall it. `wss://`
+         * goes through [HaTls], as Vitro's socket does: "Accept invalid certificate" covers Home Assistant's host here too.
+         */
         @Throws(IOException::class)
         fun connect(
             url: String,
@@ -50,6 +56,6 @@ class WsHaSocket private constructor(private val ws: dev.glassworks.auth.WsClien
             connectTimeoutMs: Int = 8_000,
             readTimeoutMs: Int = 15_000,
         ): WsHaSocket =
-            WsHaSocket(dev.glassworks.auth.WsClient.connect(url, connectTimeoutMs = connectTimeoutMs, readTimeoutMs = readTimeoutMs, openSocket = connector::connect))
+            WsHaSocket(WsClient.connect(url, connectTimeoutMs, readTimeoutMs, HaTls.wrap(SSLSocketFactory.getDefault() as SSLSocketFactory), connector::connect))
     }
 }

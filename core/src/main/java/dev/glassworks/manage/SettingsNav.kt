@@ -4,18 +4,20 @@
 
 package dev.glassworks.manage
 
-import dev.glassworks.pane.PaneState
 import dev.glassworks.pane.SettingsSection
 import dev.glassworks.settings.CoreSettings
 
 /**
  * The settings sidebar, the same on the panel's menu and on the Manage page: Overview, then Panel (the
- * core's own sections), Panes (each with its state; the ones turned off fold under "Off · N"), then System (Log, Security, Vitro details, About). Only its foot differs: Done
+ * core's own sections), then System (Log, Security, Vitro details, About). Only its foot differs: Done
  * on the panel, who is signed in on the Manage page.
  */
-data class SettingsNav(val panel: List<Item>, val panes: List<Item>, val off: List<Item>, val system: List<Item>) {
-    /** A row: a section's id and title, and a pane's state (null for the core's own). */
-    data class Item(val id: String, val title: String, val state: PaneState? = null)
+data class SettingsNav(val panel: List<Item>, val system: List<Item>) {
+    /** A row: a section's id and title. */
+    data class Item(val id: String, val title: String)
+
+    /** Every row in its order. */
+    val all: List<Item> get() = panel + system
 
     companion object {
         /** The Overview's id, never a section's. */
@@ -25,29 +27,11 @@ data class SettingsNav(val panel: List<Item>, val panes: List<Item>, val off: Li
     }
 }
 
-/**
- * The sidebar from the panel's [sections] and its [panes] (each from its section, [paneRow]). [systemPages]:
- * System pages a surface has besides the sections (the Manage page's Security), titled by id.
- */
-fun settingsNav(sections: List<SettingsSection>, panes: List<PaneRow>, systemPages: Map<String, String> = emptyMap()): SettingsNav {
-    val paneIds = panes.mapNotNull { it.sectionId }.toSet()
-    val core = sections.filter { it.id !in paneIds }
-    val (off, on) = panes.partition { it.state.kind == PaneState.Kind.OFF }
-    fun item(p: PaneRow) = SettingsNav.Item(p.sectionId ?: p.id, p.title, p.state)
-    return SettingsNav(
-        panel = core.filter { it.id !in SettingsNav.SYSTEM }.map { SettingsNav.Item(it.id, it.title) },
-        panes = on.map(::item),
-        off = off.map(::item),
-        system = SettingsNav.SYSTEM.mapNotNull { id -> core.firstOrNull { it.id == id }?.let { SettingsNav.Item(id, it.title) } ?: systemPages[id]?.let { SettingsNav.Item(id, it) } },
-    )
-}
-
-/** "5 on · 1 off", over the Overview's panes. */
-fun panesSummary(panes: List<PaneRow>): String {
-    val off = panes.count { it.state.kind == PaneState.Kind.OFF }
-    return if (off == 0) manageText("manage.overview.on", "count" to panes.size)
-    else manageText("manage.overview.summary", "on" to panes.size - off, "off" to off)
-}
+/** The sidebar from the panel's [sections]. [systemPages]: System pages a surface has besides the sections (the Manage page's Security), titled by id. */
+fun settingsNav(sections: List<SettingsSection>, systemPages: Map<String, String> = emptyMap()): SettingsNav = SettingsNav(
+    panel = sections.filter { it.id !in SettingsNav.SYSTEM }.map { SettingsNav.Item(it.id, it.title) },
+    system = SettingsNav.SYSTEM.mapNotNull { id -> sections.firstOrNull { it.id == id }?.let { SettingsNav.Item(id, it.title) } ?: systemPages[id]?.let { SettingsNav.Item(id, it) } },
+)
 
 /** The Overview's buttons, in their order, with what each says once started. Both surfaces offer these; Reboot is the Manage page's, behind the panel's code. */
 enum class OverviewAction(val key: String, private val button: () -> String, private val notice: () -> String, val run: (PanelActions) -> String?) {

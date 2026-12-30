@@ -26,6 +26,7 @@ tasks.withType<Test>().configureEach {
 dependencies {
     api(project(":glassworks-pane-api"))
     api(project(":esphome-api-android")) // brings :esphome-api
+    implementation(project(":sendspin")) // WsClient, shared with Vitro
     // QR code in the settings overlay (encoder only, pure Java, Apache-2.0).
     implementation("com.google.zxing:core:3.5.3")
 

@@ -56,10 +56,7 @@ class ManageCssTest {
         assertEquals("column", computed(rules, button, "flex-direction"))
         assertEquals("2px", computed(rules, button + El("span"), "height"))
         val nav = menu + El("div", "drop") + El("nav")
-        val off = nav + El("details", "off") + El("summary")
-        for (prop in listOf("width", "height", "flex-direction", "gap")) assertEquals("Off group's $prop", null, computed(rules, off, prop))
-        assertEquals("flex", computed(rules, off, "display"))
-        val inside = listOf(off, nav + El("h3"), nav + El("a", "ni") + El("span", "nt"), nav + El("details", "off") + El("a", "ni"),
+        val inside = listOf(nav + El("h3"), nav + El("a", "ni") + El("span", "nt"),
             menu + El("div", "drop") + El("form", "who") + El("span") + El("span", "nm"))
         for (path in inside) {
             val hit = rules.filter { "menu" in it.selector && matches(it.selector, path) }.map { it.selector }

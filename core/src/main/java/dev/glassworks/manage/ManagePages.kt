@@ -10,7 +10,6 @@ import dev.glassworks.settings.CoreSettings
 import dev.glassworks.pane.BlueprintAction
 import dev.glassworks.pane.BlueprintSurface
 import dev.glassworks.pane.ChipTone
-import dev.glassworks.pane.PaneState
 import dev.glassworks.pane.SettingsChange
 import dev.glassworks.pane.chipTone
 import dev.glassworks.settings.settingsText
@@ -77,18 +76,13 @@ ${if (problem != null) """<p class="err">${esc(problem)}</p>""" else ""}
     // ------------------------------------------------------------------ the signed-in frame
 
     private fun nav(s: PanelStatus, current: String, viewer: Viewer): String {
-        fun item(path: String, title: String, chip: String = "", grey: Boolean = false) =
-            """<a class="ni${if (path == current) " on" else ""}${if (grey) " grey" else ""}" href="${esc(path)}"${if (path == current) " aria-current=\"page\"" else ""}><span class="nt">${esc(title)}</span>$chip</a>"""
-        fun pane(p: SettingsNav.Item) = item(jump(p.id), p.title, p.state?.let(::navDot).orEmpty(), grey = p.state?.kind == PaneState.Kind.CANT_RUN)
-        // The panel's sidebar (settingsNav), with the Security page this surface adds; each pane's status dot at
-        // the row's end, as on the panel (maintainer 2026-11-15: one look).
-        val n = settingsNav(s.sections, s.panes, OWN_PAGES)
-        val panes = n.panes.joinToString("") { pane(it) } + if (n.off.isEmpty()) "" else
-            """<details class="off"${if (n.off.any { "/" + it.id == current }) " open" else ""}><summary>${esc(manageText("manage.nav.off", "count" to n.off.size))}</summary>${n.off.joinToString("") { pane(it) }}</details>"""
+        fun item(path: String, title: String) =
+            """<a class="ni${if (path == current) " on" else ""}" href="${esc(path)}"${if (path == current) " aria-current=\"page\"" else ""}><span class="nt">${esc(title)}</span></a>"""
+        // The panel's sidebar (settingsNav), with the Security page this surface adds.
+        val n = settingsNav(s.sections, OWN_PAGES)
         return """<div class="brand">${PageShell.mark(Look.DONE, "bm")}<div><b>${esc(s.name)}</b><small>${esc(if (s.name == "Glasshouse") s.frame else "Glasshouse · ${s.frame}")}</small></div></div>
 <nav>${item("/", manageText("manage.nav.overview"))}""" +
             (if (n.panel.isNotEmpty()) """<h3>${esc(manageText("manage.nav.panel"))}</h3>${n.panel.joinToString("") { item(jump(it.id), it.title) }}""" else "") +
-            (if (n.panes.isNotEmpty() || n.off.isNotEmpty()) "<h3>${esc(manageText("manage.nav.panes"))}</h3>$panes" else "") +
             """<h3>${esc(manageText("manage.nav.system"))}</h3>${n.system.joinToString("") { item(if (it.id in OWN_PAGES) "/" + it.id else jump(it.id), it.title) }}</nav>
 ${foot(viewer)}"""
     }
@@ -117,21 +111,6 @@ ${foot(viewer)}"""
     private fun action(v: Viewer, path: String, label: String, cls: String = "pill") =
         """<form method="post" action="${esc(path)}">${csrf(v)}<button class="$cls" type="submit">${esc(label)}</button></form>"""
 
-    /** A pane's dot in the nav, in its status colour, as the panel's sidebar draws it; its word is for screen readers. */
-    private fun navDot(state: PaneState): String {
-        val label = state.statusWord ?: return ""
-        return """<i class="dot ${tone(state)}" role="img" aria-label="${esc(manageText("manage.nav.status", "label" to label))}"></i>"""
-    }
-
-    private fun tone(state: PaneState) = when (state.chipTone) { ChipTone.OK -> "ok"; ChipTone.PROBLEM -> "bad"; ChipTone.QUIET -> "off" }
-
-    /** The pane's chip: its word ([statusWord]) and dot ([chipTone]), the same as the panel's rail (#243). */
-    private fun chip(state: PaneState): String {
-        val label = state.statusWord ?: return ""
-        val tone = tone(state)
-        return """<span class="chip" aria-label="${esc(manageText("manage.nav.status", "label" to label))}"><i class="dot $tone"></i>${esc(label)}</span>"""
-    }
-
     // ------------------------------------------------------------------ pages
 
     fun overview(s: PanelStatus, v: Viewer, actions: PanelActions, notice: String?): String {
@@ -140,16 +119,12 @@ ${foot(viewer)}"""
             val inner = """<small>${esc(t.label)}</small><b>$dot${esc(t.value)}</b><span>${esc(t.detail)}</span>"""
             if (t.href != null) """<a class="tile" href="${esc(t.href)}">$inner</a>""" else """<div class="tile">$inner</div>"""
         }
-        val panes = s.panes.joinToString("") { p ->
-            """<a class="row" href="${esc(jump(p.id))}"><div><b>${esc(p.title)}</b><span>${esc(p.state.statusDetail)}</span></div>${chip(p.state)}<i class="chev" aria-hidden="true">›</i></a>"""
-        }
         val buttons = OverviewAction.entries.joinToString("") { a ->
             action(v, "/action/${a.key}", a.label) + if (a == OverviewAction.RESTART && actions.canReboot) action(v, "/action/reboot", manageText("manage.overview.reboot")) else ""
         }
         val main = """<section class="card hero">${PageShell.mark(Look.DONE, "hm")}<div class="ht"><h1><i class="dot ok"></i>${esc(manageText("manage.overview.running"))}</h1>
 <p class="meta${if (s.legacy) " lgm" else ""}">${esc(manageText("manage.overview.uptime", "version" to s.version, "duration" to duration(s.uptimeMs)))}${if (s.legacy) LEGACY_CHIP else ""}</p></div><div class="acts">$buttons</div></section>
-<section class="tiles">$tiles</section>""" +
-            (if (s.panes.isNotEmpty()) """<section class="card list"><div class="lh"><b>${esc(manageText("manage.nav.panes"))}</b><span>${esc(panesSummary(s.panes))}</span></div>$panes</section>""" else "")
+<section class="tiles">$tiles</section>"""
         return frame(s, "/", manageText("manage.nav.overview"), v, main + everySection(s, v), notice)
     }
 
@@ -157,33 +132,26 @@ ${foot(viewer)}"""
      * Every section under the Overview, in the nav's order, each under its own anchor: the nav jumps there rather than
      * opening a page per section. A section's dialogs, problems and live view still open at its own path.
      */
-    private fun everySection(s: PanelStatus, v: Viewer): String {
-        val n = settingsNav(s.sections, s.panes, OWN_PAGES)
-        return (n.panel + n.panes + n.off + n.system).filter { it.id !in OWN_PAGES }.joinToString("") { item ->
-            val pane = s.panes.firstOrNull { (it.sectionId ?: it.id) == item.id }
-            val sec = s.sections.firstOrNull { it.id == item.id }
-            val id = pane?.id ?: item.id
-            """<div class="sect" id="${anchorOf(id)}">""" +
-                section(s, v, "/$id", pane?.title ?: item.title, pane?.state, sec, pane?.links.orEmpty(), onePage = true) + "</div>"
+    private fun everySection(s: PanelStatus, v: Viewer): String =
+        settingsNav(s.sections, OWN_PAGES).all.filter { it.id !in OWN_PAGES }.joinToString("") { item ->
+            """<div class="sect" id="${anchorOf(item.id)}">""" +
+                section(s, v, "/${item.id}", item.title, s.sections.firstOrNull { it.id == item.id }, onePage = true) + "</div>"
         }
-    }
 
     /**
-     * A settings page, drawn as the panel's menu draws it (#242): the heading with "Panes ›" for a pane,
+     * A settings page, drawn as the panel's menu draws it (#242): the heading,
      * its on/off at top right, why it can't run, then its items, each changeable here as on the panel.
-     * A pane's [state] puts its chip after the heading on a phone, where the nav is folded away.
      * [dialog]: an item's edit or a question over the page. [problem]: what went wrong with the last change, a
      * link to the item at [problemSee] when it says where to fix it ([SettingsItem.Switch.see]).
      * [restart]: a change waits for the app to start again.
      */
-    fun section(s: PanelStatus, v: Viewer, path: String, title: String, state: PaneState?, sec: SettingsSection?,
-                links: List<Pair<String, String>> = emptyList(), dialog: Dialog? = null, problem: String? = null, restart: Boolean = false,
+    fun section(s: PanelStatus, v: Viewer, path: String, title: String, sec: SettingsSection?,
+                dialog: Dialog? = null, problem: String? = null, restart: Boolean = false,
                 notice: String? = null, problemSee: String? = null, paused: Boolean = false, onePage: Boolean = false): String {
         val heading = sec?.heading ?: title
         val why = sec?.let { runCatching { it.unavailable() }.getOrNull() }
         val master = sec?.master?.takeIf { why == null }?.let { m -> toggle(v, sec.id, SettingsChange.MASTER, m, heading) }.orEmpty()
-        val head = """<div class="phr">${if (state != null) """<span class="crumb">${esc(manageText("manage.nav.panes"))} ›</span>""" else ""}<h1 class="ph">${esc(heading)}</h1>""" +
-            """${state?.let { """<span class="pchip">${chip(it)}</span>""" }.orEmpty()}$master</div>"""
+        val head = """<div class="phr"><h1 class="ph">${esc(heading)}</h1>$master</div>"""
         // A page whose rows change by themselves (the dock row) reloads itself: the page has no scripts. Never under a
         // dialog, and the person can pause it (WCAG 2.2.1: a reload restarts a screen reader).
         val follows = when {
@@ -202,13 +170,10 @@ ${foot(viewer)}"""
         ).joinToString("")
         val card = if (sec == null) """<section class="card list pg"><div class="row static note"><span>${esc(manageText("manage.section.notRunning"))}</span></div></section>"""
             else """<section class="card list pg">${items(v, path, sec.id, sec.items)}</section>"""
-        val off = state?.kind == PaneState.Kind.OFF
-        val more = if (off || links.isEmpty()) "" else """<section class="card list">${links.joinToString("") { (label, href) ->
-            """<a class="row" href="${esc(href)}"><div><b>${esc(label)}</b></div><i class="chev" aria-hidden="true">›</i></a>""" }}</section>"""
         val overlay = if (dialog != null && sec != null) dialog(v, path, sec, dialog) else ""
-        if (onePage) return head + lines + card + more
+        if (onePage) return head + lines + card
         val reload = if (live && !paused && overlay.isEmpty()) """<meta http-equiv="refresh" content="$LIVE_RELOAD_S;url=${esc(path)}">""" else ""
-        return frame(s, path, title, v, head + lines + card + more, notice, overlay, reload)
+        return frame(s, path, title, v, head + lines + card, notice, overlay, reload)
     }
 
     /** A question or an item's edit over a settings page, as the panel's sheet ([Dialog]). */
@@ -625,7 +590,7 @@ ${ownCard(v, s, "log")}<section class="card logs">$rows</section>"""
 .brand{display:flex;gap:14px;align-items:center;padding:0 12px 26px}.brand .bm{width:34px;height:34px;flex:none}.brand b{display:block;font-size:18px;font-weight:500}.brand small{color:var(--muted);font-size:14px}
 nav{display:flex;flex-direction:column;gap:2px;flex:1}nav h3{margin:20px 12px 6px;font-size:12px;letter-spacing:.14em;text-transform:uppercase;color:var(--faint);font-weight:600}
 .ni{display:flex;align-items:center;justify-content:space-between;padding:10px 12px;border-radius:12px;text-decoration:none;font-size:16px;border:1px solid transparent}
-.ni:hover{background:var(--hover)}.ni.on{background:var(--glass);border-color:var(--edge)}.ni.grey{color:var(--faint)}
+.ni:hover{background:var(--hover)}.ni.on{background:var(--glass);border-color:var(--edge)}
 .who{display:flex;align-items:center;justify-content:space-between;gap:8px;border-top:1px solid var(--edge);margin-top:18px;padding:16px 12px 0;font-size:14px;color:var(--muted)}
 .who>span{display:flex;align-items:center;gap:8px;min-width:0}.who .nm{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .who button{background:none;border:0;color:var(--muted);font:inherit;cursor:pointer;padding:0;white-space:nowrap;flex:none}.who button:hover{color:var(--fg)}
@@ -652,10 +617,8 @@ a.tile{text-decoration:none}a.tile:hover{background:var(--hover)}.tile small{col
 .lg .chip:focus-visible{outline:2px solid var(--sky);outline-offset:3px}.lg:hover .tip,.lg:focus-within .tip{display:block}
 .lg .tip{display:none;position:absolute;left:0;top:calc(100% + 8px);z-index:4;max-width:420px;padding:12px 16px;border-radius:14px;border:1px solid var(--edge);background:var(--bg-2);color:var(--fg);font-size:14px;line-height:1.45;white-space:normal;box-shadow:0 20px 40px rgba(0,0,0,.35)}
 .ni .nt{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.ni .dot{margin-left:10px}
-details.off summary{list-style:none;cursor:pointer;display:flex;justify-content:space-between;align-items:center;padding:8px 12px;font-size:12px;letter-spacing:.12em;text-transform:uppercase;color:var(--faint);font-weight:600}
-details.off summary::-webkit-details-marker{display:none}details.off summary::after{content:"›";font-size:18px;letter-spacing:0;transition:transform .15s}details.off[open] summary::after{transform:rotate(90deg)}
 .phr{display:flex;align-items:center;gap:14px;margin:0 0 6px}.phr .ph{flex:1;min-width:0;margin:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.crumb{color:var(--faint);font-size:28px;font-weight:300;white-space:nowrap}.pchip{display:none}.pg{margin-top:18px}
+.pg{margin-top:18px}
 .tgf{margin:0;flex:none}.tg{position:relative;display:block;width:${Tokens.Toggle.W}px;height:${Tokens.Toggle.H}px;border-radius:999px;border:1px solid var(--edge);background:var(--field);cursor:pointer;padding:0}
 .tg i{position:absolute;top:${Tokens.Toggle.KNOB_INSET - 1}px;left:${Tokens.Toggle.KNOB_INSET - 1}px;width:${Tokens.Toggle.H - 2 * Tokens.Toggle.KNOB_INSET}px;height:${Tokens.Toggle.H - 2 * Tokens.Toggle.KNOB_INSET}px;border-radius:50%;background:var(--muted)}
 .tg.on{background:linear-gradient(90deg,var(--sky),var(--violet));border-color:transparent}.tg.on i{left:auto;right:${Tokens.Toggle.KNOB_INSET - 1}px;background:#fff}
@@ -718,7 +681,7 @@ background:radial-gradient(circle at 30% 26%,rgba(255,255,255,.95),transparent 3
 .tiles{grid-template-columns:1fr;gap:0;background:var(--glass);border:1px solid var(--edge);border-radius:22px;padding:4px 20px}
 .tile{flex-direction:row;align-items:center;justify-content:space-between;border:0;border-bottom:1px solid var(--edge);border-radius:0;background:none;padding:14px 0}
 .tile:last-child{border-bottom:0}.tile small{color:var(--fg);font-size:16px}.tile b{font-size:14px;color:var(--muted);gap:8px}.tile span{display:none}
-.crumb{font-size:20px}.pchip{display:inline-flex}.ptl{grid-template-columns:repeat(2,minmax(0,1fr))}.banner{flex-wrap:wrap}
+.ptl{grid-template-columns:repeat(2,minmax(0,1fr))}.banner{flex-wrap:wrap}
 .row.bp{flex-wrap:wrap;row-gap:10px}.row.bp>div:first-child{flex-basis:100%}
 .ucg{grid-template-columns:1fr}.list{padding:4px 20px}.row{min-height:56px}.row.static{flex-wrap:wrap;row-gap:4px}.row em{flex-basis:100%;max-width:none;text-align:left}.row b{font-size:16px}.row span{font-size:14px}.chev{display:none}
 .ph{font-size:32px}.sub{font-size:15px;margin-bottom:18px}.lt{flex-direction:column;gap:0}.dl{text-align:left;margin:0 0 14px}.search{flex-basis:100%}

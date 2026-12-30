@@ -16,7 +16,6 @@ import dev.glassworks.manage.OverviewAction
 import dev.glassworks.manage.PanelActions
 import dev.glassworks.manage.PanelStatus
 import dev.glassworks.manage.Tile
-import dev.glassworks.manage.panesSummary
 import dev.glassworks.pane.PaneState
 import dev.glassworks.ui.Glass
 import dev.glassworks.ui.Inter
@@ -26,7 +25,7 @@ import dev.glassworks.ui.Wrap
 /**
  * The settings menu's first page, the Manage page's Overview on the panel: what it runs and since when,
  * with Reload dashboard, Restart app and Check for updates; Home Assistant, Wi-Fi, the engine and memory
- * as tiles ([columns] to a row, which the menu sets from the page's width); then every pane with its state, each opening its page ([onPane]). All
+ * as tiles ([columns] to a row, which the menu sets from the page's width). All
  * from the Manage page's own [PanelStatus] and [PanelActions]. Main thread.
  */
 class OverviewPage(context: Context, columns: Int) : LinearLayout(context) {
@@ -40,8 +39,6 @@ class OverviewPage(context: Context, columns: Int) : LinearLayout(context) {
             val s = last ?: return
             bind(s, actions ?: return)
         }
-
-    var onPane: ((String) -> Unit)? = null
 
     private val g = Glass(context)
     private var actions: PanelActions? = null
@@ -61,14 +58,13 @@ class OverviewPage(context: Context, columns: Int) : LinearLayout(context) {
         last = s
         // Drawn anew only when what it's made of changes: a rebuild would cancel a tap in progress. The
         // uptime and the tiles' readings change in place.
-        val shape = listOf(settingsText.language(), s.tiles.map { it.label to (it.tone != null) }, s.panes.map { listOf(it.id, it.title, it.state) }, answer)
+        val shape = listOf(settingsText.language(), s.tiles.map { it.label to (it.tone != null) }, answer)
         if (shape == drawn) { meta?.text = meta(s); s.tiles.forEachIndexed { n, t -> tileViews.getOrNull(n)?.invoke(t) }; return }
         drawn = shape
         tileViews.clear()
         removeAllViews()
         addView(hero(s, a), LayoutParams(-1, -2))
         addView(tiles(s.tiles), LayoutParams(-1, -2).apply { topMargin = g.px(GAP) })
-        if (s.panes.isNotEmpty()) addView(panes(s), LayoutParams(-1, -2).apply { topMargin = g.px(GAP) })
     }
 
     private fun card() = LinearLayout(context).apply {
@@ -171,36 +167,6 @@ class OverviewPage(context: Context, columns: Int) : LinearLayout(context) {
     }
 
     private fun meta(s: PanelStatus) = settingsText("settings.overview.uptime", "version" to s.version, "duration" to ManagePages.duration(s.uptimeMs))
-
-    private fun panes(s: PanelStatus) = card().apply {
-        addView(LinearLayout(context).apply {
-            orientation = HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            addView(g.text(16.5f, Glass.TX, Inter.MEDIUM).apply { text = settingsText("settings.nav.panes") }, LayoutParams(0, -2, 1f))
-            addView(g.text(14f, Glass.MU).apply { text = panesSummary(s.panes) })
-        }, LayoutParams(-1, -2).apply { bottomMargin = g.px(6f) })
-        s.panes.forEach { p ->
-            addView(View(context).apply { setBackgroundColor(Glass.BD) }, LayoutParams(-1, g.px(1f).coerceAtLeast(1)))
-            addView(LinearLayout(context).apply {
-                orientation = HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                minimumHeight = g.px(ROW_MIN)
-                setPadding(0, g.px(8f), 0, g.px(8f))
-                val off = p.state.kind == PaneState.Kind.OFF
-                addView(LinearLayout(context).apply {
-                    orientation = VERTICAL
-                    addView(g.text(16.5f, if (off) Glass.MU else Glass.TX).apply { text = p.title; setSingleLine(); ellipsize = TextUtils.TruncateAt.END })
-                    if (p.state.statusDetail.isNotEmpty()) addView(g.text(14f, Glass.MU).apply { text = p.state.statusDetail; setSingleLine(); ellipsize = TextUtils.TruncateAt.END },
-                        LayoutParams(-1, -2).apply { topMargin = g.px(4f) })
-                }, LayoutParams(0, -2, 1f).apply { marginEnd = g.px(14f) })
-                p.state.statusWord?.let { addView(g.statusChip(it, SettingsSidebar.dotColor(p.state))) }
-                addView(g.text(24f, Glass.FA, Inter.LIGHT).apply { text = "›" }, LayoutParams(-2, -2).apply { marginStart = g.px(14f) })
-                contentDescription = p.title
-                val id = p.sectionId
-                if (id != null) { isClickable = true; setOnClickListener { onPane?.invoke(id) } }
-            }, LayoutParams(-1, -2))
-        }
-    }
 
     private fun toneColor(t: Tile.Tone) = when (t) {
         Tile.Tone.OK -> Glass.GREEN
