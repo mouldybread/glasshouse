@@ -15,6 +15,7 @@ import android.os.Looper
 import android.os.Process
 import android.os.SystemClock
 import android.util.Log
+import dev.glassworks.platform.Platform
 import java.io.File
 import kotlin.system.exitProcess
 
@@ -38,6 +39,7 @@ class RestartActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        Platform.guardAutofill(window)
         // It wears the app's theme (Theme.Kiosk), so its launch backdrop is what shows between the two processes, the
         // way the app stood: no turn on a frame held to one orientation (the Mirror's portrait).
         requestedOrientation = intent.getIntExtra(EXTRA_ORIENTATION, ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED)
