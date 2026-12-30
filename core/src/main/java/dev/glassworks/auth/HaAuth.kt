@@ -1,5 +1,6 @@
 package dev.glassworks.auth
 
+import dev.glassworks.pocket.HomeConnection
 import dev.glassworks.SignInNotStored
 import android.content.Context
 import android.os.Handler
@@ -35,10 +36,24 @@ object HaAuth {
          * [signIn] names the stored sign-in the token belongs to ([AccessTokenCache.generation]): it changes when the
          * panel is signed in again (as another user, or the same one anew), never when the token is only refreshed.
          */
-        data class Ok(val accessToken: String, val expiresIn: Long, val signIn: Long = 0L) : Access() {
+        data class Ok(val accessToken: String, val expiresIn: Long, val signIn: Long = 0L,
+            /** Upstream's Pocket network binding. Glasshouse has no Pocket: always null. */
+            val connection: HomeConnection? = null,
+        ) : Access() {
             override fun toString() = "Ok(expiresIn=$expiresIn, signIn=$signIn)"
         }
-        data class Failed(val reason: String, val signedOut: Boolean) : Access()
+        data class Failed(val reason: String, val signedOut: Boolean) : Access() {
+            /** The sign-in this answer is about ([signInGeneration]), so Vitro can ignore one about an older sign-in. */
+            var signIn: Long = 0L
+                private set
+            /** Non-null when HA returned 403 (`access_denied` or plain 403). Upstream's Vitro reads it. */
+            var deniedReason: String? = null
+                private set
+            constructor(reason: String, signedOut: Boolean, signIn: Long, deniedReason: String? = null) : this(reason, signedOut) {
+                this.signIn = signIn
+                this.deniedReason = deniedReason
+            }
+        }
     }
 
     /** The Manage log reads it as "Setup" (S1Manage.logSource). */
@@ -88,7 +103,7 @@ object HaAuth {
      * ([movedAway]), although the old sign-in is still stored (#467).
      */
     val signedIn: Boolean get() = stored != null
-    internal val signInGeneration: Long get() = cache.generation()
+    val signInGeneration: Long get() = cache.generation()
 
     /** The HA base URL the stored token belongs to, if a sign-in is stored (also after a move). */
     val signedInBase: String? get() = if (::prefs.isInitialized) prefs.auth?.haBase else null
@@ -252,9 +267,9 @@ object HaAuth {
             val epoch = cache.generation()
             val auth = prefs.auth
             if (auth != null && knownRefreshToken == null) knownRefreshToken = auth.refreshToken
-            if (auth == null) { done(Access.Failed("not signed in", signedOut = true)); return@execute }
+            if (auth == null) { done(Access.Failed("not signed in", true, signInGeneration)); return@execute }
             // Before the cache: a cached token must not go out either.
-            if (!auth.isFor(prefs.haBase)) { done(Access.Failed("Home Assistant moved", signedOut = false)); return@execute }
+            if (!auth.isFor(prefs.haBase)) { done(Access.Failed("Home Assistant moved", false, signInGeneration)); return@execute }
             done(Access.Ok(auth.refreshToken, 3600L, epoch))
         }
     }

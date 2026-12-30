@@ -5,12 +5,13 @@
 package dev.glassworks.engine
 
 import android.app.Activity
+import android.content.Context
 import android.view.View
 import org.json.JSONObject
 
 /**
  * The web engine that shows the dashboard. One per process: it reads its [EngineSettings] once, at
- * the first [open], so the process must restart to change them.
+ * the first [open], so the process must restart to change them, but for the dashboard's address ([readdress]).
  *
  * It is a kiosk engine, with no prompts. A page the app trusts ([PageHost.trusts]: Home Assistant and the
  * secure-context hosts) gets every permission it asks for and the microphone and the camera for
@@ -19,7 +20,7 @@ import org.json.JSONObject
  * for them.
  */
 interface Engine {
-    /** What the engine started with, or null before the first [open]. */
+    /** What the engine started with, and the address it took on since ([readdress]); null before the first [open]. */
     val started: EngineSettings?
 
     /**
@@ -69,6 +70,20 @@ interface Engine {
      * saves some of its profile a moment after a change, and a kill before then leaves it broken for good (#1890).
      */
     fun beforeRestart(done: () -> Unit) = done()
+
+    /**
+     * The dashboard moved, and the app's settings have its new address: the engine takes on what they say now of
+     * [EngineSettings.secureHosts] and [EngineSettings.dashboard], without a restart. [done] runs on the main thread: true
+     * once a page loaded from then on is what it would be after one, false where only a restart can do it, as in most
+     * engines, or where it failed. A call before the last one's answer takes its place, and only its [done] runs.
+     */
+    fun readdress(context: Context, done: (Boolean) -> Unit) = done(false)
+
+    /**
+     * An address was asked for ([readdress]) and the engine hasn't confirmed it, or couldn't. [started] may not be what it
+     * goes by then, so also a dashboard back at the address [started] has needs a [readdress].
+     */
+    val addressOpen: Boolean get() = false
 }
 
 /** What an engine starts with. */
@@ -92,11 +107,19 @@ data class EngineSettings(
      * [dashboard].
      */
     val localOrigin: String? = null,
-)
+    /** The log leaves out [secureHosts]: someone's phone, not a panel (dev.glassworks.pocket.PocketMode.keepsQuiet). */
+    val quiet: Boolean = false,
+) {
+    /** [zoom] as Android's `densityDpi`, 0 for the screen's own: every engine draws at this one, so their pages match. */
+    val densityDpi: Int get() = if (zoom > 0f) Math.round(zoom * 160f) else 0
+}
 
 /** A page in one activity. Call it on the main thread. */
 interface Page {
     val view: View
+
+    /** A parked page can show its document again without loading only while its session still belongs here. */
+    val canReuseDocument: Boolean get() = true
 
     fun load(url: String)
 
@@ -124,6 +147,12 @@ interface Page {
      */
     fun restart()
 
+    /** The panel signed out of Home Assistant: drop the live session, views, overlays and back history at once. */
+    fun onSignedOut() {}
+
+    /** The panel's sign-in changed (e.g. replaced via Manage): if this page holds an older sign-in, drop it at once. */
+    fun onSignInChanged() {}
+
     /** Sends [message] to every connected [PagePort]. A port that fails is skipped. */
     fun post(message: JSONObject)
 
@@ -143,12 +172,53 @@ interface Page {
     val keepsPageThroughLoad: Boolean get() = false
 
     /**
+     * Whether what the page shows now says itself that something is loading (Vitro's "Opening Energy"): the core keeps
+     * its own loading bar off until it no longer does. Read as the bar would show, so it may change at any time.
+     */
+    val showsLoading: Boolean get() = false
+
+    /**
      * Whether the page is shown. A page that isn't shown stops painting and runs as a background tab does, its
      * timers slowed; [active] true shows it again. Only a page in a view that is on screen should be active: an
      * engine may also follow the view's own surface (GeckoView does), so call it when the page is hidden or shown
      * inside an activity that stays in front, not to show a page behind another app. Does nothing after [close].
      */
     fun setActive(active: Boolean) {}
+
+    /** Clear to this opaque color, or null for the original background. Never cover painted content. Main thread. */
+    fun setSurfaceColor(color: Int?) {}
+
+    /**
+     * Something opaque of the panel's own, its screensaver or the black it sleeps under ([setDark]), covers the whole page
+     * ([covered] true), or is about to go (false, before it does). An engine may stop drawing what nobody can see meanwhile, and has it up to date by the
+     * time the call with false returns. Unlike [setActive], the page stays in use: what makes a sound and a call go on,
+     * but no window of its own (a dialog, a menu) may lie over what covers it. Does nothing by default, and after [close].
+     */
+    fun setCovered(covered: Boolean) {}
+
+    /**
+     * The panel sleeps with its display on: the activity is about to draw black over the page ([dark] true), and takes the
+     * touch that wakes it. An engine closes or hides every window of its own first, a dialog or a menu: it would lie over
+     * the black, and that touch would land on it. False once the panel is awake and the finger that woke it is up. Does
+     * nothing by default, and after [close].
+     */
+    fun setDark(dark: Boolean) {}
+
+    /**
+     * The panel draws a control of its own over the page's bottom edge and takes the touches there: the audio tab, while
+     * music plays (#3996). [area]: where, in the window's px; null once it's gone. An engine may keep its page's controls
+     * and its last row clear of it. Does nothing by default, and after [close].
+     */
+    fun setBottomCover(area: android.graphics.Rect?) {}
+
+    /**
+     * Makes [block] beside the page, on the page's own connection, and gives [done] the view to place, or null and why
+     * not. On the main thread, never after the block closed. [done] is called again when that changes: with a new view to
+     * put in the last one's place (it was edited), or with null (it was deleted, the user may not open it any more, Home
+     * Assistant is gone). After [ViewProblem.OFFLINE] ask again with a new block. Closing what this returns ends the
+     * block; take its view off the screen too. Null, and [done] never called, when the engine draws no cards itself.
+     */
+    fun openBlock(block: ViewBlock, done: (view: View?, problem: ViewProblem?) -> Unit): AutoCloseable? = null
 
     /**
      * Ends the page for good: its content (scripts, timers, sockets) stops and the engine frees what it held. Its
@@ -162,6 +232,9 @@ interface Page {
 
 /** A page script's connection to the app (the web extension's native port). */
 interface PagePort {
+    /** Browser storage that sent this report. Empty for the default context, null for a native port. */
+    val storageContext: String? get() = null
+
     /** The URL of the page that opened the port. */
     val url: String?
 
@@ -171,8 +244,39 @@ interface PagePort {
     fun post(message: JSONObject)
 }
 
+/**
+ * A row of the app's own in Home Assistant's sidebar ([PageHost.sidebarRows]): Glassworks Pocket's settings, and the way
+ * to the Home Assistant app.
+ */
+class SidebarRow(
+    /** Names the row among the app's: "settings". */
+    val key: String,
+    /** The row's words, in the panel's language. */
+    val label: String,
+    /** Its icon: SVG path data on a 24-unit grid, drawn in the theme's color. */
+    val icon: String,
+    /** It opens another app: the sidebar closes behind it. Otherwise the sidebar stays, for [open] to draw over. */
+    val leaves: Boolean = false,
+    /** Someone tapped it. */
+    val open: (SidebarPlace) -> Unit,
+)
+
+/** The sidebar a [SidebarRow] was tapped in: where it is, for the app to draw something of its own in the same place. */
+class SidebarPlace(
+    /** The sidebar on screen: the open drawer, the dock, or the narrow rail of icons. */
+    val view: View,
+    /** Closes the drawer. False for a sidebar that stays beside the page, and for one that's closed already. */
+    val close: () -> Boolean,
+)
+
 /** What a [Page] reports. Every call comes on the main thread. */
 interface PageHost {
+    /**
+     * The app's own rows in Home Assistant's sidebar, under its notifications, or none. Only an engine that draws that
+     * sidebar itself (Vitro) has room for them. Asked each time it draws the sidebar, so it must be quick.
+     */
+    fun sidebarRows(): List<SidebarRow> = emptyList()
+
     /** The panel's microphone switch applies to both the pane and the browser dialog. */
     val assistMicMuted: Boolean get() = false
     /**
@@ -194,9 +298,18 @@ interface PageHost {
     /** True when the panel handled an Assist action. Otherwise the engine opens HA's own dialog. */
     fun openAssist(startListening: Boolean, typeInstead: () -> Unit): Boolean = false
 
+    /** Somebody typed in the page: never what, and not what its own scripts write ([countTyping]). Main thread. */
+    fun onTyped() {}
+
     fun onPageStart(url: String)
     fun onPageStop(success: Boolean)
+
+    /** The live dashboard lost or recovered its connection after opening. Main thread. */
+    fun onDashboardConnection(connected: Boolean) {}
     fun onFirstPaint()
+
+    /** The compositor produced a frame after starting or restoring its surface. Main thread. */
+    fun onFirstComposite() {}
     fun onLocationChange(url: String?)
 
     /** A top-level load in the page's own window. Return a URL to load instead, or null to let it load. */
@@ -208,6 +321,18 @@ interface PageHost {
      * the dashboard (a Vitro island) says no to everything but its own address, so a link can't replace the card.
      */
     fun allowsLoad(url: String): Boolean = true
+
+    /**
+     * The page wants [url] in a window of its own (a link's `target`, `window.open`). True when the host opened it
+     * somewhere else, and the page stays where it is. False, as a panel has it: it loads in this page ([allowsLoad]).
+     */
+    fun opensWindow(url: String): Boolean = false
+
+    /**
+     * Whether the page stays clear of the on-screen keyboard: what it shows ends above it (#4204). A page that hosts a card in
+     * a frame of the dashboard (a Vitro island) says no: the dashboard keeps its size for the keyboard, with all that's in it.
+     */
+    val clearsKeyboard: Boolean get() = true
 
     /** The content process crashed, or the system [killed] it. The page shows nothing until [Page.restart]. */
     fun onContentGone(killed: Boolean)
