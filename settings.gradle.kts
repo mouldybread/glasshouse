@@ -50,3 +50,10 @@ project(":engine-gecko").projectDir = file("engines/engine-gecko")
 // Vitro, the native renderer the app tries before Gecko.
 include(":engine-vitro")
 project(":engine-vitro").projectDir = file("engines/engine-vitro")
+// Libraries upstream's Vitro depends on, copied unmodified with it (docs/vitro-sync.md).
+include(":sendspin")
+project(":sendspin").projectDir = file("libs/sendspin")
+include(":synced-audio")
+project(":synced-audio").projectDir = file("libs/synced-audio")
+include(":ha-webrtc")
+project(":ha-webrtc").projectDir = file("libs/ha-webrtc")
