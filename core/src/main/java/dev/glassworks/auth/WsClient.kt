@@ -1,3 +1,6 @@
+/* SPDX-License-Identifier: MIT
+ * Copied from libs/sendspin (MIT), as upstream Glassworks did before it became a library. */
+
 package dev.glassworks.auth
 
 import java.io.BufferedInputStream
