@@ -6,17 +6,27 @@ Vitro is upstream's native Lovelace renderer. This fork keeps it identical to th
 
 - `engines/engine-vitro`
 - `tools/vitro-parity`
+- `libs/sendspin`, `libs/synced-audio` and `libs/ha-webrtc`, which upstream's Vitro depends on. Vitro takes `WsClient` from sendspin, sendspin needs synced-audio, and only Vitro's device tests use ha-webrtc. ha-webrtc never ships. Release builds are not shrunk, so the unused sendspin and synced-audio classes do ship.
 
-Both were taken from upstream `main` in `77e51a2` (PR #2) and are unmodified. That replaced an earlier local edit to Vitro's `ParityShardTest` (`4fcbbc3`, a fixed shard count of 3).
+All five were last copied, unmodified, from upstream `b6dca65a1c` (2026-12-30).
 
 ## What the fork adds outside Vitro
 
 | Where | What | Why |
 |---|---|---|
-| `core`: `HaThreadClient.websocketUrl` (`a05c968`) | Forwards to `HaWebSocket.url` | Upstream's Vitro calls it, so it compiles unchanged |
-| `.github/workflows/pr.yml` (`8b95c30`) | `VITRO_GENERATED_SHARDS: 3` in the workflow's `env:` block, before `jobs:` | `ParityShardTest` looks for that line. The workflow runs no parity shards; the line keeps the test, and the copied Vitro, identical to upstream |
+| `core`: `HaThreadClient.websocketUrl` | Forwards to `HaWebSocket.url` | Upstream's Vitro calls it |
+| `core`: `dev.glassworks.engine`, `net/HappyEyeballs.kt`, `web/HaPageData.kt`, `web/HaPageStorage.kt` | Taken whole from upstream | The engine contract and the page storage Vitro uses. The fork never changed them, so take them again whenever Vitro needs newer ones |
+| `pane-api`: `HttpsTrust.sockets` | Never null, always through `HaTls.wrap` | Vitro's WebSocket opens its own TLS sockets. Without this it would ignore **Accept invalid certificate** |
+| `core`: `HaAuth.Access` | Upstream's `signIn`, `deniedReason` and `connection` (always null); `signInGeneration` public | Vitro matches tokens to sign-ins with them |
+| `core`: `AccessTokenCache.generation()` | Volatile field, no lock | Vitro reads it under its own locks (`LockOrderTest`) |
+| `core`: `WebContexts`, `pocket/HomeConnection` | Single-home stubs | Vitro's types name Pocket's. Glasshouse has one home and never builds a `HomeConnection` |
+| `core`: `Http.kt` | Accept-time tag only | Vitro's island server reads it. Streamed bodies stay removed |
+| `core`: `HaSocket.isClosed`, `AssistLauncher.showMuted` (a Toast), `assist.muted` string | Small additions Vitro calls | |
+| `testing`: `PasswordDots.kt` | Copied from upstream | Vitro's tests use it |
+| Root `build.gradle.kts` | Leaves out `MainActivitySignInTest`; `-PtestForks=N` | That test drives upstream's OAuth sign-in. The property caps Vitro's test JVMs on a small machine |
+| `.github/workflows/pr.yml` | `VITRO_GENERATED_SHARDS: 3` in the workflow's `env:` block, before `jobs:` | `ParityShardTest` looks for that line. The workflow runs no parity shards |
 
-The rule: when something in Vitro doesn't build or pass against this fork, change the core shim or `pr.yml`. Never change Vitro.
+The rule: when something in Vitro doesn't build or pass against this fork, change core, pane-api, testing or the root build. Never change Vitro or the libraries copied with it.
 
 ## The plan
 
@@ -61,16 +71,16 @@ Run these from the repository root on a clean `main`. Use PowerShell or a shell;
 4. **Copy Vitro and commit it alone.**
 
    ```powershell
-   git rm -r -q engines/engine-vitro tools/vitro-parity
-   git checkout $up -- engines/engine-vitro tools/vitro-parity
+   git rm -r -q engines/engine-vitro tools/vitro-parity libs/sendspin libs/synced-audio libs/ha-webrtc
+   git checkout $up -- engines/engine-vitro tools/vitro-parity libs/sendspin libs/synced-audio libs/ha-webrtc
    git commit -m "Update Vitro to upstream $($up.Substring(0,10))"
    ```
 
-5. **Build.** `./gradlew :generic-android:assembleDebug -Ps1Abi=arm64-v8a`. If upstream's Vitro needs something the core no longer has, add it to the core shim in a separate commit, as `HaThreadClient.websocketUrl` does. Do not edit Vitro.
+5. **Build.** `./gradlew :generic-android:assembleDebug -Ps1Abi=arm64-v8a`. If upstream's Vitro needs something the core no longer has, add it to the core shims in a separate commit (table above). If it depends on a new upstream library, add the library to the copy list and to `settings.gradle.kts`. Do not edit Vitro.
 
 6. **Check `VITRO_GENERATED_SHARDS`.** It in `pr.yml` must still match what `ParityShardTest` expects. If the test now wants another count, change `pr.yml`.
 
-7. **Run the tests** ([Running the tests](testing.md)). Compare any failures with the known ones there before blaming the update.
+7. **Run the tests** ([Running the tests](testing.md), with `-PtestForks=1` on a small machine). Compare any failures with the known ones there before blaming the update.
 
 8. **Open a pull request** from `sync/vitro-<date>`. Put the step 2 list in the description.
 
