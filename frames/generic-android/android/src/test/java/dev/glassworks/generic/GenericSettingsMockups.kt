@@ -33,10 +33,9 @@ import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.ShadowBuild
 
 /**
- * This app's settings menu, for the PR's screenshots (-Ps1MockupDir=<dir>): the rail's Panes, open (only the panes
- * the device can run), and each pane's page that the S1 app shares with it. A made-up Pixel Tablet with a microphone,
- * a speaker, Bluetooth LE and a camera, at its 1280x800 px (mdpi). A page this build has no pane for is skipped, so
- * the same class gives the *before* on an older build. Skipped unless asked:
+ * This app's settings menu, for the PR's screenshots (-Ps1MockupDir=<dir>): the one page scrolled to each section the
+ * real model has, the whole page as one tall picture, and a phone's width. A made-up Pixel Tablet with a microphone,
+ * a speaker, Bluetooth LE and a camera, at its 1280x800 px (mdpi). Skipped unless asked:
  *   ./gradlew :generic-android:testDebugUnitTest --tests '*GenericSettingsMockups*' -Ps1MockupDir=<dir>
  */
 @RunWith(RobolectricTestRunner::class)
@@ -84,18 +83,33 @@ class GenericSettingsMockups {
 
     @Test fun mockups() {
         assumeTrue("set -Ps1MockupDir=<dir> to write the mock-ups", dir != null)
-        for ((name, section) in listOf("01-panes" to "diagnostics", "02-notifications" to "notifications", "03-bluetooth-proxy" to "bluetooth-proxy",
-                "06-dashboard" to "dashboard")) {
-            menu(section)?.let { save(name, it) }
+        val runtime = GenericApp.runtime(GenericApp.frame(app), AppBuild("0.2.0", 200, debug = false, product = GenericApp.PRODUCT))
+        val ids = S1Settings.model(runtime, KioskPrefs(app), runtime.paneDefinitions(app), deviceSettings = true, fullScreen = {}, context = app).sections.map { it.id }
+        // The page scrolled to each section, as a tap in the sidebar leaves it.
+        ids.forEachIndexed { n, id -> menu(id)?.let { save("%02d-%s".format(n + 1, id), it) } }
+        // The whole page at once, as tall as it is.
+        menu(ids.first())?.let { o ->
+            o.measure(View.MeasureSpec.makeMeasureSpec(W, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(H, View.MeasureSpec.EXACTLY))
+            o.layout(0, 0, W, H)
+            val page = (o.findViewWithTag<View>(KioskSettingsOverlay.PAGE_TAG) as ViewGroup)
+            val tall = page.getChildAt(0).height + page.paddingTop + page.paddingBottom
+            page.measure(View.MeasureSpec.makeMeasureSpec(page.width, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(tall, View.MeasureSpec.EXACTLY))
+            page.layout(0, 0, page.width, tall)
+            val b = Bitmap.createBitmap(page.width, tall, Bitmap.Config.ARGB_8888)
+            Canvas(b).apply { drawColor(android.graphics.Color.rgb(12, 14, 20)) }.let(page::draw)
+            File(dir!!, "00-whole-page.png").outputStream().use { b.compress(Bitmap.CompressFormat.PNG, 100, it) }
         }
-        // Turned on, as from the page's switch: each page as the S1 app draws it.
-        val parts = GenericParts()
-        for ((id, key) in listOf("notifications" to "notifications_enabled", "bluetooth-proxy" to "bluetooth_proxy_enabled")) {
-            if (id !in GenericParts.PANES) continue
-            parts.paneFile(app, id).edit().putBoolean(key, true).commit()
-        }
-        for ((name, section) in listOf("04-notifications-on" to "notifications", "05-bluetooth-proxy-on" to "bluetooth-proxy")) {
-            menu(section)?.let { save(name, it) }
+    }
+
+    @Config(qualifiers = "w400dp-h800dp-port-mdpi")
+    @Test fun phone() {
+        assumeTrue("set -Ps1MockupDir=<dir> to write the mock-ups", dir != null)
+        menu("screen")?.let { o ->
+            o.measure(View.MeasureSpec.makeMeasureSpec(400, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(800, View.MeasureSpec.EXACTLY))
+            o.layout(0, 0, 400, 800)
+            val b = Bitmap.createBitmap(400, 800, Bitmap.Config.ARGB_8888)
+            o.draw(Canvas(b))
+            File(dir!!, "phone-screen.png").outputStream().use { b.compress(Bitmap.CompressFormat.PNG, 100, it) }
         }
     }
 
