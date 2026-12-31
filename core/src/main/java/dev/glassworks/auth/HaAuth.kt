@@ -283,6 +283,8 @@ object HaAuth {
         object Stored : LongLived
         object NoHa : LongLived
         object Refused : LongLived
+        /** Home Assistant couldn't be asked about the token ([why]): it may be fine. */
+        class Unreachable(val why: String) : LongLived
         class NotStored(val message: String?) : LongLived
     }
 
@@ -297,8 +299,11 @@ object HaAuth {
         if (base == null) return done(LongLived.NoHa)
         if (token.isEmpty() || token.length > 4096 || token.any { it.code <= 0x20 || it.code >= 0x7f }) return done(LongLived.Refused)
         exec.execute {
-            val user = runCatching { HaGatewayClient { url -> WsHaSocket.connect(url) }.currentUser(base, token) }.getOrNull()
-            if (user == null) { done(LongLived.Refused); return@execute }
+            val user = when (val c = HaGatewayClient { url -> WsHaSocket.connect(url) }.checkToken(base, token)) {
+                is HaGatewayClient.TokenCheck.Ok -> c.user
+                HaGatewayClient.TokenCheck.Refused -> { AuthLog.i("Home Assistant refused the long-lived token"); done(LongLived.Refused); return@execute }
+                is HaGatewayClient.TokenCheck.Unreachable -> { AuthLog.w("Couldn't check the long-lived token with $base: ${c.why}"); done(LongLived.Unreachable(c.why)); return@execute }
+            }
             val auth = StoredAuth(base, StoredAuth.CLIENT_LONG_LIVED, token)
             val replaced = prefs.auth
             try { prefs.auth = auth } catch (e: SignInNotStored) { done(LongLived.NotStored(e.message)); return@execute }
