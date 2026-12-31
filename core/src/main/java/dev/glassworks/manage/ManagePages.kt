@@ -113,7 +113,17 @@ ${foot(viewer)}"""
 
     // ------------------------------------------------------------------ pages
 
-    fun overview(s: PanelStatus, v: Viewer, actions: PanelActions, notice: String?): String {
+    /**
+     * A change or a question for one section, drawn in its place on the one page: [dialog] over the whole page,
+     * [problem] (with [problemSee]) at the top of [id]'s section.
+     */
+    class Focus(val id: String, val dialog: Dialog? = null, val problem: String? = null, val problemSee: String? = null)
+
+    /**
+     * The Overview with every section under it. [restart]: a change waits for the app to start again, said at the top
+     * until it does. [focus]: a section's dialog or problem, in its place.
+     */
+    fun overview(s: PanelStatus, v: Viewer, actions: PanelActions, notice: String?, restart: Boolean = false, focus: Focus? = null): String {
         val tiles = s.tiles.joinToString("") { t ->
             val dot = t.tone?.let { """<i class="dot ${toneClass(it)}"></i>""" }.orEmpty()
             val inner = """<small>${esc(t.label)}</small><b>$dot${esc(t.value)}</b><span>${esc(t.detail)}</span>"""
@@ -125,17 +135,24 @@ ${foot(viewer)}"""
         val main = """<section class="card hero">${PageShell.mark(Look.DONE, "hm")}<div class="ht"><h1><i class="dot ok"></i>${esc(manageText("manage.overview.running"))}</h1>
 <p class="meta${if (s.legacy) " lgm" else ""}">${esc(manageText("manage.overview.uptime", "version" to s.version, "duration" to duration(s.uptimeMs)))}${if (s.legacy) LEGACY_CHIP else ""}</p></div><div class="acts">$buttons</div></section>
 <section class="tiles">$tiles</section>"""
-        return frame(s, "/", manageText("manage.nav.overview"), v, main + everySection(s, v), notice)
+        val banner = if (restart) restartBanner(v) else ""
+        val sec = focus?.let { f -> s.sections.firstOrNull { it.id == f.id } }
+        val overlay = if (focus?.dialog != null && sec != null) dialog(v, "/${sec.id}", sec, focus.dialog) else ""
+        return frame(s, "/", manageText("manage.nav.overview"), v, banner + main + everySection(s, v, focus), notice, overlay)
     }
+
+    private fun restartBanner(v: Viewer) =
+        """<div class="banner"><i class="dot work"></i><span>${esc(manageText("manage.section.restartHint"))}</span>${action(v, "/action/restart", manageText("manage.section.restart"), "pill primary")}</div>"""
 
     /**
      * Every section under the Overview, in the nav's order, each under its own anchor: the nav jumps there rather than
      * opening a page per section. A section's dialogs, problems and live view still open at its own path.
      */
-    private fun everySection(s: PanelStatus, v: Viewer): String =
+    private fun everySection(s: PanelStatus, v: Viewer, focus: Focus?): String =
         settingsNav(s.sections, OWN_PAGES).all.filter { it.id !in OWN_PAGES }.joinToString("") { item ->
+            val f = focus?.takeIf { it.id == item.id }
             """<div class="sect" id="${anchorOf(item.id)}">""" +
-                section(s, v, "/${item.id}", item.title, s.sections.firstOrNull { it.id == item.id }, onePage = true) + "</div>"
+                section(s, v, "/${item.id}", item.title, s.sections.firstOrNull { it.id == item.id }, problem = f?.problem, problemSee = f?.problemSee, onePage = true) + "</div>"
         }
 
     /**
@@ -166,7 +183,7 @@ ${foot(viewer)}"""
             if (follows == null || onePage) null else if (paused) """<p class="sub">${esc(livePaused(follows))} <a href="${esc(path)}">${esc(manageText("manage.live.resume"))}</a></p>"""
                 else """<p class="sub">${esc(liveOn(follows))} <a href="${esc(path)}?$LIVE_PARAM=off">${esc(manageText("manage.live.pause"))}</a></p>""",
             problem?.let { """<p class="err" role="alert">${see(it, problemSee)}</p>""" },
-            if (restart) """<div class="banner"><i class="dot work"></i><span>${esc(manageText("manage.section.restartHint"))}</span>${action(v, "/action/restart", manageText("manage.section.restart"), "pill primary")}</div>""" else null,
+            if (restart) restartBanner(v) else null,
         ).joinToString("")
         val card = if (sec == null) """<section class="card list pg"><div class="row static note"><span>${esc(manageText("manage.section.notRunning"))}</span></div></section>"""
             else """<section class="card list pg">${items(v, path, sec.id, sec.items)}</section>"""
@@ -199,7 +216,7 @@ ${foot(viewer)}"""
     /** The on/off: a switch that posts the other value. */
     private fun toggle(v: Viewer, section: String, key: String, item: SettingsItem.Switch, label: String): String {
         val on = runCatching { item.value() }.getOrDefault(false)
-        return """<form class="tgf" method="post" action="/settings">${fields(v, section, key)}<button class="tg${if (on) " on" else ""}" type="submit" name="value" value="${if (on) "off" else "on"}" role="switch" aria-checked="$on" aria-label="${esc(label)}"><i></i></button></form>"""
+        return """<form class="tgf" method="post" action="/settings#${anchorOf(section)}">${fields(v, section, key)}<button class="tg${if (on) " on" else ""}" type="submit" name="value" value="${if (on) "off" else "on"}" role="switch" aria-checked="$on" aria-label="${esc(label)}"><i></i></button></form>"""
     }
 
     /**
@@ -210,7 +227,7 @@ ${foot(viewer)}"""
     private fun items(v: Viewer, path: String, section: String, items: List<SettingsItem>, prefix: String = ""): String = items.joinToString("") { item ->
         val key = prefix + step(section, item, SettingsChange.titleOf(item))
         fun edit(title: String, value: String) =
-            """<a class="row" id="${anchor(key)}" href="${esc(path)}?edit=${esc(enc(key))}"><div><b>${esc(title)}</b><span>""" +
+            """<a class="row" id="${anchor(key)}" href="${esc(path)}?edit=${esc(enc(key))}#${anchorOf(section)}"><div><b>${esc(title)}</b><span>""" +
                 """${esc(value)}</span></div><i class="chev" aria-hidden="true">›</i></a>"""
         when (item) {
             is SettingsItem.Text -> if (SettingsChange.canChange(item)) {
@@ -222,7 +239,7 @@ ${foot(viewer)}"""
             is SettingsItem.Switch -> """<div class="row" id="${anchor(key)}"><div><b>${esc(item.title)}</b>${if (item.detail.isNotEmpty()) "<span>${see(item.detail, item.see)}</span>" else ""}</div>${toggle(v, section, key, item, item.title)}</div>"""
             is SettingsItem.Slider -> {
                 val now = runCatching { item.value() }.getOrDefault(item.min)
-                """<form class="row sl" method="post" action="/settings">${fields(v, section, key)}<div class="slh"><b>${esc(item.title)}</b><em>${esc(safe { item.shown(now) })}</em></div>""" +
+                """<form class="row sl" method="post" action="/settings#${anchorOf(section)}">${fields(v, section, key)}<div class="slh"><b>${esc(item.title)}</b><em>${esc(safe { item.shown(now) })}</em></div>""" +
                     """<div class="slr"><input type="range" name="value" min="${num(item.min)}" max="${num(item.max)}" step="${num(item.step)}" value="${num(now)}" aria-label="${esc(item.title)}"><button class="pill sm" type="submit">${esc(manageText("manage.edit.save"))}</button></div></form>"""
             }
             is SettingsItem.Duration -> edit(item.title, safe { item.shown(item.value()) })
@@ -250,7 +267,7 @@ ${foot(viewer)}"""
                 row(item.title, manageText("manage.action.admin"), fix = true)
             } else {
                 val detail = safe { item.detail() }
-                """<form class="row" method="post" action="/settings">${fields(v, section, key)}<div><b>${esc(item.title)}</b>${if (detail.isNotEmpty()) "<span>${esc(detail)}</span>" else ""}</div>""" +
+                """<form class="row" method="post" action="/settings#${anchorOf(section)}">${fields(v, section, key)}<div><b>${esc(item.title)}</b>${if (detail.isNotEmpty()) "<span>${esc(detail)}</span>" else ""}</div>""" +
                     """<button class="pill sm" type="submit" name="value" value="${SettingsItem.Action.RUN}">${esc(item.label)}</button></form>"""
             }
             // As the panel: green while it works, rose for a problem the person can fix, else quiet.
@@ -292,7 +309,7 @@ ${foot(viewer)}"""
             """<button class="uc${if (on) " on" else ""}" type="submit" name="value" value="${esc(id)}" aria-pressed="$on">""" +
                 """<b>${esc(name)}</b><span>${esc(safe { lines(id) })}</span></button>"""
         }
-        return """<form class="ucs" id="${anchor(key)}" method="post" action="/settings">${fields(v, section, key)}<div class="gl">${esc(item.title)}</div>""" +
+        return """<form class="ucs" id="${anchor(key)}" method="post" action="/settings#${anchorOf(section)}">${fields(v, section, key)}<div class="gl">${esc(item.title)}</div>""" +
             """<div class="ucg">$buttons</div></form>"""
     }
 
@@ -356,7 +373,7 @@ ${foot(viewer)}"""
     private fun dialog(v: Viewer, path: String, sec: SettingsSection, d: Dialog): String {
         val item = ManageApi.find(sec, d.key) ?: return ""
         fun sheet(title: String, hint: String, body: String, action: String?, problem: String?, more: String = "") =
-            """<div class="scrim"><form class="dlg" method="post" action="/settings" role="dialog" aria-modal="true" aria-labelledby="dlg-t">${fields(v, sec.id, d.key)}""" +
+            """<div class="scrim"><form class="dlg" method="post" action="/settings#${anchorOf(sec.id)}" role="dialog" aria-modal="true" aria-labelledby="dlg-t">${fields(v, sec.id, d.key)}""" +
                 // Enter submits the form's first button: make that the action, not Show or Clear.
                 (if (action != null) """<button class="dflt" type="submit" tabindex="-1" aria-hidden="true">${esc(action)}</button>""" else "") +
                 """<h2 id="dlg-t">${esc(title)}</h2>""" +
