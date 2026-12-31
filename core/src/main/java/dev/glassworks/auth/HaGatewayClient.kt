@@ -19,28 +19,53 @@ private val T = Catalog("auth")
  * `auth/current_user` over the websocket, revoke.
  */
 class HaGatewayClient(private val connect: (String) -> HaSocket) : HaGateway {
-    override fun currentUser(haBase: String, accessToken: String): HaUser? {
-        val url = HaWebSocket.url(haBase) ?: return null
-        // Any failure to connect is an unknown user: the lookup's own thread must not die of it.
-        val ws = try { connect(url) } catch (e: Exception) { return null }
+    override fun currentUser(haBase: String, accessToken: String): HaUser? = (checkToken(haBase, accessToken) as? TokenCheck.Ok)?.user
+
+    /** What Home Assistant said about a token, or why it couldn't be asked. */
+    sealed interface TokenCheck {
+        class Ok(val user: HaUser) : TokenCheck
+        /** Home Assistant answered, and doesn't take the token. */
+        data object Refused : TokenCheck
+        /** Home Assistant couldn't be asked: [why] in a few words, never the token. */
+        class Unreachable(val why: String) : TokenCheck
+    }
+
+    /**
+     * Asks Home Assistant who [accessToken] belongs to (`auth/current_user` over the websocket). A connection that fails,
+     * or ends before Home Assistant answers, is [TokenCheck.Unreachable], not a refusal: the token may be fine.
+     */
+    fun checkToken(haBase: String, accessToken: String): TokenCheck {
+        val url = HaWebSocket.url(haBase) ?: return TokenCheck.Unreachable("not a Home Assistant address")
+        // The lookup's own thread must not die of a failure to connect.
+        val ws = try { connect(url) } catch (e: Exception) { return TokenCheck.Unreachable(why(e)) }
         try {
-            if (next(ws)?.optString("type") != "auth_required") return null
+            val hello = next(ws) ?: return TokenCheck.Unreachable("the connection closed before Home Assistant answered")
+            if (hello.optString("type") != "auth_required") return TokenCheck.Unreachable("unexpected answer: ${hello.optString("type")}")
             ws.send(JSONObject().put("type", "auth").put("access_token", accessToken).toString())
-            if (next(ws)?.optString("type") != "auth_ok") return null
+            val auth = next(ws) ?: return TokenCheck.Unreachable("the connection closed during sign-in")
+            when (auth.optString("type")) {
+                "auth_ok" -> Unit
+                "auth_invalid" -> return TokenCheck.Refused
+                else -> return TokenCheck.Unreachable("unexpected answer: ${auth.optString("type")}")
+            }
             ws.send(JSONObject().put("id", 1).put("type", "auth/current_user").toString())
             while (true) {
-                val m = next(ws) ?: return null
+                val m = next(ws) ?: return TokenCheck.Unreachable("the connection closed before the user was read")
                 if (m.optString("type") != "result" || m.optInt("id", -1) != 1) continue
-                if (!m.optBoolean("success", false)) return null
-                val u = m.optJSONObject("result") ?: return null
-                return HaUser(u.optString("name").ifEmpty { T("auth.user.ha") }, u.optBoolean("is_admin", false))
+                if (!m.optBoolean("success", false)) return TokenCheck.Refused
+                val u = m.optJSONObject("result") ?: return TokenCheck.Refused
+                return TokenCheck.Ok(HaUser(u.optString("name").ifEmpty { T("auth.user.ha") }, u.optBoolean("is_admin", false)))
             }
-        } catch (_: Exception) {
-            return null
+        } catch (e: Exception) {
+            return TokenCheck.Unreachable(why(e))
         } finally {
             runCatching { ws.close() }
         }
     }
+
+    /** An exception in a few words: its type and message, with the causes', so a TLS failure says which. */
+    private fun why(e: Throwable): String =
+        generateSequence(e) { it.cause }.take(3).joinToString(" ← ") { "${it.javaClass.simpleName}${it.message?.let { m -> ": " + m.take(160) } ?: ""}" }
 
     /**
      * Fetches the Lovelace dashboards visible to [accessToken]'s user (`auth/current_user` + `lovelace/dashboards/list`),

@@ -29,6 +29,8 @@ dependencies {
     implementation(project(":sendspin")) // WsClient, shared with Vitro
     // QR code in the settings overlay (encoder only, pure Java, Apache-2.0).
     implementation("com.google.zxing:core:3.5.3")
+    // TLS 1.3 on Android 9, whose own TLS stops at 1.2 (platform/ModernTls.kt). Apache-2.0.
+    implementation("org.conscrypt:conscrypt-android:2.5.3")
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20250517")

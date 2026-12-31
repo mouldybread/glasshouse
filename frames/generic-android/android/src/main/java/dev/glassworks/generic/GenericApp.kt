@@ -32,6 +32,12 @@ import dev.glassworks.update.ReleaseLine
 /** Glassworks for generic Android (#23): the core on any Android 8+ device, as its own app. */
 class GenericApp : Application(), GlassworksApp {
 
+    override fun onCreate() {
+        super.onCreate()
+        // Before any TLS connection: Android 9's own TLS has no 1.3.
+        dev.glassworks.platform.ModernTls.install()
+    }
+
     /** This APK's build, from its BuildConfig, under its own name and with the mark in its notification. */
     val build = AppBuild(BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE, BuildConfig.DEBUG, BuildConfig.TEST_BUILD, product = PRODUCT,
         notificationIcon = R.drawable.ic_notification)

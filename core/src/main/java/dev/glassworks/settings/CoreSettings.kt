@@ -100,6 +100,7 @@ class CoreSettings(
                             dev.glassworks.auth.HaAuth.LongLived.Stored -> null
                             dev.glassworks.auth.HaAuth.LongLived.NoHa -> settingsText("settings.dashboard.tokenNoHa")
                             dev.glassworks.auth.HaAuth.LongLived.Refused -> settingsText("settings.dashboard.tokenRefused")
+                            is dev.glassworks.auth.HaAuth.LongLived.Unreachable -> settingsText("settings.dashboard.tokenUnreachable", "why" to r.why)
                             is dev.glassworks.auth.HaAuth.LongLived.NotStored -> r.message ?: settingsText("settings.dashboard.tokenRefused")
                         })
                     }

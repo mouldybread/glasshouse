@@ -27,6 +27,7 @@
   "settings.dashboard.token": "Home Assistant access token",
   "settings.dashboard.tokenNoHa": "Set the Home Assistant address first, or wait until the panel finds it.",
   "settings.dashboard.tokenRefused": "Home Assistant didn't accept that token.",
+  "settings.dashboard.tokenUnreachable": "Couldn't reach Home Assistant to check the token: {why}",
   "settings.dashboard.unknown": "Home Assistant isn't known yet.",
   "settings.dashboard.zoom": "Zoom",
   "settings.device.android": "Android settings",
