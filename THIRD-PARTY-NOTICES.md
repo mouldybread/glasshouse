@@ -61,6 +61,8 @@ of `:generic-android`, including transitive dependencies. The versions are the o
   `androidx.media3:media3-database:1.11.1`, `androidx.media3:media3-datasource:1.11.1`,
   `androidx.media3:media3-decoder:1.11.1`, `androidx.media3:media3-extractor:1.11.1`,
   `androidx.media3:media3-exoplayer-hls:1.11.1`.
+- **Conscrypt** 2.5.3: `org.conscrypt:conscrypt-android:2.5.3`, TLS 1.3 on Android 9. Apache-2.0, Copyright The Android Open Source Project.
+  https://github.com/google/conscrypt (tag `2.5.3`). It includes BoringSSL (ISC and OpenSSL licences).
 - **ZXing** core 3.5.3: `com.google.zxing:core:3.5.3`. Apache-2.0, Copyright ZXing authors.
   https://github.com/zxing/zxing (tag `zxing-3.5.3`).
 - **AndroidSVG** 1.4: `com.caverock:androidsvg-aar:1.4`. Apache-2.0, Copyright 2013 Paul LeBeau, Cave Rock Software

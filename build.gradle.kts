@@ -300,3 +300,9 @@ project(":engine-vitro") {
         }
     }
 }
+
+// The core bundles Conscrypt's Android build (platform/ModernTls.kt), which shadows the host Conscrypt Robolectric
+// installs as a security provider, and has no native library for the test JVM. The tests use the JVM's own TLS.
+subprojects {
+    tasks.withType<Test>().configureEach { systemProperty("robolectric.conscryptMode", "OFF") }
+}

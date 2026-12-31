@@ -330,6 +330,7 @@ class KioskPrefs(
 
     /** Puts [acceptInvalidCert] to work for the Home Assistant host now ([haBase]); called at start and when it changes. */
     fun applyTls() {
+        dev.glassworks.platform.ModernTls.install()
         dev.glassworks.platform.HaTls.install()
         dev.glassworks.platform.HaTls.acceptInvalidHost = if (acceptInvalidCert) haBase?.let { Uri.parse(it).host } else null
     }
