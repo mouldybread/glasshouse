@@ -321,7 +321,7 @@ class AudioHalo(context: Context, private val owner: String) : FrameLayout(conte
         tab.visibility = if (showTab) VISIBLE else GONE
         if (showTab) {
             placeTab()
-            tab.contentDescription = T("ui.halo.tab", "title" to c!!.title)
+            tab.contentDescription = T("ui.halo.tab", "title" to c.title)
             tab.invalidate()
         }
         contentDescription = c?.let { T("ui.halo.controls_for", "title" to it.title) }

@@ -116,4 +116,12 @@ class VitroDrawingRowsTest {
         assertEquals(1, calls)
         assertTrue(Drawing(rooms) { error("no config") }.views.isEmpty())
     }
+
+    @Test
+    fun aReasonThatIsAWholeClauseFollowsAColon() {
+        assertEquals("Home Assistant's frontend shows it: the view card_mod isn't drawn natively.",
+            VitroDrawingRows.detail(ViewDrawing("Home", frontend = "the view card_mod isn't drawn natively")))
+        assertEquals("Home Assistant's frontend shows it, because Vitro doesn't draw a map card.",
+            VitroDrawingRows.detail(ViewDrawing("Home", frontend = "a map card")))
+    }
 }

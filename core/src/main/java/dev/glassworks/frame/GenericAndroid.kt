@@ -128,7 +128,6 @@ class GenericAndroid(
 
         /** The Device page's id on every frame. */
         const val DEVICE = "device"
-        val SILENT_UPDATES_TITLE: String get() = T("device.silent_updates")
         val HOME_TITLE: String get() = T("device.home")
         val HOME_YES: String get() = T("device.home.yes")
         /** Settings paths differ by Android version and maker, so the rows say what to search Android's Settings for. */
@@ -149,15 +148,12 @@ class GenericAndroid(
         val OWNER_TITLE: String get() = T("device.owner")
         val MODEL_TITLE: String get() = T("device.model")
         const val ANDROID_TITLE = "Android"
-        val FRAME_VERSION_TITLE: String get() = T("device.frame_version")
-        val FRAME_UPDATE_TITLE: String get() = T("device.frame_update")
         val FRAME_INSTALL: String get() = T("device.frame_update.install")
         /** One question per language, so the row asks the same one each time it's read. */
         val FRAME_INSTALL_CONFIRM: SettingsItem.Confirm get() = installConfirms.getOrPut(Language.current) {
             SettingsItem.Confirm(T("device.frame_update.confirm.title"), T("device.frame_update.confirm.body"), FRAME_INSTALL)
         }
         private val installConfirms = ConcurrentHashMap<String, SettingsItem.Confirm>()
-
 
         /**
          * The Device page's standard rows on [frame]: silent updates, the update channel (#605), the home screen and

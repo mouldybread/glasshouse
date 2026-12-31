@@ -245,7 +245,7 @@ class HttpServer(
                 slot = slots.tryAcquire()
                 if (!slot) {
                     res.onDone?.invoke()
-                    res.upgrade?.abandoned?.invoke()
+                    res.upgrade.abandoned?.invoke()
                     res = HttpResponse.text(503, T("panel.http.too_many"))
                 }
             }
@@ -341,7 +341,7 @@ class HttpServer(
                 val drain = DeadlineInput(sock, System.nanoTime() + BUSY_DRAIN_MS * 1_000_000)
                 val buf = ByteArray(4096)
                 var total = 0
-                while (total < 16 * 1024 && drain.read(buf, 0, buf.size).also { total += it } >= 0) Unit
+                while (total < 16 * 1024 && drain.read(buf, 0, buf.size).also { total += it } >= 0) { }
             }
         } catch (_: IOException) {
         } finally {

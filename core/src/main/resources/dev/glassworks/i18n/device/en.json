@@ -1,6 +1,5 @@
 {
   "device.page": "Device",
-  "device.silent_updates": "Silent updates",
   "device.home": "Home screen",
   "device.home.yes": "Yes: Glasshouse is the default Home app",
   "device.home.no": "No: Glasshouse isn't the default Home app. To change this, search Android's settings for “Home”",
@@ -13,8 +12,6 @@
   "device.owner.yes": "Yes: Glasshouse can restart the device and turn the screen off when idle",
   "device.owner.no": "No",
   "device.model": "Model",
-  "device.frame_version": "Frame version",
-  "device.frame_update": "Frame update",
   "device.frame_update.install": "Install",
   "device.frame_update.confirm.title": "Install the frame update?",
   "device.frame_update.confirm.body": "The panel downloads it, checks it, and restarts once to finish. That takes a few minutes."

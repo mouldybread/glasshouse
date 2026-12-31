@@ -52,10 +52,17 @@ object VitroDrawingRows {
 
     /** The line under the view on screen: who draws it, and why when it isn't Vitro. */
     fun detail(view: ViewDrawing): String = when {
-        view.frontend != null -> settingsText("settings.labs.fallback", "type" to view.frontend)
+        view.frontend != null -> if (CLAUSE.containsMatchIn(view.frontend)) settingsText("settings.labs.fallbackWhy", "why" to view.frontend)
+            else settingsText("settings.labs.fallback", "type" to view.frontend)
         view.islands.isEmpty() -> settingsText("settings.labs.all")
         else -> settingsText("settings.labs.mixed", "count" to view.islands.size)
     }
+
+    /**
+     * A reason that is a whole clause ("the view card_mod isn't drawn natively"), not a thing Vitro doesn't draw
+     * ("a map card"): it follows a colon, not "Vitro doesn't draw".
+     */
+    private val CLAUSE = Regex("""\b(isn't|aren't|doesn't|don't|can't|cannot|needs|need|is|are|has|have|nests|styles|picks)\b""")
 
     /** The view on screen in the Manage page's Engine tile, short enough for its one line. */
     fun tile(view: ViewDrawing): String = when {

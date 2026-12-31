@@ -135,14 +135,14 @@ class VitroSentinel(
         val detail = exit?.description?.trim()?.take(DETAIL_MAX)?.takeIf { it.isNotEmpty() }?.let { " ($it)" }.orEmpty()
         return when (kind) {
             ExitKind.LOW_MEMORY -> notCounted("Android closed it to free memory")
-            ExitKind.STOPPED -> notCounted("it was stopped (Android's reason ${exit?.reason}$detail)")
+            ExitKind.STOPPED -> notCounted("it was stopped (Android's reason ${exit.reason}$detail)")
             ExitKind.NATIVE_CRASH -> "Native crash$detail"
             ExitKind.ANR -> "Not responding (ANR)$detail"
             // A Java crash the handler would have counted, had its write gone through.
             ExitKind.CRASH -> "Crash$detail"
             ExitKind.OTHER ->
-                if (last.drawn) notCounted("after its first page, ended by Android's reason ${exit?.reason}$detail")
-                else "Stopped before the dashboard was drawn (Android's reason ${exit?.reason}$detail)"
+                if (last.drawn) notCounted("after its first page, ended by Android's reason ${exit.reason}$detail")
+                else "Stopped before the dashboard was drawn (Android's reason ${exit.reason}$detail)"
             null ->
                 if (last.drawn) notCounted("after its first page, and Android doesn't say how")
                 else "Stopped before the dashboard was drawn"
@@ -461,11 +461,6 @@ class VitroSentinel(
         /** The first page is drawn: Vitro's dashboard, or one it handed to the web engine ([onPageDrawn]). */
         fun pageDrawn() {
             runCatching { current?.onPageDrawn() }
-        }
-
-        /** The setup or sign-in screen is up instead of a dashboard ([onSetupShown]). */
-        fun setupShown() {
-            runCatching { current?.onSetupShown() }
         }
 
         /** The app is about to restart itself ([beforeRestart]). */

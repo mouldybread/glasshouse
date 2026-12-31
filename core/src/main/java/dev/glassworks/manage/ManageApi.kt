@@ -22,9 +22,6 @@ class ManageApi private constructor() {
         const val VERSION = 1
 
         val REFUSED: String get() = manageText("manage.api.refused")
-        val NO_HA: String get() = manageText("manage.api.address")
-        val PER_PANEL: String get() = manageText("manage.api.perPanel")
-        val ADDRESS_CHANGED: String get() = manageText("manage.api.changed")
         val BUSY: String get() = manageText("manage.api.busy")
 
         internal class CopyItem(val key: String, val path: String, val item: SettingsItem)

@@ -508,9 +508,6 @@ class KioskPrefs(
      */
     fun engineStart(): List<String> = engineStart(secureHosts(), url)
 
-    /** [secureHosts] for the web engine. Upstream adds every Pocket home's hosts; Glasshouse has one home. */
-    fun engineHosts(): List<String> = secureHosts()
-
     /** Hosts that Gecko should treat as a secure context, so getUserMedia/AudioWorklet work over http. */
     fun secureHosts(): List<String> {
         val hosts = mutableListOf<String>()
@@ -535,22 +532,9 @@ class KioskPrefs(
 
     companion object {
         internal const val SCREENSAVER = "screensaver"
-        internal const val SCREENSAVER_SEC = "screensaver_sec"
         private const val SETUP_UP_AT_RESTART = "setup_up_at_restart"
         const val AUTO = "auto"
 
-        /**
-         * What a factory reset keeps in `kiosk.xml` ([resetSettings]): the panel's identity in Home Assistant (its ESPHome
-         * encryption key and MAC), so Home Assistant keeps the panel and its entities; the radio pane's settings, because
-         * a reset mustn't take down the Zigbee or Thread network devices depend on (turning the radio off is its own
-         * step, on the Radio page); and the once-per-install checks, so setup asks every step again as on a new install.
-         */
-        /** The Assist looks ([assistLook]). */
-        const val KEY_ASSIST_LOOK = "assist_look"
-        const val ASSIST_ORB = "orb"
-        const val ASSIST_GLOW = "glow"
-
-        const val KEY_FOLLOW_HA_DARK = "overlay_follow_ha_dark"
         const val KEY_HA_DARK = "overlay_ha_dark"
         const val KEY_HA_COLORS = "overlay_ha_colors"
 

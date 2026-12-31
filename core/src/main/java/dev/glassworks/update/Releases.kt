@@ -166,12 +166,6 @@ class ReleasePick(val offer: UpdateOffer?, val problem: String?)
 object Releases {
     /** owner/repo of the official releases. Renamed on 2026-11-13; the old name must never be reused (docs/releasing.md "The repo name"). */
     const val REPO = "mouldybread/glassworks"
-    /**
-     * Recent releases, newest first: GitHub's largest page. It leaves room for the other lines' (the S1 app, the
-     * generic app and its legacy build) and the libraries' releases; an app whose newest release is older than
-     * the repo's 100 newest sees no update until its next one (frames/generic-android/README.md, "Updates").
-     */
-    const val LIST_URL = "https://api.github.com/repos/$REPO/releases?per_page=100"
 
     /** This app's tag prefix in the shared repo. Plain `v1.2.3` tags (all releases so far) stay valid. */
     const val TAG_PREFIX = "aqara-s1-plus-"
@@ -182,7 +176,6 @@ object Releases {
     /** HA caps `release_summary` at 255 characters; the full notes are behind `release_url`. */
     const val MAX_SUMMARY = 255
     const val MAX_APK_BYTES = 256L * 1024 * 1024
-    const val MAX_SHA_BYTES = 4 * 1024
 
     /** Parses a release object; throws [ReleaseFormatException] on anything malformed. */
     fun parse(json: String): GithubRelease = try {
@@ -301,17 +294,6 @@ object Releases {
     }
 
     private fun isHttps(url: String) = url.startsWith("https://")
-
-    /**
-     * The digest in a `.sha256` file: `sha256sum` output (`<hex>  <name>` or `<hex> *<name>`) or a
-     * bare hex digest. A file name, when present, must be [apkName]. Null if malformed.
-     */
-    fun parseSha256(text: String, apkName: String): ByteArray? {
-        val line = text.lineSequence().map { it.trim() }.firstOrNull { it.isNotEmpty() } ?: return null
-        val parts = line.split(Regex("\\s+"), limit = 2)
-        if (parts.size == 2 && parts[1].trim().removePrefix("*") != apkName) return null
-        return parseSha256Hex(parts[0].lowercase())
-    }
 
     /** GitHub's `sha256:<hex>` asset digest; null if absent or another algorithm. */
     fun parseDigest(s: String?): ByteArray? {

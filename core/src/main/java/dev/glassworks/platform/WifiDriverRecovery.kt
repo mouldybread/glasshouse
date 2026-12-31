@@ -73,9 +73,6 @@ class WifiDriverRecovery(
             (state == WifiManager.WIFI_STATE_DISABLING || state == WifiManager.WIFI_STATE_DISABLED) &&
                 (previous == WifiManager.WIFI_STATE_ENABLED || previous == WifiManager.WIFI_STATE_ENABLING)
 
-        /** Wi-Fi is on or coming on: nothing to do. */
-        fun isOnOrComing(state: Int): Boolean =
-            state == WifiManager.WIFI_STATE_ENABLED || state == WifiManager.WIFI_STATE_ENABLING
     }
 
     /** The next try's cancel, while a recovery runs. */

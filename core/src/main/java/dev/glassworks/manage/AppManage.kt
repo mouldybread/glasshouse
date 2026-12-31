@@ -101,7 +101,6 @@ open class AppManage(
         log = log,
         ownHosts = ::ownHosts,
         event = ::event,
-        scripts = { name -> runCatching { app.assets.open("manage/$name").use { it.readBytes() } }.getOrNull() },
     )
 
     /** The sign-in with the panel's access code, in front of [server]. */

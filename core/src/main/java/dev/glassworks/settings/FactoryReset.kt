@@ -66,10 +66,6 @@ class FactoryReset(
         val DETAIL: String get() = settingsText("settings.reset.detail")
         val LABEL: String get() = settingsText("settings.reset.action")
 
-        /** The question both surfaces ask: exactly what goes and what stays. */
-        val CONFIRM_DETAIL: String get() = settingsText("settings.reset.confirm")
-        val CONFIRM_ACTION: String get() = settingsText("settings.reset.title")
-
         val SIGN_IN_STAYED: String get() = settingsText("settings.reset.signIn")
         val BROWSERS_STAYED: String get() = settingsText("settings.reset.browsers")
         val NOT_CLEARED: String get() = settingsText("settings.reset.failed")

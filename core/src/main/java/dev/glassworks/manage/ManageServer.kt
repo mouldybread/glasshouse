@@ -54,8 +54,6 @@ class ManageServer(
     private val saveWaitMs: Long = SAVE_WAIT_MS,
     /** A monotonic clock in ms for the questions' expiry: a wall clock that jumps (NTP, a time zone) mustn't stretch or cut it. */
     private val monoMs: () -> Long = { System.nanoTime() / 1_000_000 },
-    /** All panels' scripts by file name ([ManagePages.PANELS_SCRIPT]), or null when this build has none (#466). */
-    private val scripts: (String) -> ByteArray? = { null },
     /** Runs [stop]'s last revokes off the caller's thread (it may be the main thread); tests run them at once. */
     private val background: (() -> Unit) -> Unit = { work -> Thread(work, "gw-manage-stop").apply { isDaemon = true }.start() },
 ) {
@@ -112,7 +110,6 @@ class ManageServer(
         // First, for the QR pages too: a page on another site whose name resolves here (DNS rebinding) mustn't start or
         // finish the panel's sign-in either. Every QR code names the panel by one of its own addresses.
         if (!hostAllowed(req.headers["host"], ownHosts())) return HttpResponse.text(400, manageText("manage.error.address"))
-        if (req.path.startsWith(SCRIPTS)) return script(req.path.removePrefix(SCRIPTS))
         if (req.method != "GET" && req.method != "HEAD" && req.method != "POST") return HttpResponse.text(405, manageText("manage.error.notAllowed"))
         if (req.method == "POST" && !sameOrigin(req)) return HttpResponse.text(403, manageText("manage.error.form"))
         val session = sessions.lookup(req.cookies[SESSION], haBase())
@@ -152,12 +149,6 @@ class ManageServer(
     private fun signInPage(req: HttpRequest, next: String, problem: String?, status: Int = 200): HttpResponse {
         val extra = preCookie(req)
         return html(status, pages.signIn(name(), next, problem), extra = extra)
-    }
-
-    /** A script of the Manage pages (security.js): GET, no session (it holds nothing but code). */
-    private fun script(name: String): HttpResponse {
-        val bytes = name.takeIf { it in SCRIPT_FILES }?.let(scripts) ?: return HttpResponse.text(404, manageText("manage.error.notFound"))
-        return HttpResponse(200, mapOf("Content-Type" to "text/javascript; charset=utf-8", "Cache-Control" to "no-cache", "X-Content-Type-Options" to "nosniff"), bytes)
     }
 
     private fun json(status: Int, body: JSONObject) = HttpResponse(status,
@@ -332,7 +323,7 @@ class ManageServer(
             return settingsPage(status, viewer, page.removePrefix("/"), ManagePages.Dialog.Confirm(key, raw, question, ask(s.id, id, key, raw)), mine = s.id)!!
         }
         // Then, for an action that needs someone at the panel, the code it shows: the same one-shot answer binds the code to this change.
-        if (atPanel) codeGate(req, s, viewer, id, key, page, item as SettingsItem.Action, confirmed)?.let { return it }
+        if (atPanel) codeGate(req, s, viewer, id, key, page, item, confirmed)?.let { return it }
         val baseBefore = haBase()
         val problem = apply(item, raw)
         // Saving the address moves haBase(); this browser's session moves with it instead of ending on the redirect.
@@ -588,9 +579,6 @@ class ManageServer(
         /** Every panel's Manage page is on this port; All panels finds the others by it (#466). */
         const val PORT = 8099
 
-        /** All panels' scripts, served from the panel's assets (`manage/`). */
-        const val SCRIPTS = "/manage/js/"
-        val SCRIPT_FILES = setOf("security.js")
 
         /** [apply]'s answer while a change is still running. */
         private const val PENDING = "\u0000pending"
