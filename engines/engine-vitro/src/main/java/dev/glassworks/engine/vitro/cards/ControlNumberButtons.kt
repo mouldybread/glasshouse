@@ -112,7 +112,7 @@ internal class ControlNumberButtons(private val ctx: VitroCardContext, private v
             return true
         }
     }.apply {
-        cssStyle(ctx, 14f, ctx.primaryInk, ctx.pageWeight(PageWeight.MEDIUM))
+        cssStyle(ctx, ctx.pageSize(PageSize.M), ctx.primaryInk, ctx.pageWeight(PageWeight.MEDIUM))
         gravity = Gravity.CENTER
         fontFeatureSettings = "tnum"
         maxLines = 1
@@ -195,10 +195,9 @@ internal class ControlNumberButtons(private val ctx: VitroCardContext, private v
         value.isEnabled = !disabled
         value.isFocusable = !disabled
         value.contentDescription = text?.let { "$name, $it$unitPart" } ?: name
-        val base = ctx.featureDisabled
-        val backgroundColor = inkOpacity(base, 0.2f)
+        val backgroundColor = inkOpacity(ctx.featureDisabled, 0.2f)
         fill.setColor(backgroundColor)
-        val fg = if (disabled) base else ctx.primaryInk
+        val fg = if (disabled) ctx.featureDisabledInk else ctx.primaryInk
         value.setTextColor(underNumberFill(backgroundColor, fg))
         val at = v ?: 0.0
         for ((button, off) in listOf(minus to (disabled || (min != null && at <= min)), plus to (disabled || (max != null && at >= max)))) {

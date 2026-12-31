@@ -17,7 +17,6 @@ import dev.glassworks.engine.vitro.data.EntityStore
 import dev.glassworks.engine.vitro.model.LovelaceParser
 import dev.glassworks.engine.vitro.ui.IdleViewPreparer
 import dev.glassworks.engine.vitro.ui.VitroView
-import dev.glassworks.engine.vitro.ui.beginInitialRead
 import dev.glassworks.engine.vitro.ui.dropView
 import org.json.JSONObject
 import org.junit.After
@@ -50,8 +49,9 @@ class LoadingSlotsPreparedTest {
 
     private fun tile(id: String) = """{"type":"tile","entity":"$id"}"""
 
-    /** Nine cards in one step: too many for idle time, so they're made as the page opens. */
-    private val stack = """{"type":"vertical-stack","cards":[${List(9) { tile(level) }.joinToString()}]}"""
+    /** The graph keeps the stack deferred even when its tiles alone could be built in parts. */
+    private val stack = """{"type":"vertical-stack","cards":[${List(9) { tile(level) }.joinToString()},
+        {"type":"history-graph","entities":["$level"]}]}"""
 
     private fun january() = testSession(store = store, haConfig = { JSONObject().put("version", "2027.1.0") })
     private fun put(id: String, state: String) = store.putLocal(EntityState(id, state, emptyMap()))
@@ -135,45 +135,6 @@ class LoadingSlotsPreparedTest {
         assertFalse(timed())
     }
 
-    @Test fun aReadAsThePageOpensGetsItsOwnHalfSecond() {
-        put(level, "12")
-        start()
-        visitedTooEarly()
-        prepare()
-        page.darkMode = false
-        prepare()
-        val card = tiles(room).single()
-        page.navigateToView("room")
-        assertSame("the prepared card opens", card, tiles(room).single())
-        val done = card.beginInitialRead(card.config)
-        assertNotNull(card.loadingSlot)
-        idle(400)
-        layout()
-        assertEquals("nothing before the half second", setOf(0), pixels(card))
-        idle(150)
-        assertTrue(0xffe6e6e6.toInt() in pixels(card))
-        done()
-        assertNull(card.loadingSlot)
-        assertFalse(timed())
-    }
-
-    @Test fun aHiddenPageCannotStartAWait() {
-        put(level, "12")
-        put(room, "on")
-        start()
-        prepare()
-        val card = tiles(room).single()
-        card.beginInitialRead(card.config)
-        assertNull(card.loadingSlot)
-        assertFalse(timed())
-        page.navigateToView("room")
-        assertSame(card, tiles(room).single())
-        val done = card.beginInitialRead(card.config)
-        assertNotNull("it may still wait once it's open", card.loadingSlot)
-        done()
-        assertNull(card.loadingSlot)
-    }
-
     @Test fun cardsMadeAsAPreparedPageOpensDoNotWaitForStatesThatAreThere() {
         put(level, "12")
         start("${tile(room)},$stack")
@@ -248,11 +209,8 @@ class LoadingSlotsPreparedTest {
         start()
         visitedTooEarly()
         prepare()
-        val old = tiles(room).single()
         page.useTestSession(january())
         assertTrue(page.scheduler.loading.waits.isEmpty())
-        old.beginInitialRead(old.config)
-        assertNull(old.loadingSlot)
         page.navigateToView("room")
         idle(700)
         layout()

@@ -27,8 +27,8 @@ internal class DialColors(ctx: VitroCardContext) {
     val ink = ctx.cardInk
     val primary = ctx.primaryInk
     val secondary = ctx.secondaryInk
-    val track = ctx.colorOverride("disabled-color") ?: ctx.theme.color("disabled-color")
-    val clear = ctx.colorOverride("clear-background-color") ?: ctx.theme.color("clear-background-color")
+    val track = ctx.livePaint("disabled-color")
+    val clear = ctx.livePaint("clear-background-color")
 }
 
 /** What the dial shows now, as [DialInfo] reads it: a finger or a key moves the targets before HA hears about it. */
@@ -105,7 +105,7 @@ internal class DialInfo(
         cssTypeface = VitroFonts.typeface(ctx.context, weight, size)
     }
     /** `.info`'s `--ha-font-size-l`, and `.label`'s `--ha-font-weight-medium`, for its two small lines. */
-    private val infoCss = ctx.pageSize(PageSize.L)
+    private val infoCss = ctx.pageCssPx(PageSize.L)
     private val infoWeight = ctx.pageWeight(PageWeight.MEDIUM)
 
     // The info texts: sized for the dial's size class in [sizeTexts].
@@ -228,8 +228,8 @@ internal class DialInfo(
         val sc = sizeClass
         if (sizedFor == sc) return
         sizedFor = sc
-        val big = when (sc) { DialSize.LG -> 57f; DialSize.MD -> 44f; else -> 32f }
-        val info = if (sc == DialSize.SM) 14f else infoCss
+        val big = when (sc) { DialSize.LG -> 57f; DialSize.MD -> 44f; else -> ctx.pageCssPx(PageSize.XXXXL) }
+        val info = if (sc == DialSize.SM) ctx.pageCssPx(PageSize.M) else infoCss
         bigPaint.textSize = cssText(big)
         decPaint.textSize = cssText(big * 0.42f)
         unitPaint.textSize = cssText(big * 0.33f)

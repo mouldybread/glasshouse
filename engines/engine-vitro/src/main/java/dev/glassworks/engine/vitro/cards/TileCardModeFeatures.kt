@@ -52,7 +52,7 @@ internal class SelectMenuControl(
 ) {
     fun bind(ctx: VitroCardContext, text: String, unavailable: Boolean, iconName: String? = null) {
         fill.setColor(inkOpacity(ctx.featureDisabled, 0.2f))
-        val fg = if (unavailable) ctx.featureDisabled else ctx.primaryInk
+        val fg = if (unavailable) ctx.featureDisabledInk else ctx.primaryInk
         // `ha-control-select-menu` only disables itself while unavailable: the value the caller passes stays, greyed.
         valueView.setTextIfChanged(text)
         valueView.setTextColor(fg)
@@ -69,10 +69,10 @@ internal fun buildSelectMenuControl(
     label: String,
     onTap: (HaSelectMenuBox) -> Unit,
 ): SelectMenuControl {
-    val valueView = cutTextView(ctx, 14f, ctx.primaryInk, Inter.REGULAR).apply {
+    val valueView = cutTextView(ctx, ctx.pageSize(PageSize.M), ctx.primaryInk, Inter.REGULAR).apply {
         maxLines = 1
         ellipsize = TextUtils.TruncateAt.END
-        setCssLetterSpacing(HaSelectMenuBox.VALUE_LETTER_SPACING_EM)
+        setCssLetterSpacing(ctx.spacingEm(0.25f, ctx.pageSize(PageSize.M)))
         // `.select-anchor { text-align: left }` is physical: the value stays on the left of its box in a right-to-left page.
         if (rtlByHand(this)) gravity = Gravity.LEFT or Gravity.CENTER_VERTICAL
     }

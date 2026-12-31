@@ -287,8 +287,8 @@ internal class HaControlSelect(
                 }
                 tv.apply {
                     this.text = text
-                    setTextSize(TypedValue.COMPLEX_UNIT_DIP, ctx.scaledSp(14f))
-                    cssTypeface = VitroFonts.typeface(ctx.context, ctx.pageWeight(PageWeight.MEDIUM), ctx.scaledSp(14f))
+                    setTextSize(TypedValue.COMPLEX_UNIT_DIP, ctx.scaledSp(ctx.pageSize(PageSize.M)))
+                    cssTypeface = VitroFonts.typeface(ctx.context, ctx.pageWeight(PageWeight.MEDIUM), ctx.scaledSp(ctx.pageSize(PageSize.M)))
                     includeFontPadding = false
                     gravity = Gravity.CENTER
                 }.also { v ->
@@ -347,7 +347,7 @@ internal class HaControlSelect(
 
     private fun paint() {
         val selectColor = if (disabled) ctx.featureDisabled else color
-        val text = if (disabled) selectColor else ctx.primaryInk
+        val text = if (disabled) ctx.featureDisabledInk else ctx.primaryInk
         options.forEachIndexed { i, o ->
             val (box, icon, label) = views[i]
             val on = o.value == selected

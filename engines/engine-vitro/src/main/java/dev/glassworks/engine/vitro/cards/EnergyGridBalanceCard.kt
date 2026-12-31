@@ -45,8 +45,50 @@ import kotlin.math.max
  * and a bar of the two from its middle out, the larger one full, with the difference in full color on its side.
  */
 class EnergyGridBalanceCardView internal constructor(ctx: VitroCardContext, config: CardConfig) : EnergyCardView(ctx, config), ExactHeight {
+    private data class Palette(
+        val bought: Int,
+        val sold: Int,
+        val boughtFill: Int,
+        val soldFill: Int,
+        val boughtOutline: Int,
+        val soldOutline: Int,
+        val primary: Int,
+        val centerLine: Int,
+        val title: Int,
+        val secondary: Int,
+        val icon: Int,
+    )
+
+    internal var paletteResolves = 0
+        private set
+
+    private fun resolvePalette(): Palette {
+        paletteResolves++
+        val primary = ctx.primaryInk
+        val boughtFill = ctx.livePaint("energy-grid-consumption-color")
+        val soldFill = ctx.livePaint("energy-grid-return-color")
+        return Palette(
+            bought = ctx.liveColor("energy-grid-consumption-color"),
+            sold = ctx.liveColor("energy-grid-return-color"),
+            boughtFill = boughtFill,
+            soldFill = soldFill,
+            boughtOutline = ctx.mixOutline("energy-grid-consumption-color", boughtFill),
+            soldOutline = ctx.mixOutline("energy-grid-return-color", soldFill),
+            primary = primary,
+            centerLine = ctx.livePaint("primary-text-color"),
+            title = ctx.componentInk("ha-tile-info-primary-color") ?: primary,
+            secondary = ctx.secondaryInk,
+            icon = ctx.liveColor("state-inactive-color"),
+        )
+    }
+
+    private var palette = resolvePalette()
+    private var netInto = true
+
     private val loading: TextView = energyMessage(ctx, HaText.ui("ui.panel.lovelace.cards.energy.loading"))
     private val column = CssColumn(ctx.context)
+    private val iconView = MdiIconView(ctx.context)
+    private val titleView: TextView
     private val equation = Wrapping()
     private val bar = Bar()
 
@@ -68,22 +110,23 @@ class EnergyGridBalanceCardView internal constructor(ctx: VitroCardContext, conf
             gravity = Gravity.CENTER_VERTICAL
             setPadding(pad, pad, pad, pad)
         }
-        content.addView(MdiIconView(ctx.context).apply {
-            setIcon("mdi:transmission-tower", ctx.theme.color("state-inactive-color"))
+        content.addView(iconView.apply {
+            setIcon("mdi:transmission-tower", palette.icon)
             setPadding(ctx.px(6f), ctx.px(6f), ctx.px(6f), ctx.px(6f))
         }, LinearLayout.LayoutParams(ctx.px(36f), ctx.px(36f)).apply { marginEnd = pad })
         val title = config.raw.truthyText("title") ?: word("title")
+        titleView = cssText(ctx, ctx.pageSize(PageSize.M), palette.title, Inter.MEDIUM).apply {
+            (this as? GeckoCutText)?.pageParagraph = true
+            text = title
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            gravity = if (pageRtl(this)) Gravity.RIGHT else Gravity.LEFT
+            setCssLetterSpacing(ctx.spacingEm(0.1f, ctx.pageSize(PageSize.M)))
+            lineBox(ctx, this, ctx.pageSize(PageSize.M), 1.6f, gecko = true)
+        }
         content.addView(LinearLayout(ctx.context).apply {
             orientation = LinearLayout.VERTICAL
-            addView(cssText(ctx, 14f, ctx.theme.primaryTextColor, Inter.MEDIUM).apply {
-                (this as? GeckoCutText)?.pageParagraph = true
-                text = title
-                maxLines = 1
-                ellipsize = android.text.TextUtils.TruncateAt.END
-                gravity = if (pageRtl(this)) Gravity.RIGHT else Gravity.LEFT
-                setCssLetterSpacing(0.1f / 14f)
-                lineBox(ctx, this, 14f, 1.6f, gecko = true)
-            }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+            addView(titleView, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
             addView(equation, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
         column.addView(content, ctx.cssRow(MATCH_PARENT, inside = listOf(12f, 12f)).apply { height = 0; weight = 1f })
@@ -94,6 +137,23 @@ class EnergyGridBalanceCardView internal constructor(ctx: VitroCardContext, conf
         addView(loading, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         loading.setPadding(ctx.px(16f), ctx.px(16f), ctx.px(16f), ctx.px(16f))
         column.visibility = View.GONE
+        ctx.onColors(column) { refreshColors() }
+    }
+
+    private fun refreshColors() {
+        val next = resolvePalette()
+        if (next == palette) return
+        palette = next
+        iconView.tintColor = next.icon
+        titleView.setTextColor(next.title)
+        bar.setColors(next.soldFill, next.boughtFill, next.soldOutline, next.boughtOutline, next.centerLine)
+        if (equation.childCount == 5) {
+            (equation.getChildAt(0) as TextView).setTextColor(next.bought)
+            (equation.getChildAt(1) as TextView).setTextColor(next.secondary)
+            (equation.getChildAt(2) as TextView).setTextColor(next.sold)
+            (equation.getChildAt(3) as TextView).setTextColor(next.secondary)
+            (equation.getChildAt(4) as TextView).setTextColor(if (netInto) next.bought else next.sold)
+        }
     }
 
     private fun word(key: String, value: Double? = null) =
@@ -116,10 +176,11 @@ class EnergyGridBalanceCardView internal constructor(ctx: VitroCardContext, conf
         val exported = thousandths("to_grid")
         val net = imported - exported
         val into = net >= 0
+        netInto = into
         fun written(v: Double) = HaFormat.formatNumberWithUnit(v, "kWh", HaLocale.current, options(v))
-        val bought = ctx.theme.color("energy-grid-consumption-color")
-        val sold = ctx.theme.color("energy-grid-return-color")
-        val quiet = ctx.theme.secondaryTextColor
+        val bought = palette.bought
+        val sold = palette.sold
+        val quiet = palette.secondary
         val left = word(if (into) "net_import" else "net_export", abs(net))
         val came = word("imported", imported)
         val went = word("exported", exported)
@@ -145,12 +206,12 @@ class EnergyGridBalanceCardView internal constructor(ctx: VitroCardContext, conf
             return exact.measureText(words) * t.textSize / EM
         }
 
-        fun say(words: String, color: Int, tip: String?) = addView(cssText(ctx, 12f, color).apply {
+        fun say(words: String, color: Int, tip: String?) = addView(cssText(ctx, ctx.pageSize(PageSize.S), color).apply {
             (this as? GeckoCutText)?.pageParagraph = true
             text = words
             maxLines = 1
-            setCssLetterSpacing(SPACING)
-            lineBox(ctx, this, 12f, 1.2f, gecko = true)
+            setCssLetterSpacing(ctx.spacingEm(0.4f, ctx.pageSize(PageSize.S)))
+            lineBox(ctx, this, ctx.pageSize(PageSize.S), 1.2f, gecko = true)
             if (tip != null) {
                 VitroAccess.role(this, A11yRole.BUTTON, tip)
                 setGuardedClickListener { EnergyTip.toggle(ctx, this, tip, above = true) }
@@ -158,8 +219,8 @@ class EnergyGridBalanceCardView internal constructor(ctx: VitroCardContext, conf
         })
 
         /** ha-tile-info's exact lines, px: the title's 22.4 CSS px over these, 14.4 each. */
-        private val above = 1.6f * 14f * ctx.dp * ctx.theme.fontScale
-        private val line = 1.2f * 12f * ctx.dp * ctx.theme.fontScale
+        private val above = 1.6f * ctx.pageSize(PageSize.M) * ctx.dp * ctx.theme.fontScale
+        private val line = 1.2f * ctx.pageSize(PageSize.S) * ctx.dp * ctx.theme.fontScale
 
         /** The top of line [n], px down from here: snapped from the title's exact bottom, not lines of whole px (21.6 at 1.5x). */
         private fun lineTop(n: Int): Int = Math.round(above + n * line) - Math.round(above)
@@ -217,10 +278,25 @@ class EnergyGridBalanceCardView internal constructor(ctx: VitroCardContext, conf
         private val parts = Array(3) { RectF() }
         private var rtl = false
         private var into = true
-        private val sold = ctx.theme.color("energy-grid-return-color")
-        private val bought = ctx.theme.color("energy-grid-consumption-color")
+        private var soldFill = palette.soldFill
+        private var boughtFill = palette.boughtFill
+        private var soldOutline = palette.soldOutline
+        private var boughtOutline = palette.boughtOutline
+        private var centerLine = palette.centerLine
 
         init { setWillNotDraw(false) }
+
+        fun setColors(soldFill: Int, boughtFill: Int, soldOutline: Int, boughtOutline: Int, centerLine: Int) {
+            if (this.soldFill == soldFill && this.boughtFill == boughtFill && this.soldOutline == soldOutline &&
+                this.boughtOutline == boughtOutline && this.centerLine == centerLine
+            ) return
+            this.soldFill = soldFill
+            this.boughtFill = boughtFill
+            this.soldOutline = soldOutline
+            this.boughtOutline = boughtOutline
+            this.centerLine = centerLine
+            invalidate()
+        }
 
         /** The shares of the half [exported] and [imported] take, and [net] on the side it's on; what a tap on each says. */
         fun show(exported: Float, imported: Float, net: Float, into: Boolean, said: List<String>) {
@@ -298,17 +374,18 @@ class EnergyGridBalanceCardView internal constructor(ctx: VitroCardContext, conf
 
         override fun onDraw(canvas: Canvas) {
             for (k in 0..1) {
-                val color = if (k == 0) sold else bought
-                paint.color = withAlpha(color, 0.3f)
+                paint.color = if (k == 0) soldOutline else boughtOutline
                 canvas.drawPath(outlines[k], paint)
+                val fill = if (k == 0) soldFill else boughtFill
+                paint.color = inkOpacity(fill, 0.3f)
                 canvas.drawPath(fills[k], paint)
                 if (k == (if (into) 1 else 0)) {
-                    paint.color = color
+                    paint.color = fill
                     canvas.drawPath(fills[2], paint)
                 }
             }
             val w = 2f * ctx.dp
-            paint.color = ctx.theme.primaryTextColor
+            paint.color = centerLine
             // On whole px, half a one to the right, as GeckoView snaps its box.
             val left = ExactOrigin.roundHalfUp((width - w) / 2.0).toFloat()
             canvas.drawRect(left, 0f, left + Math.round(w), height.toFloat(), paint)
@@ -319,9 +396,6 @@ class EnergyGridBalanceCardView internal constructor(ctx: VitroCardContext, conf
         /** The bar's height, and how far the line in its middle goes past it, CSS px. */
         const val BAR = 42f
         const val OUT = 6f
-
-        /** ha-tile-info's secondary line. */
-        const val SPACING = 0.4f / 12f
 
         /** Roboto's em, where its advances are whole numbers. */
         const val EM = 2048f

@@ -452,8 +452,11 @@ var Paint.cssTypeface: Typeface?
  *
  * Any spacing but zero also turns the font's optional ligatures off ([cssFontFeatures]), as Gecko does. Set a text's
  * own `fontFeatureSettings` (a `tnum`) before its spacing: assigning them after drops what the spacing turned off.
+ *
+ * A length over a text of 0 px is no number, and nothing to space.
  */
-fun TextView.setCssLetterSpacing(em: Float) {
+fun TextView.setCssLetterSpacing(spacing: Float) {
+    val em = if (spacing.isFinite()) spacing else 0f
     setCssText()
     letterSpacing = em
     val own = cssOwnFeatures(fontFeatureSettings)
@@ -501,7 +504,7 @@ interface PicksLigatures {
 }
 
 /** A plain text that can wrap as CSS does (`cssWrap`), its ligatures picked by its text. */
-internal open class CssWrapText(context: Context) : TextView(context), PicksLigatures {
+internal open class CssWrapText(context: Context) : CastingText(context), PicksLigatures {
     override var ligatureRule: CssLigatureRule? = null
 
     override fun onTextChanged(text: CharSequence?, start: Int, lengthBefore: Int, lengthAfter: Int) {
@@ -554,7 +557,8 @@ private fun cssOwnFeatures(settings: String?): String? =
     settings?.removePrefix(NO_OPTIONAL_LIGATURES)?.removePrefix(",")?.trim()?.takeIf { it.isNotEmpty() }
 
 /** [TextView.setCssLetterSpacing] for text drawn straight on a canvas. */
-fun Paint.setCssLetterSpacing(em: Float) {
+fun Paint.setCssLetterSpacing(spacing: Float) {
+    val em = if (spacing.isFinite()) spacing else 0f
     setCssFlags()
     letterSpacing = em
     val features = cssFontFeatures(fontFeatureSettings, em)

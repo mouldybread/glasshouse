@@ -9,6 +9,7 @@ import org.json.JSONObject
 import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
+import dev.glassworks.engine.vitro.model.VisibilityCondition
 import dev.glassworks.engine.vitro.model.text
 
 /**
@@ -20,6 +21,7 @@ internal class MiniGraphConfig(raw: JSONObject) {
     /** One `entities` entry, a string made `{entity}` (`buildConfig.js:139-141`). */
     class Entity(val raw: JSONObject) {
         val entity: String = raw.optString("entity")
+        val attribute = (raw.opt("attribute") as? String)?.takeIf { it.isNotEmpty() }?.let(::MiniGraphAttribute)
         val name: String? = raw.optString("name").takeIf { raw.has("name") && !raw.isNull("name") && it.isNotEmpty() }
         val color: String? = raw.optString("color").takeIf { raw.has("color") && it.isNotEmpty() }
         val unit: String? = if (raw.has("unit") && !raw.isNull("unit")) raw.optString("unit") else null
@@ -61,12 +63,23 @@ internal class MiniGraphConfig(raw: JSONObject) {
         (0 until arr.length()).mapNotNull { i ->
             when (val m = arr.opt(i)) {
                 is String -> Mapped(m, m)
-                is JSONObject -> m.nullishText("value").orEmpty().let { Mapped(it, m.text("label").orEmpty().ifEmpty { it }) }
+                is JSONObject -> {
+                    val value = m.nullishText("value").orEmpty()
+                    val label = m.opt("label")
+                    // buildConfig.js:147 uses || before Lit prints the label. The string "0" is truthy, the number 0 isn't.
+                    Mapped(value, when {
+                        !truthy(label, false) -> value
+                        label is Number -> VisibilityCondition.jsNumber(label.toDouble())
+                        else -> label.toString()
+                    })
+                }
                 else -> null
             }
         }
     }.orEmpty()
 
+    val cache = truthy(raw.opt("cache"), true)
+    val group = raw.opt("group") == true
     val name: String? = raw.text("name")
     val icon: String? = raw.text("icon")
     val unit: String? = if (raw.has("unit") && !raw.isNull("unit")) raw.optString("unit") else null
@@ -88,7 +101,7 @@ internal class MiniGraphConfig(raw: JSONObject) {
     /** `line_color`: a string goes first, before the default list (`buildConfig.js:150-151`). */
     val lineColors: List<String> = when (val lc = raw.opt("line_color")) {
         is String -> listOf(lc) + DEFAULT_COLORS
-        is JSONArray -> (0 until lc.length()).map { lc.optString(it) }
+        is JSONArray -> (0 until lc.length()).map { if (lc.isNull(it)) "" else lc.optString(it) }
         else -> DEFAULT_COLORS
     }
 

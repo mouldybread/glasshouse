@@ -105,11 +105,13 @@ internal fun VitroView.scrollOnLayout(scroll: ScrollView, y: Int) {
     }
     stop = {
         scroller?.cancelRestore = null
+        scroller?.restoreTargetY = 0
         scroll.removeOnLayoutChangeListener(listener)
         scroll.removeOnAttachStateChangeListener(detach)
         scroll.removeCallbacks(timeout)
     }
     scroller?.cancelRestore = stop
+    scroller?.restoreTargetY = y
     scroll.addOnLayoutChangeListener(listener)
     scroll.addOnAttachStateChangeListener(detach)
     scroll.postDelayed(timeout, RESTORE_SCROLL_MS)
@@ -224,9 +226,10 @@ internal fun VitroView.buildView(
     scheduler.sliceAll = sliceAll
     // The view's old tree, if it has one, goes first: its islands wait for this build to take them back.
     dropView(index, keepIslands = true)
+    baseCtx.session.cardModSizes.buildStarted(index)
     viewCache.staleViews -= index
     if (viewGate != null) viewCache.viewGates[index] = viewGate
-    if (nativeOnly && !foreground) viewCache.preparedNative[index] = PreparedViewInputs(isAdminForBuild())
+    if (nativeOnly && !foreground) viewCache.preparedNative[index] = PreparedViewInputs(isAdminForBuild(), cardCtx.scope.build)
     scheduler.buildingIndex = index
     val layers = CardLayerBudget(layerPool.budgetBytes())
     layerPool.buildingLayers = layers
@@ -332,7 +335,9 @@ internal fun VitroView.showView(
         val child = contentHost.getChildAt(i)
         child.visibility = if (child === viewRoot) VISIBLE else GONE
     }
-    if (scrollBg) applyBackdrop(theme, viewRoot)
+    // A scrolling panel background follows the card only if it fills the scroller and has no background of its own.
+    val waitForPanel = scrollBg && wasPrepared && viewCfg.type == "panel" && viewCache.unfinished[index]?.steps?.isNotEmpty() == true
+    if (scrollBg && !waitForPanel) applyBackdrop(theme, viewRoot)
     val activeOverlay = viewCache.overlayFrames[index]
     for (i in 0 until overlayLayer.childCount) {
         val child = overlayLayer.getChildAt(i)
@@ -365,6 +370,7 @@ internal fun VitroView.showView(
     if (wasPrepared && (unfinished.prepSteps.isNotEmpty() || unfinished.steps.isNotEmpty())) {
         promoteFirstScreen(index, viewRoot, unfinished)
         if (viewCache[index] !== viewRoot) return
+        if (waitForPanel) applyBackdrop(theme, viewRoot)
     }
     if (unfinished.steps.isEmpty()) {
         unfinished.needsFinalLayout = false
@@ -445,7 +451,7 @@ private fun VitroView.promoteFirstScreen(index: Int, viewRoot: View, unfinished:
             val step = iter.next()
             if (!(first?.get(step.card) ?: step.firstScreen)) continue
             iter.remove()
-            made += step to step.make()
+            made += step to step.finishCard()
         }
     } finally {
         android.os.Trace.endSection()
@@ -461,7 +467,7 @@ private fun VitroView.promoteFirstScreen(index: Int, viewRoot: View, unfinished:
         }
         return
     }
-    for ((step, card) in made) step.place(card)
+    for ((step, card) in made) step.placeCard(card, viewCache.cardsHidden[viewRoot] == true)
     unfinished.partial?.opened({ first?.get(it) == true }, unfinished.steps)
     if (viewCache.cardsHidden[viewRoot] == true) {
         for ((_, card) in made) setWaiting(card, true)
@@ -547,7 +553,7 @@ internal fun VitroView.renderView(index: Int, forceRebuild: Boolean, pushHistory
     if (!scrollBg) applyBackdrop(theme)
     val iconWebChanged = !previousIcons.sameCards(iconWeb)
     val inputs = viewCache.preparedNative[index]
-    val outdated = inputs?.matches(store, isAdminForBuild()) == false || inputs?.partial?.stillFits?.invoke() == false
+    val outdated = inputs != null && (!inputs.matches(store, isAdminForBuild()) || inputs.stillFits?.invoke() == false || staleCardParts(index))
     // Nobody has seen it. If it's built now anyway, it waits for its states as a page opened for the first time does.
     if (inputs != null && (outdated || inputs.partial != null) && scheduler.wouldHoldForStates(index, viewCfg)) {
         dropView(index, keepIslands = false)
@@ -765,5 +771,6 @@ internal fun VitroView.wrapViewInScroller(view: ViewConfig, ctx: VitroCardContex
     }
     scroll.addView(withBadges, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
     // A subview keeps HA's toolbar, its back arrow, even with the kiosk's header hidden (#1001): fixed, as HA's.
-    return if (view.subview) SubviewFrame(context, subviewBackRow(view, ctx), scroll) else scroll
+    return if (view.subview) SubviewFrame(context, subviewBackRow(view, ctx), scroll,
+        banner = if (drawnDashboard() == dev.glassworks.engine.vitro.model.HomeDashboardStrategy.PANEL) HomeWelcomeBanner(context, this, inSubview = true) else null) else scroll
 }

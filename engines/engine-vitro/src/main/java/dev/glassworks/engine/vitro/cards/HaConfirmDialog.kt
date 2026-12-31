@@ -8,7 +8,6 @@ import android.annotation.SuppressLint
 import android.app.Dialog
 import android.graphics.Canvas
 import android.graphics.Color
-import android.graphics.Paint
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.DrawableWrapper
 import android.graphics.drawable.GradientDrawable
@@ -24,11 +23,14 @@ import dev.glassworks.engine.vitro.data.HaLocale
 import dev.glassworks.engine.vitro.data.HaText
 import dev.glassworks.engine.vitro.model.ActionConfig
 import dev.glassworks.engine.vitro.model.ActionConfirmation
+import dev.glassworks.engine.vitro.ui.followPageParagraph
+import dev.glassworks.engine.vitro.ui.GeckoWrap
 import dev.glassworks.engine.vitro.ui.OpenWindows
 import dev.glassworks.engine.vitro.ui.VitroAccess
 import dev.glassworks.engine.vitro.ui.VitroCardContext
 import dev.glassworks.engine.vitro.ui.span
 import dev.glassworks.engine.vitro.ui.displayWidthPx
+import dev.glassworks.platform.Platform
 import dev.glassworks.ui.Inter
 import org.json.JSONArray
 import org.json.JSONObject
@@ -433,13 +435,16 @@ internal class ConfirmView(
     private val shadow = DialogShadow(theme.dark, ctx.dp, DialogCorners.dialog(theme) * ctx.dp)
     private var fade: android.animation.ValueAnimator? = null
 
-    val titleView: TextView = cssText(ctx, 20f, theme.primaryTextColor, Inter.MEDIUM).apply {
+    val titleView: TextView = cssText(ctx, ctx.pageSize(PageSize.XL), theme.primaryTextColor, Inter.MEDIUM).apply {
+        followPageParagraph()
         text = words.title
         maxLines = 1
         ellipsize = TextUtils.TruncateAt.END
     }
-    val textView: TextView = cssText(ctx, 14f, theme.primaryTextColor).apply {
-        text = words.text
+    val textView: TextView = cssText(ctx, ctx.pageSize(PageSize.M), theme.primaryTextColor).apply {
+        followPageParagraph()
+        // The plain confirmation is one HTML paragraph with normal whitespace.
+        text = GeckoWrap.collapse(words.text, preLine = false)
         cssWrap()
     }
     val dismissButton = HaButton(ctx, accent = false).apply { setFooterLabel(words.dismiss) }
@@ -485,11 +490,11 @@ internal class ConfirmView(
             }
             clipToOutline = true
         }
-        lineBox(ctx, titleView, 20f, 1.2f, gecko = true)
+        lineBox(ctx, titleView, ctx.pageSize(PageSize.XL), 1.2f, gecko = true)
         // dialog-box.ts sets only margin and color on <p>. Use the browser's normal line height.
         val fm = textView.paint.fontMetrics
         val normal = CssLineBoxSpan.normalLine(-fm.ascent, fm.descent, textView.textSize)[0]
-        lineBox(ctx, textView, 14f, normal / textView.textSize, gecko = true)
+        lineBox(ctx, textView, ctx.pageSize(PageSize.M), normal / textView.textSize, gecko = true)
 
         // ha-dialog-header: `.header-bar` (4 px sides, 8 on a window at least 450 × 500), the empty navigation slot and
         // action items (8 px each), `.header-content` (10 px × 4 px, at least 48 px tall) and the alert title's own
@@ -515,19 +520,12 @@ internal class ConfirmView(
 
         val footer = object : DialogFooter(ctx, dismissButton, confirmButton, 92f) {
             // Web Awesome .button:focus-visible. Draw in the footer so the pill cannot clip its outline.
-            private val outline = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                style = Paint.Style.STROKE
-                strokeWidth = 2f * ctx.dp
-                color = theme.color("ha-color-focus")
-            }
+            private val outline = HaFocusRing.paint(ctx.dp, theme.color("ha-color-focus"))
 
             override fun dispatchDraw(canvas: Canvas) {
                 super.dispatchDraw(canvas)
                 val button = focusedChild ?: return
-                val offset = 2f * ctx.dp + outline.strokeWidth / 2
-                val radius = button.height / 2f + offset
-                canvas.drawRoundRect(button.left - offset, button.top - offset, button.right + offset,
-                    button.bottom + offset, radius, radius, outline)
+                HaFocusRing.drawAround(canvas, button, ctx.dp, outline)
             }
         }
         footerChromeView = footer
@@ -556,7 +554,9 @@ internal class ConfirmView(
 
     // HA draws focus outside the button. Keep the ripple for press and hover without tinting the fill.
     private fun outlineOnlyFocus(button: HaButton) {
-        val ripple = button.foreground
+        button.externalFocusRing = true
+        Platform.noFocusHighlight(button)
+        val ripple = button.foreground ?: return
         button.foreground = null // Detach the old callback before the wrapper takes it over.
         button.foreground = object : DrawableWrapper(ripple) {
             override fun onStateChange(state: IntArray): Boolean {

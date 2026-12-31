@@ -81,6 +81,7 @@ internal class BubbleStyles private constructor(private val won: Map<String, Map
         const val BACKGROUND = ".bubble-button-background"
         const val RANGE_FILL = ".bubble-range-fill"
         const val SUB_BUTTON = ".bubble-sub-button"
+        const val SUB_ICON = ".bubble-sub-button-icon"
         const val POP_UP = ".bubble-pop-up"
         const val POP_UP_BACKGROUND = ".bubble-pop-up-background"
         const val POP_UP_CONTAINER = ".bubble-pop-up-container"
@@ -226,6 +227,7 @@ internal class BubbleLook private constructor(private val styles: BubbleStyles?,
                 // media-player and separator carry `.bubble-container` alone.
                 if (uses.has(BubbleStyles.BUBBLE_CONTAINER)) {
                     val selectors = uses.containerSelectors
+                    resolve(given(selectors, "color", inline = false), "color", defaultLookup)
                     resolve(given(selectors, "background", inline = false), "background", defaultLookup)
                     resolve(given(selectors, "border", inline = false), "border", defaultLookup)
                 }
@@ -343,6 +345,12 @@ internal class BubbleLook private constructor(private val styles: BubbleStyles?,
 
     fun number(selectors: Array<out String>, property: String, inline: Boolean = false): Float? =
         given(selectors, property, inline)?.value?.removeSuffix("px")?.toFloatOrNull()
+
+    // Without a size from its ancestors, an explicit inherit resets both icon classes to ha-icon's default.
+    fun subIconSize(): Float? {
+        val size = given(BubbleStyles.SUB_ICON, "--mdc-icon-size", inline = false)?.value ?: return null
+        return if (size == "inherit") 24f else size.removeSuffix("px").toFloatOrNull()
+    }
 
     /** A radius in CSS px: 50% is [ROUND]. */
     fun radius(selector: String, inline: Boolean = false): Float? =
@@ -490,12 +498,15 @@ internal class BubbleLook private constructor(private val styles: BubbleStyles?,
 
         private val COLOR_PROPERTIES = listOf("color", "background", "border")
         private val SINGLE_COLORS = listOf(
+            BubbleStyles.CARD to "background",
             BubbleStyles.ICON to "color",
+            BubbleStyles.SUB_ICON to "color",
             BubbleStyles.NAME to "color",
             BubbleStyles.STATE to "color",
             BubbleStyles.LINE to "background",
             BubbleStyles.CIRCLE to "background",
             BubbleStyles.BACKGROUND to "background",
+            BubbleStyles.BACKGROUND to "border",
             BubbleStyles.RANGE_FILL to "background",
             BubbleStyles.POP_UP to "background",
             BubbleStyles.POP_UP to "border",
@@ -552,13 +563,22 @@ internal class BubbleLook private constructor(private val styles: BubbleStyles?,
     }
 }
 
+/** A separator can acquire its icon and friendly name when the entity first reports a state. */
+internal class BubbleSeparatorTitle(raw: org.json.JSONObject, entity: String?) {
+    val name = raw.text("name").orEmpty()
+    val useFriendlyName = name.isEmpty() && entity != null && raw.text("button_type") != "name"
+    val hasName = name.isNotEmpty() || useFriendlyName
+    val hasIcon = entity != null || raw.text("icon") != null
+}
+
 /**
  * Which parts a Bubble card has, now or in another state of its entity: a color for another part, or for one its options
  * hide, says nothing about it.
  */
 internal class BubbleUses(private val raw: org.json.JSONObject, private val entity: String?) {
     private val standalone = raw.text("card_type") == "sub-buttons"
-    private val separator = raw.text("card_type") == "separator"
+    private val separatorTitle = if (raw.text("card_type") == "separator") BubbleSeparatorTitle(raw, entity) else null
+    private val separator = separatorTitle != null
     private val media = raw.text("card_type") == "media-player"
     val popUp = raw.text("card_type") == "pop-up"
     private val button = raw.text("button_type") ?: if (entity != null) "switch" else "name"
@@ -574,7 +594,7 @@ internal class BubbleUses(private val raw: org.json.JSONObject, private val enti
     private val showsClose = popUp && showsHeader && raw.optBoolean("show_close_button", true)
     private val hasBackdrop = popUp && !raw.optBoolean("hide_backdrop", false)
 
-    private val icon = if (separator) raw.text("icon") != null else !standalone && hasHeader && raw.optBoolean("show_icon", true)
+    private val icon = separatorTitle?.hasIcon ?: (!standalone && hasHeader && raw.optBoolean("show_icon", true))
     private val isColorSlider = !separator && !media && !popUp && button == "slider" && entity?.startsWith("light.") == true &&
         raw.text("light_slider_type") in COLOR_SLIDERS
 
@@ -583,7 +603,7 @@ internal class BubbleUses(private val raw: org.json.JSONObject, private val enti
 
     fun has(selector: String): Boolean = when (selector) {
         BubbleStyles.ICON -> icon
-        BubbleStyles.NAME -> if (separator) raw.text("name") != null else !standalone && hasHeader && raw.optBoolean("show_name", true)
+        BubbleStyles.NAME -> separatorTitle?.hasName ?: (!standalone && hasHeader && raw.optBoolean("show_name", true))
         BubbleStyles.LINE -> separator
         BubbleStyles.CONTAINER -> !standalone && !separator && !media && hasHeader
         BubbleStyles.BUBBLE_CONTAINER -> hasHeader && !hidesBubbleFrame(raw)
@@ -592,6 +612,10 @@ internal class BubbleUses(private val raw: org.json.JSONObject, private val enti
         BubbleStyles.STATE -> !standalone && !separator && hasHeader && !BubbleStateLine.content(raw, button, entity).isNullOrEmpty()
         BubbleStyles.RANGE_FILL -> hasSubSlider && hasHeader || media || (!standalone && !separator && !popUp && button == "slider" && entity != null && !isColorSlider)
         BubbleStyles.SUB_BUTTON -> hasHeader && subIndices.isNotEmpty()
+        // types/slider/index.js moves the same icon into the inline slider's info wrapper.
+        BubbleStyles.SUB_ICON -> hasHeader && (subIndices.isNotEmpty() || subsObj?.all.orEmpty().any {
+            it.inlineSlider && it.raw.optBoolean("show_button_info") && it.raw.optBoolean("show_icon", true)
+        })
         BubbleStyles.POP_UP, BubbleStyles.POP_UP_BACKGROUND, BubbleStyles.POP_UP_CONTAINER -> popUp
         BubbleStyles.CLOSE_BUTTON, BubbleStyles.CLOSE_ICON -> showsClose
         BubbleStyles.BACKDROP -> hasBackdrop
@@ -599,7 +623,9 @@ internal class BubbleUses(private val raw: org.json.JSONObject, private val enti
     }
 
     /** Bubble sets this one on the element itself, so the card's counts only with `!important`. */
-    fun inline(selector: String, property: String): Boolean = selector == BubbleStyles.ICON && property == "color" && !separator
+    fun inline(selector: String, property: String): Boolean =
+        (selector == BubbleStyles.ICON && property == "color" && !separator) ||
+            (selector == BubbleStyles.CARD && property == "background")
 
     /** Bubble's names for each color it draws, first choice first. [given]: whether the `styles` give a part its own background. */
     fun names(given: (String) -> Boolean): List<List<String>> = buildList {

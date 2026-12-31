@@ -41,8 +41,7 @@ private val T = Catalog("vitro")
  * `custom:mini-graph-card` 0.13.0 drawn natively (kalkih/mini-graph-card, `src/main.js`, `src/style.js`): its header
  * (name and icon), the entities' states, the extrema, the legend, the graph ([MiniGraphChart], from [MiniGraphGraph])
  * and its bound labels, laid out in CSS px as the card's stylesheet places them ([MiniGraphLayout]). It reads each
- * entity's history with `GET /api/history/period` as the card does, one entity per request, through the session's
- * history read. `native-options.json` lists the options drawn here; any other sends the card to its island.
+ * entity's history with HA's WebSocket equivalent of the card's `GET /api/history/period`. `native-options.json` lists the options drawn here; any other sends the card to its island.
  */
 class MiniGraphCardView(ctx: VitroCardContext, private val config: CardConfig) : CardSurface(ctx), ExactHeight, HoldsStill {
     private val mg = MiniGraphConfig(config.raw)
@@ -59,6 +58,9 @@ class MiniGraphCardView(ctx: VitroCardContext, private val config: CardConfig) :
     private var missingWarning: String? = null
 
     private val texts = MiniGraphStates(mg)
+    private val attributes = mg.entities.indices.filter { mg.entities[it].showGraph && mg.entities[it].attribute != null }
+        .groupBy { mg.entities[it].entity }
+        .map { (id, indices) -> MiniGraphAttributeHistory(id, indices, mg, texts) }
 
     /** Off the main thread for a dense graph ([buildGraph]), so nothing here may touch it but that. */
     private val build = MiniGraphBuild(mg, colors)
@@ -85,7 +87,7 @@ class MiniGraphCardView(ctx: VitroCardContext, private val config: CardConfig) :
     private val secondary: List<StateViews> = mg.entities.indices.drop(1).filter { mg.entities[it].showState }.let { shown ->
         shown.map { StateViews(it, if (shown.size > 1) MiniGraphLayout.SMALL else 1f, dotted = shown.size > 1) }
     }
-    private val chart = MiniGraphChart(ctx.context, ctx.theme.backgroundColor)
+    private val chart = MiniGraphChart(ctx.context, ctx.theme.backgroundColor, mg.height)
     private val legend = ArrayList<MiniGraphLayout.LegendItem>()
     private val info = ArrayList<MiniGraphLayout.InfoItem>()
     private val labels = layout.Labels(ctx.theme.backgroundColor, 0.15f * fs + 8.5f)
@@ -136,7 +138,12 @@ class MiniGraphCardView(ctx: VitroCardContext, private val config: CardConfig) :
     /** It has been hidden for a while: an answer on its way says nothing any more, and it reads anew when it shows. */
     private var left = false
 
+    // style.js:49–53. ha-card[group] beats a plain ha-card, but yields to card-mod's !important.
+    override fun withOwnCss(style: String?): String? =
+        if (mg.group && style != null) "$style\n$GROUP_STYLE" else style
+
     init {
+        if (mg.group) applyStyleCss(GROUP_STYLE)
         layout.header = if (mg.showName || mg.showIcon) MiniGraphLayout.Header(if (mg.showName) name else null, if (mg.showIcon) icon else null) else null
         layout.primary = if (mg.showState) MiniGraphLayout.StateRow(primary.indicator, primary.value, primary.uom, primary.under) else null
         layout.secondary = if (mg.showState) secondary.map { MiniGraphLayout.StateRow(it.indicator, it.value, it.uom, hit = it.hit) } else emptyList()
@@ -151,10 +158,13 @@ class MiniGraphCardView(ctx: VitroCardContext, private val config: CardConfig) :
         if (mg.extremaEntity >= 0) showExtrema(null)
         addView(layout, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
         buildLegend()
+        // An attribute read can span several days. Until the first complete reply, even after a failed slice,
+        // main.js:329–346 still shows the loading indicator.
+        if (attributes.isNotEmpty()) showSpinner()
 
         mg.entities.forEachIndexed { i, e ->
             observe(e.entity) { s ->
-                val changed = states[i]?.state != s?.state
+                val changed = if (e.attribute == null) states[i]?.state != s?.state else states[i] != s
                 states[i] = s
                 if (s == null || missingWarning != null) updateWarning()
                 render()
@@ -213,7 +223,7 @@ class MiniGraphCardView(ctx: VitroCardContext, private val config: CardConfig) :
                 // TalkBack activates it with no touch on the card: the time it shows for starts here as well.
                 hover()
                 // Its own state while it's touched (`mouseenter`, main.js:386), under what the tap opens.
-                show(MiniGraphTip(i, -1, Double.NaN, states[i]?.state, "Current"))
+                show(MiniGraphTip(i, -1, Double.NaN, current(i), "Current"))
                 tap(id)
             }
             item.index = i
@@ -243,9 +253,16 @@ class MiniGraphCardView(ctx: VitroCardContext, private val config: CardConfig) :
 
     /** `computeUom(i)` (`main.js:710-724`). */
     private fun computeUom(i: Int): String =
-        mg.entities[i].unit ?: mg.unit ?: (states[i]?.attributes?.get("unit_of_measurement") as? String).orEmpty()
+        mg.entities[i].unit ?: mg.unit ?: if (mg.entities[i].attribute != null) "" else
+            (states[i]?.attributes?.get("unit_of_measurement") as? String).orEmpty()
 
-    private fun stateText(raw: String?): String = texts.text(raw, HaLocale.current.language)
+    private fun current(i: Int): Any? {
+        val state = states.getOrNull(i) ?: return null
+        val path = mg.entities[i].attribute ?: return state.state
+        return path.read(state.attributes)
+    }
+
+    private fun stateText(raw: Any?): String = texts.text(raw, HaLocale.current.language)
     private fun valueText(value: Double): String = texts.text(value, HaLocale.current.language)
 
     /** The tip of a legend's name is a state, a bar's or a point's a value. */
@@ -353,8 +370,8 @@ class MiniGraphCardView(ctx: VitroCardContext, private val config: CardConfig) :
         val t = tip
         val i0 = t?.entity ?: 0
         // `this.color`: the shown entity's color for its shown value (`shouldUpdate`, main.js:150-159).
-        val color0 = t?.let(::tipColor) ?: colors.of(s0?.state, 0)
-        val value0 = t?.let(::tipText) ?: stateText(s0?.state)
+        val color0 = t?.let(::tipColor) ?: colors.of(current(0), 0)
+        val value0 = t?.let(::tipText) ?: stateText(current(0))
         val name0 = if (t != null) computeName(i0) else mg.name ?: computeName(0)
         // The card is one control (its tap): TalkBack reads its name and state even when it shows neither, and a touched
         // value with its times.
@@ -370,13 +387,15 @@ class MiniGraphCardView(ctx: VitroCardContext, private val config: CardConfig) :
         if (mg.showIcon) icon.setIcon(MiniGraphStates.icon(mg.icon, s0), when {
             !mg.iconAdaptiveColor -> ctx.theme.stateIconColor
             colors.known(i0) -> color0
+            // Invalid inline color leaves .icon's rule in force. An unresolved var() instead inherits the text color.
+            colors.invalidPaint(i0) -> ctx.theme.stateIconColor
             else -> text
         })
         for (sv in listOf(primary) + secondary) {
             val main = sv === primary
             val i = if (main) i0 else sv.index
-            val color = if (main) color0 else colors.of(states[i]?.state, i)
-            setText(sv.value, if (main) value0 else stateText(states[i]?.state))
+            val color = if (main) color0 else colors.of(current(i), i)
+            setText(sv.value, if (main) value0 else stateText(current(i)))
             setText(sv.uom, computeUom(i))
             val c = if (mg.entities.getOrNull(i)?.stateAdaptiveColor == true && colors.known(i)) color else text
             sv.value.setTextColor(c)
@@ -396,7 +415,7 @@ class MiniGraphCardView(ctx: VitroCardContext, private val config: CardConfig) :
         }
         for (item in legend) {
             setText(item.text, computeName(item.index))
-            item.dot.color = colors.of(states[item.index]?.state, item.index)
+            item.dot.color = colors.of(current(item.index), item.index)
         }
         layout.requestLayout()
     }
@@ -421,8 +440,19 @@ class MiniGraphCardView(ctx: VitroCardContext, private val config: CardConfig) :
         else lastReadAt = ctx.now()
         stateReadAt = Long.MAX_VALUE
         scheduleHistory()
+        for (group in attributes) {
+            val first = group.indices.first()
+            if (changesOnly && group.indices.none { changedSeries[it] } || ctx.store.isMissing(mg.entities[first].entity)) continue
+            for (i in group.indices) changedSeries[i] = false
+            val seq = ++historyRequest[first]
+            group.read(ctx, windowEnd(), history.copyOf(), { gen == historyGeneration && seq > historyApplied[first] }) { series ->
+                historyApplied[first] = seq
+                for ((i, pts) in series) if (pts.isNotEmpty() || history[i] == null) history[i] = pts
+                applyHistory()
+            }
+        }
         mg.entities.forEachIndexed { i, e ->
-            if (!e.showGraph || changesOnly && !changedSeries[i] || ctx.store.isMissing(e.entity)) return@forEachIndexed
+            if (e.attribute != null || !e.showGraph || changesOnly && !changedSeries[i] || ctx.store.isMissing(e.entity)) return@forEachIndexed
             changedSeries[i] = false
             val seq = ++historyRequest[i]
             val read = { map: Map<String, List<HistoryPoint>> ->
@@ -451,13 +481,17 @@ class MiniGraphCardView(ctx: VitroCardContext, private val config: CardConfig) :
     /** Where the graph's window ends: now, or the next midnight or hour in the browser's zone. */
     private fun windowEnd(): Long = MiniGraphData.windowEnd(mg.groupBy, ctx.now(), HaLocale.deviceTimeZone().toZoneId())
 
+    private fun showSpinner() {
+        if (layout.spinner == null) layout.spinner = HaSpinner(ctx, MiniGraphLayout.SPINNER).apply { restsWhenAway = true }
+    }
+
     /** Draws the histories once every graphed entity's is in (`renderGraph` waits for them all, `main.js:330-334`). */
     private fun applyHistory() {
         val graphed = mg.visibleEntities
         if (graphed.any { history[it] == null }) return
         if (graphed.any { history[it]!!.isEmpty() }) {
             if (history.getOrNull(mg.extremaEntity).isNullOrEmpty()) layout.info = emptyList()
-            if (layout.spinner == null) layout.spinner = HaSpinner(ctx, MiniGraphLayout.SPINNER).apply { restsWhenAway = true }
+            showSpinner()
             return
         }
         if (layout.spinner != null) {
@@ -589,6 +623,9 @@ class MiniGraphCardView(ctx: VitroCardContext, private val config: CardConfig) :
     }
 
     private companion object {
+        // Spell out the style so the border reader cascades width, style and color separately.
+        const val GROUP_STYLE = "ha-card{box-shadow:none;border:none;border-style:none;padding:0}"
+
         /** A line's worth of nothing. */
         const val BLANK = "\u00A0"
 
@@ -602,7 +639,8 @@ class MiniGraphCardView(ctx: VitroCardContext, private val config: CardConfig) :
 
 internal object MiniGraphCardSpec : CardSpec(
     type = "custom:mini-graph-card",
-    build = { MiniGraphCardView(ctx, card) },
+    // HA fixes the grid slot's height, while the card itself keeps its natural height (style.js:4–15).
+    build = { OwnHeightSlot.of(ctx, card, MiniGraphCardView(ctx, card)) },
     // `getCardSize() { return 3; }` (main.js:1075-1077).
     masonry = MasonrySize.Static { 3 },
     configError = { MiniGraphCompat.refused(raw) },

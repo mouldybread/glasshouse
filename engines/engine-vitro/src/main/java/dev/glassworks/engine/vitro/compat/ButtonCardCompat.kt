@@ -8,9 +8,13 @@ import dev.glassworks.engine.vitro.cards.ButtonCardCss
 import dev.glassworks.engine.vitro.cards.ButtonCardJs
 import dev.glassworks.engine.vitro.cards.ButtonCardTemplates
 import dev.glassworks.engine.vitro.cards.CssGridSpec
+import dev.glassworks.engine.vitro.theme.CssVarCalls
+import dev.glassworks.i18n.Catalog
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.Locale
 
+private val T = Catalog("vitro")
 
 /**
  * Which `custom:button-card` configs Vitro draws natively. Its JavaScript templates (`[[[ … ]]]`) go to an island on
@@ -19,9 +23,13 @@ import org.json.JSONObject
  * ([ButtonCardTemplates.expandDashboard]): a `template:` left in it is one the dashboard doesn't define.
  */
 internal object ButtonCardCompat {
-    fun check(raw: JSONObject, reasons: MutableSet<String>, notes: MutableSet<String>) {
+    fun check(raw: JSONObject, reasons: MutableSet<String>, notes: MutableSet<String>, hasTemplateUrls: Boolean = false) {
         raw.opt("template")?.takeIf { it != JSONObject.NULL && it != "" && it != false }?.let {
-            reasons += "button-card `template:` names a template that isn't in the dashboard's `button_card_templates`"
+            reasons += if (hasTemplateUrls) {
+                T("vitro.fallback.buttonCardTemplatesUrl")
+            } else {
+                "button-card `template:` names a template that isn't in the dashboard's `button_card_templates`"
+            }
         }
         val js = ButtonCardJs.paths(raw)
         if (js.isNotEmpty()) {
@@ -52,9 +60,12 @@ internal object ButtonCardCompat {
         checkActions(raw, reasons)
         checkLock(raw, reasons)
         checkCustomFields(raw, "custom_fields", reasons)
-        checkStyles(raw.opt("styles"), "styles", reasons, notes)
+        checkWrappedTexts(raw, reasons)
+        checkRotatingRoundedCell(raw, reasons)
         val states = raw.opt("state")
         val cardStyles = listOf(raw) + ((states as? JSONArray)?.let { a -> (0 until a.length()).mapNotNull(a::optJSONObject) }).orEmpty()
+        val fields = cardStyles.mapNotNull { it.optJSONObject("custom_fields") }
+        checkStyles(raw.opt("styles"), "styles", fields, reasons, notes)
         if (ButtonCardCss.placesGradient(cardStyles.flatMap { ButtonCardCss.declarations(it.optJSONObject("styles")?.opt("card")).orEmpty() })) {
             reasons += sets("styles.card", ButtonCardCss.notDrawn("background-size"))
         }
@@ -65,11 +76,24 @@ internal object ButtonCardCompat {
                 for (i in 0 until states.length()) {
                     val s = states.optJSONObject(i) ?: continue
                     val op = s.optString("operator", "")
-                    if (op == "template") continue // JavaScript, reported above
+                    if (truthy(s.opt("tooltip"))) {
+                        notes += "button-card `state[$i].tooltip` is ignored: ${VitroSupport.BUTTON_CARD_IGNORED_OPTIONS["tooltip"]}"
+                    }
+                    // `_getSpinner` reads the state's own before the card's. JavaScript is reported above.
+                    if (truthy(s.opt("spinner")) && (s.opt("spinner") as? String)?.let(ButtonCardJs::isJs) != true) {
+                        reasons += "button-card `state[$i].spinner` (the spinner overlay) isn't drawn natively"
+                    }
+                    if (op == "template") {
+                        // JavaScript is reported above. Any other text matches every state in button-card.
+                        if (truthy(s.opt("value")) && (s.opt("value") as? String)?.let(ButtonCardJs::isJs) != true) {
+                            reasons += "button-card `state[$i].operator: template` without JavaScript isn't run natively"
+                        }
+                        continue
+                    }
                     if (op.isNotEmpty() && op !in STATE_OPERATORS) reasons += "button-card `state[$i].operator` isn't one it knows"
                     checkTexts(s, "state[$i].", reasons)
                     checkCustomFields(s, "state[$i].custom_fields", reasons)
-                    checkStyles(s.opt("styles"), "state[$i].styles", reasons, notes)
+                    checkStyles(s.opt("styles"), "state[$i].styles", fields, reasons, notes)
                     if (s.has("entity_picture")) checkPicture(s.opt("entity_picture"), "state[$i].entity_picture", reasons)
                 }
             }
@@ -231,29 +255,94 @@ internal object ButtonCardCompat {
     }
 
     /** Every style part and declaration: one Vitro doesn't draw is a reason, with where it is. */
-    private fun checkStyles(styles: Any?, where: String, reasons: MutableSet<String>, notes: MutableSet<String>) {
-        if (styles == null || styles == JSONObject.NULL) return
-        if (styles !is JSONObject) {
-            reasons += "button-card `$where` isn't a map of style lists"
-            return
-        }
+    private fun checkStyles(styles: Any?, where: String, rendered: List<JSONObject>, reasons: MutableSet<String>, notes: MutableSet<String>) {
+        // A list or string has no named parts. Only a displayed field's own style list is spread.
+        if (styles !is JSONObject) return
         for (part in styles.keys()) {
             if (part !in VitroSupport.BUTTON_CARD_STYLE_PARTS) continue // button-card never reads it
             if (part == "tooltip" || part == "spinner") continue // only with a tooltip or a spinner, which are handled above
             if (part == "custom_fields") {
                 val fields = styles.optJSONObject(part) ?: continue
                 // A field's name is the dashboard's own text: never in a reason.
-                for (f in fields.keys()) checkList(fields.opt(f), "custom_field", "$where.custom_fields", reasons, notes)
+                for (f in fields.keys()) if (rendered.any { !it.isNull(f) }) {
+                    checkList(fields.opt(f), "custom_field", "$where.custom_fields", reasons, notes)
+                }
                 continue
             }
             checkList(styles.opt(part), part, "$where.$part", reasons, notes)
         }
     }
 
+    /**
+     * A text over several lines that `text-align: justify` stretches, or in a `display: flex` box, which sits at the
+     * start while it fits on one line: Vitro draws neither. Each look is checked as a render merges it, the card's own and each state's.
+     */
+    private fun checkWrappedTexts(raw: JSONObject, reasons: MutableSet<String>) {
+        val states = (raw.opt("state") as? JSONArray)?.let { a -> (0 until a.length()).mapNotNull(a::optJSONObject) }.orEmpty()
+        for (state in listOf(null) + states) {
+            fun Map<String, ButtonCardCss.Decl>.word(name: String) = get(name)?.value?.trim()?.lowercase(Locale.ROOT)
+            fun Map<String, ButtonCardCss.Decl>.align() = word("text-align")?.takeIf { it !in setOf("inherit", "unset", "revert") }
+            val grid = ButtonCardCss.part(raw, state, "grid").align()
+            val fields = listOf(raw, state).flatMap { it?.optJSONObject("styles")?.optJSONObject("custom_fields")?.keys()?.asSequence()?.toList().orEmpty() }.distinct()
+            val texts = listOf("name", "state", "label").map { it to ButtonCardCss.part(raw, state, it) } +
+                fields.map { "custom_fields" to ButtonCardCss.part(raw, state, "custom_fields", it) }
+            for ((part, decls) in texts) {
+                if ((decls.word("white-space") ?: "nowrap") in setOf("nowrap", "pre")) continue
+                if ((decls.align() ?: grid) == "justify") reasons += "button-card `styles.$part` justifies a text that wraps, which Vitro doesn't draw natively"
+                if (decls.word("display") in setOf("flex", "inline-flex")) reasons += "button-card `styles.$part` wraps a text in a flex box, which Vitro doesn't draw natively"
+            }
+        }
+    }
+
+    /**
+     * A rotating icon or picture inside an `#img-cell` with non-uniform rounded corners: the clip must stay with the
+     * cell rather than turning with the child, which Android outlines only do for a uniform radius.
+     */
+    private fun checkRotatingRoundedCell(raw: JSONObject, reasons: MutableSet<String>) {
+        val states = (raw.opt("state") as? JSONArray)?.let { a -> (0 until a.length()).mapNotNull(a::optJSONObject) }.orEmpty()
+        fun rotates(anim: String?, fallback: Boolean): Boolean =
+            if (anim != null) CssVarCalls.contains(anim) || ButtonCardCss.animation(anim)?.name == "rotating" else fallback
+        for (state in listOf(null) + states) {
+            val iconAnim = ButtonCardCss.part(raw, state, "icon")["animation"]?.value?.trim()?.lowercase(Locale.ROOT)
+            val picAnim = ButtonCardCss.part(raw, state, "entity_picture")["animation"]?.value?.trim()?.lowercase(Locale.ROOT) ?: iconAnim
+            val rotate = truthy(ButtonCardJs.value(if (state?.has("rotate") == true) state.opt("rotate") else raw.opt("rotate")))
+            if (!rotates(iconAnim, rotate) && !rotates(picAnim, rotate)) continue
+            val cell = ButtonCardCss.part(raw, state, "img_cell")
+            val br = cell["border-radius"]?.value?.trim() ?: continue
+            val overflow = cell["overflow"]?.value?.trim()?.lowercase(Locale.ROOT)
+            if (overflow in CELL_SPILLS) continue
+            if (!uniformCellRadius(br, cell)) {
+                reasons += sets("styles.img_cell", ButtonCardCss.notDrawn("border-radius"))
+                return
+            }
+        }
+    }
+
+    private fun uniformCellRadius(br: String, cell: Map<String, ButtonCardCss.Decl>): Boolean {
+        if (CssVarCalls.contains(br) || '/' in br) return false
+        val tokens = br.trim().lowercase(Locale.ROOT).split(CELL_SPACES).filter { it.isNotEmpty() }
+        if (tokens.isEmpty()) return true
+        if (tokens.all { ButtonCardCss.length(it)?.value == 0f }) return true
+        if (tokens.all { it == tokens[0] && !it.endsWith("%") }) return true
+        if (tokens.size == 1 && tokens[0].endsWith("%")) {
+            val w = cell["width"]?.value?.trim()?.lowercase(Locale.ROOT) ?: return false
+            val h = cell["height"]?.value?.trim()?.lowercase(Locale.ROOT) ?: return false
+            val fixed = ButtonCardCss.length(w)?.takeIf { it.unit != "%" && it.value > 0f } != null
+            if (fixed && w == h && CELL_BOX_KEYS.none { it in cell }) return true
+        }
+        return false
+    }
+
+    private val CELL_SPACES = Regex("""\s+""")
+    private val CELL_SPILLS = setOf("visible", "initial", "unset", "inherit", "revert")
+    private val CELL_BOX_KEYS = setOf("padding", "padding-top", "padding-right", "padding-bottom", "padding-left", "max-width", "max-height")
+
     private fun checkList(list: Any?, part: String, where: String, reasons: MutableSet<String>, notes: MutableSet<String>) {
+        // _buildStyleGeneric spreads a string into character indices, none of which is a CSS property.
+        if (!truthy(list) || list is String) return
         val decls = ButtonCardCss.declarations(list)
         if (decls == null) {
-            reasons += "button-card `$where` isn't a list of styles"
+            reasons += "`$where` isn't a list of styles. button-card itself shows an error for this"
             return
         }
         if (ButtonCardCss.spills(list)) reasons += "button-card `$where` has a value that sets more after its `;`"
