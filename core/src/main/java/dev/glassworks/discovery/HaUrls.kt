@@ -26,10 +26,6 @@ object HaUrls {
     const val SERVICE_TYPE = "_home-assistant._tcp"
     const val DEFAULT_PORT = 8123
 
-    /** Picks the URL from a resolved `_home-assistant._tcp` service (first of [candidates]). */
-    fun fromTxt(txt: Map<String, ByteArray?>, host: InetAddress?, port: Int): String? =
-        candidates(txt, host, port).firstOrNull()
-
     /**
      * Candidate URLs in order: `internal_url`, `base_url`, then `http://<resolved address>:<port>`.
      * The address comes last but matters: Android 10's resolver can't resolve `.local` names, so an

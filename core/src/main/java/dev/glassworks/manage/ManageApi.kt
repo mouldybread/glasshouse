@@ -24,15 +24,6 @@ class ManageApi private constructor() {
         val REFUSED: String get() = manageText("manage.api.refused")
         val BUSY: String get() = manageText("manage.api.busy")
 
-        internal class CopyItem(val key: String, val path: String, val item: SettingsItem)
-
-        /**
-         * [section]'s changeable items with their copy keys: each step's own key ([dev.glassworks.pane.copyKey]) where it
-         * has one, else the core's English title for its own sections ([copyKeys]), else the title as it reads now.
-         */
-        internal fun copyItems(section: SettingsSection): List<CopyItem> =
-            SettingsChange.keyed(section, keyFallback(section.id)).map { CopyItem(it.key, it.path, it.item) }
-
         /**
          * A key step for a title in section [sectionId], for a step with no copy key: the core's English title for its
          * own sections ([copyKeys], their names before catalogs), else the title as it reads now.

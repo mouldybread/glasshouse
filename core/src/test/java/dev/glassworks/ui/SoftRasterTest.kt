@@ -83,16 +83,4 @@ class SoftRasterTest {
         assertTrue("noise present: $seenA", seenA.size >= 2)
     }
 
-    @Test
-    fun easeInOutCubicIsMonotoneAndSymmetric() {
-        assertEquals(0f, Soft.easeInOutCubic(0f), 0f)
-        assertEquals(1f, Soft.easeInOutCubic(1f), 0f)
-        assertEquals(0.5f, Soft.easeInOutCubic(0.5f), 1e-6f)
-        var prev = 0f
-        for (i in 1..100) {
-            val v = Soft.easeInOutCubic(i / 100f)
-            assertTrue(v >= prev && v <= 1f) // never overshoots
-            prev = v
-        }
-    }
 }
