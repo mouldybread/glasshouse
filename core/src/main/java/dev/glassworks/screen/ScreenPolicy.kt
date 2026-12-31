@@ -67,6 +67,8 @@ class ScreenPolicy(
     private val screenButton: ScreenButtonSource? = null,
 ) {
     internal companion object {
+        /** The least a dimmed screen goes to, where 0 might turn the backlight off: one step of 255. */
+        const val DIM_FLOOR = 1f / 255f
         const val TICK_MS = 1000L
         /**
          * The wake lock's own timeout, a safety net if the tick stops: the tick takes it again every
@@ -208,8 +210,36 @@ class ScreenPolicy(
      * What the window gets: [brightness], kept visible on a frame whose lowest brightness is off ([awakeBrightness]),
      * or [BLACKOUT_BRIGHTNESS] in a [blackout].
      */
-    private val windowBrightness: Float get() =
-        if (blackout) BLACKOUT_BRIGHTNESS else awakeBrightness(brightness, if (visibleFloor != null) systemBrightness() else null, visibleFloor)
+    private val windowBrightness: Float get() {
+        if (blackout) return BLACKOUT_BRIGHTNESS
+        val b = awakeBrightness(brightness, if (visibleFloor != null || dimmed) systemBrightness() else null, visibleFloor)
+        if (!dimmed) return b
+        // Never brighter than it was: a low brightness of somebody's own stays.
+        return minOf(maxOf(prefs.dimBrightness, visibleFloor ?: DIM_FLOOR), if (b >= 0f) b else systemBrightness() ?: 1f)
+    }
+
+    /**
+     * The idle timeout passed in the "dim" [ScreenSettings.sleepMode]: the screen stays on at
+     * [ScreenSettings.dimBrightness] until a touch, an approach or a [wake]. Main thread.
+     */
+    var dimmed = false; private set
+
+    private fun dim() {
+        if (dimmed) return
+        Log.i(logTag, "dim to ${prefs.dimBrightness}")
+        dimmed = true
+        sendBrightness()
+        notifyChanged()
+    }
+
+    private fun endDim() {
+        if (!dimmed) return
+        Log.i(logTag, "dim ended")
+        dimmed = false
+        updateBrightness(immediate = true)
+        sendBrightness()
+        notifyChanged()
+    }
 
     /** [VISIBLE_FLOOR] on a [SleepMode.BACKLIGHT_OFF] frame, where 0 is the backlight off; none elsewhere. */
     private val visibleFloor: Float? = if (sleepMode == SleepMode.BACKLIGHT_OFF) VISIBLE_FLOOR else null
@@ -329,6 +359,7 @@ class ScreenPolicy(
     /** Touch / page interaction / voice activity. */
     fun userActivity() {
         onIdle?.invoke(0)
+        endDim()
         lastActivity = SystemClock.elapsedRealtime()
         if (!keepOn) setKeepOn(true)
     }
@@ -353,6 +384,7 @@ class ScreenPolicy(
         setKeepOn(true)
         keepAwake()
         if (blackout) endBlackout()
+        endDim()
     }
 
     /** Back from a [blackout]: the page shows again, at the brightness the policy says now. */
@@ -643,7 +675,16 @@ class ScreenPolicy(
             val now = SystemClock.elapsedRealtime()
             if ((near && !always) || holds.isNotEmpty() || stays.isNotEmpty() || testHeld) lastActivity = now
             val timeoutSec = if (always) 0 else prefs.idleOffSec
-            if (timeoutSec > 0 && keepOn && now - maxOf(lastActivity, followingSince) >= timeoutSec * 1000L) {
+            val due = timeoutSec > 0 && keepOn && now - maxOf(lastActivity, followingSince) >= timeoutSec * 1000L
+            // Someone came near, touched or held it: a dimmed screen comes back.
+            if (!due) endDim()
+            val mode = prefs.sleepMode
+            if (due && mode == "dim") {
+                dim()
+                onIdle?.invoke(if (pm.isInteractive) now - lastActivity else 0L)
+            } else if (due && mode == "none") {
+                onIdle?.invoke(if (pm.isInteractive) now - lastActivity else 0L)
+            } else if (due) {
                 // lockNow can be retried until SCREEN_OFF arrives, including after an explicit off.
                 if (idleHandledFor != lastActivity) {
                     idleHandledFor = lastActivity
@@ -731,7 +772,9 @@ class ScreenPolicy(
      * come to finish the easing (a new Max auto brightness from Home Assistant, #477).
      */
     fun refreshBrightness(immediate: Boolean = false) {
-        if (started) updateBrightness(immediate)
+        if (!started) return
+        updateBrightness(immediate)
+        if (windowBrightness != sentBrightness) sendBrightness() // a new Dim to, say
     }
 
     /**

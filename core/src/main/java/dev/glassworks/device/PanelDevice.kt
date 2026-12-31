@@ -635,6 +635,17 @@ class PanelDevice(
             get = { prefs.idleOffSec.toFloat() },
             set = { prefs.idleOffSec = it.toInt(); if (prefs.idleOffSec > 0) prefs.screenMode = "presence" },
         ),
+        // What the idle timeout does: off, dim to Dim to, or nothing.
+        SelectEntity(
+            "sleep_mode", "Sleep mode", "mdi:sleep", options = KioskPrefs.SLEEP_MODES,
+            get = { prefs.sleepMode }, set = { prefs.sleepMode = it },
+        ),
+        NumberEntity(
+            "dim_brightness", "Dim to", "mdi:brightness-4", min = 0f, max = 50f, step = 5f,
+            unit = "%", mode = 1,
+            get = { Math.round(prefs.dimBrightness * 100f).toFloat() },
+            set = { prefs.dimBrightness = it / 100f; ui { screen.refreshBrightness(immediate = true) } },
+        ),
         NumberEntity(
             "max_brightness", "Max auto brightness", "mdi:brightness-percent", min = 5f, max = 100f, step = 5f,
             unit = "%", mode = 1,
