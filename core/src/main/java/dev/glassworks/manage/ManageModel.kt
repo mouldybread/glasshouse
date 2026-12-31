@@ -4,8 +4,6 @@
 
 package dev.glassworks.manage
 
-import dev.glassworks.pane.PaneState
-import dev.glassworks.pane.paneState
 import dev.glassworks.pane.SettingsSection
 
 /**
@@ -14,27 +12,6 @@ import dev.glassworks.pane.SettingsSection
  */
 data class Tile(val label: String, val value: String, val detail: String, val tone: Tone?, val href: String? = null) {
     enum class Tone { OK, WORKING, PROBLEM, OFF }
-}
-
-/**
- * A pane on the Overview and in the nav: its [state] and the line under its name. [links]: pages its own
- * page points to (label to path), such as the radio's Thread join on the QR pages.
- */
-data class PaneRow(val id: String, val title: String, val state: PaneState, val sectionId: String?, val links: List<Pair<String, String>> = emptyList())
-
-/**
- * A pane's row from its settings section, the one the panel's menu draws ([dev.glassworks.pane.paneSections]):
- * the section's title, Off while its on/off (#67, [SettingsSection.master]) is off, else Can't run while
- * [SettingsSection.unavailable] says why. Off wins: a pane that is off offers nothing, also where it couldn't
- * run anyway (the radio without the root helper). Otherwise [running] says what the pane is doing ("Wake word …"); when the
- * frame can't say, the row reads On with the switch's line under it. No section: the id in words, state unknown.
- */
-fun paneRow(id: String, section: SettingsSection?, links: List<Pair<String, String>> = emptyList(), running: () -> PaneState? = { section?.status?.invoke() }): PaneRow {
-    val title = section?.title ?: id.replace('-', ' ').replaceFirstChar { it.uppercase() }
-    // The same state, and chip, as the panel's rail ([paneState], #243).
-    val state = paneState(section, running)
-    // A pane that is off offers nothing to do until it is on again.
-    return PaneRow(id, title, state, section?.id, if (state.kind == PaneState.Kind.OFF) emptyList() else links)
 }
 
 /** Everything the Manage page shows about the panel now. Read on each page load, off the main thread. */
@@ -50,7 +27,6 @@ data class PanelStatus(
     /** The HA address the panel uses, or null when it has none yet. */
     val haBase: String?,
     val tiles: List<Tile>,
-    val panes: List<PaneRow>,
     /** Every settings section in the panel's order (`settingsOrder`). */
     val sections: List<SettingsSection>,
     /** Lines for About, as label to value. */

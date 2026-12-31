@@ -26,7 +26,6 @@ import dev.glassworks.pane.BlueprintSurface
 import dev.glassworks.manage.PanelActions
 import dev.glassworks.manage.PanelStatus
 import dev.glassworks.manage.SettingsNav
-import dev.glassworks.manage.paneRow
 import dev.glassworks.manage.settingsNav
 import dev.glassworks.pane.SettingsItem
 import dev.glassworks.pane.SettingsSection
@@ -117,7 +116,7 @@ class KioskSettingsOverlay(context: Context) : FrameLayout(context) {
     }
 
     /** The Overview's tiles go two to a row until [onMeasure] knows the page's width. */
-    private val overviewPage = OverviewPage(context, 2).apply { onPane = { id -> select(id) } }
+    private val overviewPage = OverviewPage(context, 2)
 
     private val banner = Banner()
 
@@ -472,11 +471,9 @@ class KioskSettingsOverlay(context: Context) : FrameLayout(context) {
         requestLayout()
     }
 
-    /** The sections in the sidebar's order: Panel, the panes that run, those turned off, then System. */
+    /** The sections in the sidebar's order: Panel, then System. */
     private fun ordered(m: Model): List<SettingsSection> {
-        val panes = m.sections.filter { it.id in m.panes }.map { paneRow(it.id, it) }
-        val nav = settingsNav(m.sections, panes)
-        val ids = (nav.panel + nav.panes + nav.off + nav.system).map { it.id }
+        val ids = settingsNav(m.sections).all.map { it.id }
         val byId = m.sections.associateBy { it.id }
         return ids.mapNotNull(byId::get) + m.sections.filter { it.id !in ids }
     }
@@ -524,11 +521,10 @@ class KioskSettingsOverlay(context: Context) : FrameLayout(context) {
         if (keepScroll) scroll.post { scroll.scrollTo(0, y) } else scroll.scrollTo(0, 0)
     }
 
-    /** The sidebar, from the same [settingsNav] as the Manage page's: each pane's state from its section ([paneRow]). */
+    /** The sidebar, from the same [settingsNav] as the Manage page's. */
     private fun bindRail() {
         val m = model ?: return
-        val panes = m.sections.filter { it.id in m.panes }.map { paneRow(it.id, it) }
-        sidebar.bind(settingsNav(m.sections, panes), current, overview != null, m.frame)
+        sidebar.bind(settingsNav(m.sections), current, overview != null, m.frame)
     }
 
     private fun bindOverview() {

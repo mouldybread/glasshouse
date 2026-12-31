@@ -23,7 +23,7 @@ class OnePageManageTest {
     private fun page(): String {
         val screen = SettingsSection("screen", "Screen", listOf(SettingsItem.Switch("Keep awake", "", { true }) { _, d -> d(null) }))
         val sound = SettingsSection("sound", "Sound", listOf(SettingsItem.Switch("Chime", "", { false }) { _, d -> d(null) }))
-        val s = PanelStatus("Glasshouse", "S1", "0.1", 0, null, emptyList(), emptyList(), listOf(screen, sound), emptyList())
+        val s = PanelStatus("Glasshouse", "S1", "0.1", 0, null, emptyList(), listOf(screen, sound), emptyList())
         return ManagePages(TimeZone.getTimeZone("UTC")) { 0 }.overview(s, ManagePages.Viewer("me", "t"), actions, null)
     }
 

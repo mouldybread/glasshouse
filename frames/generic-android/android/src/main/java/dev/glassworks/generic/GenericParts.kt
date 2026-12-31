@@ -51,7 +51,7 @@ class GenericParts : AppParts {
         /** The launcher's and home screen's way in (AndroidManifest.xml): an alias of MainActivity with no permission. */
         const val LAUNCHER = "dev.glassworks.generic.Launcher"
 
-        /** Kept as upstream has it, so any core code that opens a pane's settings file still finds one. */
-        val PANES = setOf("assist", "sendspin", "timers", "notifications", "video", "bluetooth-proxy", "camera", "diagnostics")
+        /** The pane settings files the core opens: the assist mic mute (MainActivity). */
+        val PANES = setOf("assist")
     }
 }

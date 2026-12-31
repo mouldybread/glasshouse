@@ -265,24 +265,21 @@ class ManageServer(
     private fun settingsPage(status: PanelStatus, viewer: ManagePages.Viewer, id: String, dialog: ManagePages.Dialog? = null,
                              problem: String? = null, done: String? = null, code: Int = 200, problemSee: String? = null, paused: Boolean = false,
                              mine: String = ""): HttpResponse? {
-        val pane = status.panes.firstOrNull { it.id == id }
-        val section = status.sections.firstOrNull { it.id == (pane?.sectionId ?: id) }
-        if (pane == null && section == null) return null
+        val section = status.sections.firstOrNull { it.id == id } ?: return null
         // An edit link for an item the page doesn't have now, or one changed in its row (a switch, a slider), is the page itself.
         val shown = dialog?.takeIf { d ->
-            val item = section?.let { ManageApi.find(it, d.key) }
+            val item = ManageApi.find(section, d.key)
             d is ManagePages.Dialog.Confirm || (item != null && item !is SettingsItem.Switch && item !is SettingsItem.Slider && item !is SettingsItem.Action)
         }
-        if (pane == null && id == ManagePages.SECURITY) return securityResponse(code, status, viewer, mine, sectionNotice(done), dialog = shown, problem = problem)
-        return html(code, pages.section(status, viewer, "/$id", pane?.title ?: section!!.title, pane?.state, section, pane?.links.orEmpty(),
+        if (id == ManagePages.SECURITY) return securityResponse(code, status, viewer, mine, sectionNotice(done), dialog = shown, problem = problem)
+        return html(code, pages.section(status, viewer, "/$id", section.title, section,
             dialog = shown, problem = problem, restart = done == "restart", notice = sectionNotice(done), problemSee = problemSee, paused = paused))
     }
 
     /** Whether [id] is a section drawn on the one page, and not one that follows itself live. */
     private fun onePage(status: PanelStatus, id: String): Boolean {
         if (id == ManagePages.SECURITY) return false
-        val pane = status.panes.firstOrNull { it.id == id }
-        val sec = status.sections.firstOrNull { it.id == (pane?.sectionId ?: id) } ?: return pane != null
+        val sec = status.sections.firstOrNull { it.id == id } ?: return false
         return !DockRow.shownIn(sec.items) && sec.id != CoreSettings.VITRO_DETAILS
     }
 
@@ -303,7 +300,7 @@ class ManageServer(
         val status = host.status()
         val id = req.form["section"].orEmpty()
         val section = status.sections.firstOrNull { it.id == id } ?: return HttpResponse.seeOther("/")
-        val page = "/" + (status.panes.firstOrNull { it.sectionId == id }?.id ?: id)
+        val page = "/$id"
         val key = req.form["key"].orEmpty()
         val item = ManageApi.find(section, key) ?: return HttpResponse.seeOther("$page?done=gone")
         val what = ManageApi.what(section, key)
