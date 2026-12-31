@@ -25,6 +25,14 @@ jobs:
           packages: platform-tools
       - run: sdkmanager --install "platforms;android-37.2"
       - run: ./gradlew :generic-android:assembleDebug -Ps1Abi=arm64-v8a
+      # Everything outside Vitro: its own tests are slow, and some fail by design (docs/testing.md).
+      - run: ./gradlew --continue :glassworks-core:testDebugUnitTest :glassworks-pane-api:testDebugUnitTest :generic-android:testDebugUnitTest :esphome-api:test :sendspin:testDebugUnitTest -Ps1Abi=arm64-v8a
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: unit-test-reports
+          path: '**/build/reports/tests/'
+          retention-days: 7
       - uses: actions/upload-artifact@v4
         with:
           name: slimpanel-debug-arm64
