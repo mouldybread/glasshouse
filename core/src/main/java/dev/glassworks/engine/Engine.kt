@@ -129,6 +129,13 @@ interface Page {
      */
     fun loadHome(url: String) = load(url)
 
+    /**
+     * Where [url], the dashboard the panel is set to, starts by now: the address on screen if that's it, else the one it
+     * leads to. Home Assistant's `/` opens the user's default dashboard, which can change while a page is open. Null when
+     * the engine doesn't know: then it's the page that opened.
+     */
+    fun startOf(url: String): String? = null
+
     fun reload()
 
     /** Goes back one page, if the page has history, or out of a Lovelace subview (Vitro, as HA's back arrow). */
@@ -275,6 +282,9 @@ interface PageHost {
      */
     fun sidebarRows(): List<SidebarRow> = emptyList()
 
+    /** Only a host that can leave the dashboard offers Directions. False if no app can open the point. */
+    val openDirections: ((latitude: Double, longitude: Double) -> Boolean)? get() = null
+
     /** The panel's microphone switch applies to both the pane and the browser dialog. */
     val assistMicMuted: Boolean get() = false
     /**
@@ -290,6 +300,13 @@ interface PageHost {
     fun watchAssistMute(onMute: () -> Unit): () -> Unit = {}
     /** Identify this panel in HA's device registry without exposing its local identity to the page. */
     fun isAssistDevice(device: JSONObject): Boolean = false
+
+    /**
+     * What Home Assistant calls this panel's own device ([isAssistDevice]), from a device list the engine read for its own
+     * use, each time it reads one; null when the list has no such device. [home]: the origin that list came from, which the
+     * panel may have left meanwhile. Never ask Home Assistant for this alone. On any thread, also with the engine's locks held.
+     */
+    fun onOwnDevice(name: String?, home: String) {}
     val hasAssistPane: Boolean get() = false
     fun closeAssistPrompt() {}
 
