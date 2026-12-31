@@ -206,6 +206,19 @@ open class PlatformApi(
     val hasFrameCommitCallbacks: Boolean get() = apiLevel >= 29
 
     /**
+     * A window that loses its drawing surface can crash the app while a `SurfaceView` in it moves (#4949). Only Android 10
+     * releases the surface before the workers that move the `SurfaceView` are done with it: 9 has no such loss, and 11
+     * keeps the surface.
+     */
+    val lostSurfaceCrashesSurfaceViews: Boolean get() = apiLevel == 29
+
+    /**
+     * A frame HWUI drew into its scratch buffer, because the window's own didn't come, is reported as committed though it
+     * never reached the screen (#5481). Vitro's surface recovery looks twice there.
+     */
+    val scratchFramesReportAsCommitted: Boolean get() = apiLevel == 29
+
+    /**
      * A view can keep Android's Back swipe off a part of itself near the screen's side (`setSystemGestureExclusionRects`,
      * Android 10, which brought the swipe). Below it there's no such swipe.
      */
@@ -225,6 +238,9 @@ open class PlatformApi(
      * exists. Below it, a control must be made focusable for keys to reach it.
      */
     val hasFocusableAuto: Boolean get() = apiLevel >= 26
+
+    /** Turns off Android's own fill on a focused [view], which draws its focus itself (Android 8). Older Android has no such fill. */
+    fun noFocusHighlight(view: View) { if (hasFocusableAuto) Api26.noFocusHighlight(view) }
 
     /**
      * Hardware drawing tells each parent which view below it changed (`ViewParent.onDescendantInvalidated`,
@@ -693,6 +709,7 @@ open class PlatformApi(
             }
         }
         fun hintText(info: AccessibilityNodeInfo, text: String) { if (Build.VERSION.SDK_INT >= 26) info.hintText = text }
+        fun noFocusHighlight(view: View) { if (Build.VERSION.SDK_INT >= 26) view.defaultFocusHighlightEnabled = false }
     }
 
     private object Api28 {

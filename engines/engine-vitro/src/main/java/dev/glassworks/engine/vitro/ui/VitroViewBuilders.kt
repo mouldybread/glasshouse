@@ -17,7 +17,6 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import dev.glassworks.engine.vitro.cards.CardStates
 import dev.glassworks.engine.vitro.cards.CardSpecs
-import dev.glassworks.engine.vitro.cards.IslandCard
 import dev.glassworks.engine.vitro.cards.LayoutCardView
 import dev.glassworks.engine.vitro.cards.WebIslandCardView
 import dev.glassworks.engine.vitro.compat.IslandCardSizes
@@ -31,7 +30,6 @@ import dev.glassworks.engine.vitro.model.text
 import dev.glassworks.engine.vitro.theme.CardModStyle
 import dev.glassworks.engine.vitro.theme.ThemeResolver
 import dev.glassworks.engine.vitro.ui.VitroView.Companion.FIRST_SCREEN_SHARE
-import dev.glassworks.engine.vitro.ui.VitroView.Companion.playsLiveVideo
 import dev.glassworks.ui.Inter
 import org.json.JSONArray
 import org.json.JSONObject
@@ -151,40 +149,16 @@ internal fun VitroView.buildPanelView(view: ViewConfig, ctx: VitroCardContext): 
     }
 }
 
-private fun VitroView.panelContent(view: ViewConfig, ctx: VitroCardContext, card: CardConfig): FrameLayout {
-    // The warning over a card scrolls with it: the card's own height isn't known apart there.
-    val alone = view.cards.size == 1
-    val height = layoutStyle(card, ctx).takeIf { it.heightImportant && alone }?.let(card::panelStyle)
-    val panel = ctx.forPanel(card.type).let { if (height?.setsPanelHeight() == true) VitroCardContext(it.session, it.scope.inFixedSlot()) else it }
-    // A flow card draws itself into the view's height, told that it's in one.
-    val flow = card.isFlowCard
-    val built = buildCard(card, panel, fillViewport = true, layout = if (flow) "panel" else null)
-    val island = built.unwrapMarginFrame() is IslandCard
-    val wrapped = wrapVisibility(card, built, ctx).let { if (view.cards.size > 1) PanelWarning(ctx, it, scrolls = !island) else it }
-    // In a full-viewport frame or panel scroller: the cached-view switch shows and hides the container, the
-    // card's conditions the card inside it, so returning to the view can't undo a hidden card.
-    return if (island) {
-        IslandPanelFrame(context).apply { addView(wrapped, LayoutParams(MATCH_PARENT, MATCH_PARENT)) }
-    } else {
-        PanelScrollView(context).apply {
-            fill(card.fillsPanel(), exactly = flow && alone, height = height,
-                margins = (built as? MarginCardFrame)?.let { it.paddingTop + it.paddingBottom } ?: 0)
-            isVerticalScrollBarEnabled = false
-            addView(wrapped, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
-            layerPanelCards(card, built, wrapped, this, panel)
-        }
-    }
-}
-
 /**
  * A subview's tree: its toolbar ([subviewBackRow]) over the view's scroller. HA's header is `position: fixed`, so the
  * toolbar stays while the cards scroll under it; [VitroView.currentScroll] finds [scroll] inside, and the bottom inset
  * goes to it (#2957).
  */
-internal class SubviewFrame(context: android.content.Context, toolbar: View, val scroll: InsetScrollView) : LinearLayout(context), BottomInsetTarget {
+internal class SubviewFrame(context: android.content.Context, toolbar: View, val scroll: InsetScrollView, banner: View? = null) : LinearLayout(context), BottomInsetTarget {
     init {
         orientation = VERTICAL
         addView(toolbar, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        banner?.let { addView(it, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT)) }
         addView(scroll, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
     }
 
@@ -258,7 +232,7 @@ internal fun VitroView.buildSectionsLayout(
     val allSpan = view.sections.sumOf { it.columnSpan.toLong() }
     var cols = columnsFor(allSpan)
     val builtSpans = IntArray(view.sections.size) { i -> view.sections[i].columnSpan.coerceIn(1, cols) }
-    val grid = HaGridLayout(context, cols, colGap * dp, px(rowGap), stretch = false).apply { dense = view.denseSections }
+    val grid = HaGridLayout(context, cols, colGap * dp, ctx.span(0f, rowGap), stretch = false).apply { dense = view.denseSections }
     val sectionViews = ArrayList<HaGridLayout>(view.sections.size)
     val sectionSpacePx = px(dim("ha-space-2", 8f))
     // Sections that showed no card at build leave the grid before its first layout, and so do their columns.
@@ -403,7 +377,7 @@ internal fun VitroView.buildSection(
         // new height yet, so there the card's own height decides it.
         val collapsible = card.type in HaGridSize.MUSHROOM_BASE_CARDS && card.raw.optBoolean("collapsible_controls") &&
             card.raw.optJSONObject("grid_options")?.has("rows") != true && card.raw.optJSONObject("layout_options")?.has("grid_rows") != true
-        val planned = HaGridSize.of(card, stateForBuild(card))
+        val planned = HaGridSize.of(card, stateForBuild(card), haConfig = ctx.haConfig())
         // A collapsible card's island sizes itself, until it answers getGridOptions (which follows its state).
         val islandAnswered = dev.glassworks.engine.vitro.compat.IslandCardSizes.gridOptions(card.raw) != null
         val islandGrid = dev.glassworks.engine.vitro.cards.IslandGrid(
@@ -434,7 +408,7 @@ internal fun VitroView.buildSection(
             ?.takeIf { it.config.raw.toString() == card.raw.toString() }
             ?.let { island ->
                 island.onGridOptions = { options ->
-                    val next = HaGridSize.of(card, stateForBuild(card), options)
+                    val next = HaGridSize.of(card, stateForBuild(card), options, ctx.haConfig())
                     val nextSpan = next.columns?.coerceAtMost(columns) ?: columns
                     val nextCss = heightCss(next.rowSize)
                     val now = cardView.layoutParams as? HaGridLayout.LayoutParams
@@ -480,7 +454,7 @@ internal fun VitroView.buildSection(
         // Below the first screen (or every card during a sliced off-screen build): a placeholder holds the slot until its chunk.
         // A card that waits for the page to open reads its state then: none is waited for on its account.
         val waits = viewCache.preparedNative[scheduler.buildingIndex]?.partial?.waits(card) == true
-        val lp = slotParams(HaGridSize.of(card, if (waits) peekState(card) else stateForBuild(card)))
+        val lp = slotParams(HaGridSize.of(card, if (waits) peekState(card) else stateForBuild(card), haConfig = ctx.haConfig()))
         val slot = View(context).apply {
             layoutParams = lp
             if (lp.fixedHeight == null) minimumHeight = slices.autoHeightPx(k)
@@ -570,11 +544,12 @@ internal fun VitroView.buildMasonryLayout(cards: List<CardConfig>, ctx: VitroCar
     val ofPage = scheduler.buildingIndex >= 0
     val row = MasonryColumnsLayout(context) { px(if ((if (ofPage) viewport.widthDp else widthDp) < 600) 600f else 500f) }.apply { applyViewPadding(this, ctx) }
     val columns = (0 until count).map { cardColumn(ctx) }
-    val masonry = if (mixed) PreparedMasonry(ahead.orEmpty(), columns) {
-        val current = HaMasonry.place(cards, viewport.widthDp, states, sidebar.docked) { shownNow(it, ctx) }
-        current.first.contentEquals(placement)
-    } else null
-    inputs?.partial = masonry
+    inputs?.partial = if (mixed) PreparedMasonry(ahead.orEmpty(), columns) else null
+    // Home Assistant deals the cards as the page opens: a condition may have turned since.
+    if (scheduler.sliceAll) inputs?.stillFits = {
+        val now = CardStates(store, ::peekState, ctx.haConfig())
+        HaMasonry.place(placed.map { it.value }, viewport.widthDp, now, sidebar.docked) { shownNow(it, ctx) }.first.contentEquals(placement)
+    }
     columns.forEach { row.addView(it, LinearLayout.LayoutParams(0, WRAP_CONTENT)) }
     val viewIndex = scheduler.buildingIndex
     // hui-masonry-view._updateColumns counts viewport media queries, then

@@ -47,7 +47,7 @@ With one JVM the run takes about 50 minutes, and a few late classes can run out 
 
 ## Known failures
 
-After the sync with upstream `b6dca65a1c`, a full `engine-vitro` run on Linux (UTC, UTF-8) ran 11916 tests. Every module outside `engine-vitro` passes. These four Vitro tests fail by design, because each one tests an upstream feature Glasshouse removed:
+After the sync with upstream `a4cf0858b9`, a full `engine-vitro` run on Linux (UTC, UTF-8) Every module outside `engine-vitro` passes. These five Vitro tests fail by design, because each one tests an upstream feature Glasshouse removed:
 
 | Test | Why |
 |---|---|
@@ -55,5 +55,6 @@ After the sync with upstream `b6dca65a1c`, a full `engine-vitro` run on Linux (U
 | `TodoPanelTest.aListPickedAfterTheSignOutIsNotTheNextSignInsChoice` | The same web context rotation. |
 | `VitroSignInTest.readingHaAuthSignInGenerationDoesNotBlockOnHomeLock` | Reaches into Pocket's `HaAuth.homeLock`, which Glasshouse doesn't have. The lock-free read it guards is covered by `LockOrderTest`, which passes. |
 | `VitroFallbackReturnTest.mutedHeaderTapShowsOneTranslatedMessageAndStartsNeitherRoute` | Expects upstream's on-screen panel message and a German translation. Glasshouse has no Assist pane, so the microphone is never muted, and it ships English only. |
+| `CalendarPanelTest.anEventWithoutATitleSortsFirstAndHasAWordInTheUsersLanguage` | Its English half passes. Its German half expects a German translation, and Glasshouse ships English only. |
 
-`MainActivitySignInTest` is not compiled at all (root `build.gradle.kts`): it drives upstream's OAuth sign-in. A full run shows only failures from this list when nothing else is wrong. See [Keeping Vitro in step with upstream](vitro-sync.md) for how the Vitro copy relates to upstream.
+`MainActivitySignInTest` and `MainActivityDefaultDashboardTest` are not compiled at all (root `build.gradle.kts`): they drive upstream's OAuth sign-in app. A full run shows only failures from this list when nothing else is wrong. See [Keeping Vitro in step with upstream](vitro-sync.md) for how the Vitro copy relates to upstream.

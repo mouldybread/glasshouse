@@ -23,8 +23,8 @@ All five were last copied, unmodified, from upstream `b6dca65a1c` (2026-12-30).
 | `core`: `Http.kt` | Accept-time tag only | Vitro's island server reads it. Streamed bodies stay removed |
 | `core`: `HaSocket.isClosed`, `AssistLauncher.showMuted` (a Toast), `assist.muted` string | Small additions Vitro calls | |
 | `testing`: `PasswordDots.kt` | Copied from upstream | Vitro's tests use it |
-| Root `build.gradle.kts` | Leaves out `MainActivitySignInTest`; `-PtestForks=N` | That test drives upstream's OAuth sign-in. The property caps Vitro's test JVMs on a small machine |
-| `.github/workflows/pr.yml` | `VITRO_GENERATED_SHARDS: 3` in the workflow's `env:` block, before `jobs:` | `ParityShardTest` looks for that line. The workflow runs no parity shards |
+| `core`: `OpenDecoders.kt`, `media3` dependency | Taken whole from upstream | Vitro releases its video decoders through it before the app restarts |
+| Root `build.gradle.kts` | Leaves out `MainActivitySignInTest` and `MainActivityDefaultDashboardTest`; `-PtestForks=N` | Those tests drive upstream's OAuth sign-in app. The property caps Vitro's test JVMs on a small machine |
 
 The rule: when something in Vitro doesn't build or pass against this fork, change core, pane-api, testing or the root build. Never change Vitro or the libraries copied with it.
 
@@ -78,13 +78,12 @@ Run these from the repository root on a clean `main`. Use PowerShell or a shell;
 
 5. **Build.** `./gradlew :generic-android:assembleDebug -Ps1Abi=arm64-v8a`. If upstream's Vitro needs something the core no longer has, add it to the core shims in a separate commit (table above). If it depends on a new upstream library, add the library to the copy list and to `settings.gradle.kts`. Do not edit Vitro.
 
-6. **Check `VITRO_GENERATED_SHARDS`.** It in `pr.yml` must still match what `ParityShardTest` expects. If the test now wants another count, change `pr.yml`.
 
-7. **Run the tests** ([Running the tests](testing.md), with `-PtestForks=1` on a small machine). Compare any failures with the known ones there before blaming the update.
+6. **Run the tests** ([Running the tests](testing.md), with `-PtestForks=1` on a small machine). Compare any failures with the known ones there before blaming the update.
 
-8. **Open a pull request** from `sync/vitro-<date>`. Put the step 2 list in the description.
+7. **Open a pull request** from `sync/vitro-<date>`. Put the step 2 list in the description.
 
-9. **After merge, bookmark it.**
+8. **After merge, bookmark it.**
 
    ```powershell
    git tag vitro-synced-YYYY-MM-DD $up

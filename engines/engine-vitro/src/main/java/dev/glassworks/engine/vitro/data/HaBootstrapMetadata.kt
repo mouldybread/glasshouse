@@ -9,8 +9,6 @@ import dev.glassworks.engine.vitro.data.HaDashboardClient.Companion.DEFAULT_DASH
 import dev.glassworks.engine.vitro.data.HaDashboardClient.Companion.isTransportError
 import dev.glassworks.engine.vitro.model.DashboardSummary
 import dev.glassworks.engine.vitro.model.HomeAccess
-import dev.glassworks.engine.vitro.theme.ProfileTheme
-import dev.glassworks.engine.vitro.theme.ThemeCatalog
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.ConcurrentHashMap
@@ -85,9 +83,9 @@ internal class HaBootstrapMetadata(
     private val requester: Any,
     /** The entities whose display data is loaded ([HaEntitySync.displayIds]). */
     private val displayIds: () -> Collection<String>,
+    private val core: HaCoreConfig,
 ) {
     @Volatile private var requestedDashboardPath: String? = null
-    private val core = HaCoreConfig()
     val haConfig get() = core.current
 
     /** The version HA's `auth_ok` reported, which the themes carry (HA's base theme follows its frontend release). */
@@ -108,6 +106,7 @@ internal class HaBootstrapMetadata(
     @Volatile private var lastAccount: HomeAccess? = null
     val currentUser: JSONObject get() = (account ?: lastAccount)?.user ?: JSONObject()
     val knownUserId: String? get() = account?.userId
+    fun adminOn(generation: Int) = account?.let { it.admin && it.userId != null && it.matches(currentUser, generation) } == true
 
     /**
      * `lovelace/dashboards/list` as Home Assistant last answered it on this connection, for the panel's Dashboard select
@@ -137,6 +136,8 @@ internal class HaBootstrapMetadata(
      */
     @Volatile private var deliveredDashboard: String? = null
     @Volatile private var hasDelivered = false
+    /** Unlike this connection's delivery, a drawn named dashboard survives a reconnect. Under pathLock. */
+    private var drawnDashboard: String? = null
 
     /** Guards [heldForAccess]; never held while a held answer runs. */
     private val accessLock = OrderedLock(OrderedLock.CLIENT, "accessLock", leaf = true)
@@ -170,23 +171,12 @@ internal class HaBootstrapMetadata(
             if (!accessKnown()) return
             ArrayList(heldForAccess).also { heldForAccess.clear() }
         }
+        defaultPanel.check() // before the answers held for a panel that isn't the default any more
         ready.forEach { HaWsTransport.contained("held answer") { it() } } // a throw skips no other, nor onAccessKnown
         if (!closed.get()) listener.onAccessKnown() // after the held answers: a config held for this reaches the listener first
     }
 
-    /**
-     * Whether HA's frontend opens the dashboard at [urlPath] (the default one, `lovelace`, for none) for the signed-in
-     * user: its router (`partial-panel-resolver`) routes only to the user's panels, `get_panels`, and sends any other
-     * URL to the user's default panel. An administrator has every panel there is: a path that is none is HA's to answer
-     * as not found. With no panels (HA refused them), Vitro can't tell for anyone else: the default dashboard opens,
-     * and HA's frontend decides for any other.
-     */
-    fun mayOpen(urlPath: String?): Boolean {
-        if (account?.admin == true) return true
-        val panel = urlPath?.takeIf { it.isNotEmpty() } ?: DEFAULT_DASHBOARD_PANEL
-        val known = panels ?: return panel == DEFAULT_DASHBOARD_PANEL
-        return panel in known.components
-    }
+    fun mayOpen(urlPath: String?) = panels.mayOpenDashboard(urlPath, account?.admin == true)
 
     /**
      * Whether [urlPath]'s dashboard (`lovelace` for none) is a Lovelace dashboard ([panels]) HA listed for this user on this
@@ -208,13 +198,15 @@ internal class HaBootstrapMetadata(
             // A dropped connection asks again on the reconnect.
             if (isTransportError(res)) return@request
             val got = HaPanels.parse(res)
+            val previous = panels
             accessLock.locked {
                 if (generation != panelsGeneration.get()) return@request
                 panels = got
                 panelsAnswered = true
             }
             releaseHeldForAccess()
-            recheckDelivered().also { generated.configChanged() } // the Home overview follows `hass.panels`
+            recheckDelivered(previous)
+            generated.configChanged() // the Home overview follows `hass.panels`
         }
     }
 
@@ -223,18 +215,32 @@ internal class HaBootstrapMetadata(
      * routes to for this user (it became admin only, or was removed) is refused
      * ([HaDashboardClient.Listener.onDashboardRefused]).
      */
-    private fun recheckDelivered() = afterAccessKnown {
+    private fun recheckDelivered(previous: HaPanels? = null) = afterAccessKnown {
         // Read, check and clear as one, under [pathLock] like every write of the claim: a [claimDashboard] on the main
         // thread can't land between them and have its claim cleared. The listener is called after, outside the lock.
         val refused = pathLock.locked {
-            if (closed.get() || !dashboardActive || !hasDelivered) return@afterAccessKnown
+            if (closed.get()) return@afterAccessKnown
             val path = deliveredDashboard
-            if (path != requestedDashboardPath || mayOpen(path)) return@afterAccessKnown
+            val disappeared = path != null && previous?.components?.get(path) == "lovelace" &&
+                panels?.components?.containsKey(path) == false && HaPanels.namedDashboard(path)
+            // Only an admin needs the second check on Back. A revoked user is refused on claim alone.
+            if (disappeared && !dashboardActive && mayOpen(path)) missedRefetch = true
+            if (!dashboardActive || !hasDelivered || path != requestedDashboardPath) return@afterAccessKnown
+            if (mayOpen(path)) {
+                // An admin can still read a dashboard while an integration reloads. Check the config too:
+                // deleting a dashboard can fire panels_updated alone.
+                if (disappeared) fetchDashboard(path)
+                return@afterAccessKnown
+            }
+            if (waitForStart(path, dashboardFetch)) return@afterAccessKnown
             hasDelivered = false
             path
         }
         listener.onDashboardRefused(refused)
     }
+
+    private val themes = ThemeFeed(transport, listener) { haVersion }
+    private val defaultPanel = DefaultPanel(transport, listener, { haConfig }) { if (accessKnownNow()) DefaultPanel.Known(panels) else null }
 
     fun fetchResources() = resources.fetchResources()
 
@@ -244,18 +250,7 @@ internal class HaBootstrapMetadata(
     private fun fetchDashboardList() {
         transport.request(JSONObject().put("type", "lovelace/dashboards/list")) { res ->
             if (!res.optBoolean("success", false)) return@request
-            val arr = res.optJSONArray("result") ?: JSONArray()
-            val out = ArrayList<DashboardSummary>(arr.length())
-            for (i in 0 until arr.length()) {
-                val d = arr.optJSONObject(i) ?: continue
-                val path = d.optString("url_path", "").ifEmpty { continue }
-                out += DashboardSummary(
-                    urlPath = path,
-                    title = d.optString("title", path),
-                    icon = d.optString("icon", "").ifEmpty { null },
-                    requireAdmin = d.optBoolean("require_admin", false),
-                )
-            }
+            val out = HaPanels.dashboards(res.optJSONArray("result") ?: JSONArray())
             dashboards = out
             // Filtered as it's handed on, under the panels known then: the user's list, as HA's frontend has it.
             afterAccessKnown { listener.onDashboards(out.filter { mayOpen(it.urlPath) }) }
@@ -275,14 +270,11 @@ internal class HaBootstrapMetadata(
      */
     private val pathLock = OrderedLock(OrderedLock.CLIENT, "pathLock")
 
-    /**
-     * The page shows [urlPath] again without asking: an answer still on its way for another path is dropped. The
-     * config on screen stays, but whether the user may still open it is checked again ([recheckDelivered]): HA's panels
-     * may have changed while the fallback showed, and a check waits for panels being asked for again.
-     */
+    /** A cached dashboard is on screen again. Check its access anew in [recheckDelivered]. */
     fun claimDashboard(urlPath: String?) {
         val rerun = pathLock.locked {
             requestedDashboardPath = urlPath; dashboardActive = true; deliveredDashboard = urlPath; hasDelivered = true
+            drawnDashboard = urlPath
             val r = if (missedRefetch) GeneratedDashboards.Reclaim.Refetch else generated.reclaim(urlPath)
             if (r === GeneratedDashboards.Reclaim.Refetch) fetchDashboard(urlPath)
             (r as? GeneratedDashboards.Reclaim.Rerun)?.run
@@ -300,6 +292,7 @@ internal class HaBootstrapMetadata(
 
     /** The page put the config it got on screen: nothing skipped is owed any more. */
     fun dashboardShown() = pathLock.locked {
+        drawnDashboard = requestedDashboardPath
         missedRefetch = false
     }
 
@@ -307,6 +300,7 @@ internal class HaBootstrapMetadata(
     fun releaseDashboard() {
         val fetch = pathLock.locked {
             dashboardActive = false
+            drawnDashboard = null
             hasDelivered = false
             dashboardFetch
         }
@@ -317,10 +311,8 @@ internal class HaBootstrapMetadata(
     /** The dashboards HA's frontend makes up itself (no config, `original-states`, the Home panel), made here instead. */
     private val generated = GeneratedDashboards(
         transport, ::watchRegistries, PanelRequests(transport, ::panelLists), core,
-        { account }, { panels?.components }, { panelsAnswered }, { ready ->
-            ensureStrings()
-            HaFrontend.afterRead(ready)
-        },
+        { account }, { panels?.components }, { panelsAnswered }, EnergyWords(transport) { ensureStrings(revalidate = true, it) },
+        { home, version -> listener.onHomeSettings(home, version) }, { listener.homeVersionWanted() },
     ) { listener.onEnergyPrefs(it) }
 
     /** A socket can already accept commands before its `auth_ok` reaches this client. A null list targets the area. */
@@ -337,12 +329,12 @@ internal class HaBootstrapMetadata(
     /**
      * [urlPath] has no saved config: HA's frontend shows its default view, except for the default dashboard when HA
      * has no `lovelace` dashboard (`ha-panel-lovelace.ts` `_fetchConfig`): that goes to the Home panel (#1855). A
-     * path that is no Lovelace dashboard ([isPanel]: one deleted since, panels refused, HA's `/light`) is HA's to draw.
+     * path that isn't a Lovelace dashboard ([isPanel]) goes to the page to route, never to the generated view.
      */
     private fun noConfig(urlPath: String?, fetch: Int) {
         val path = urlPath?.ifEmpty { null } ?: DEFAULT_DASHBOARD_PANEL
         if (path != DEFAULT_DASHBOARD_PANEL) {
-            return if (isPanel(path)) listener.onDashboardConfig(urlPath, GeneratedDashboards.defaultConfig())
+            return if (isPanel(path)) defaultConfig.deliver(pathLock, urlPath, fetch, { stillShown(urlPath) && dashboardFetch == fetch }, listener)
             else listener.onDashboardConfigFailed(urlPath, CONFIG_NOT_FOUND)
         }
         transport.request(JSONObject().put("type", "lovelace/dashboards/list")) { res ->
@@ -352,7 +344,7 @@ internal class HaBootstrapMetadata(
             val list = res.takeIf { it.optBoolean("success", false) }?.optJSONArray("result") ?: return@request listener
                 .onDashboardConfigFailed(urlPath, res.optJSONObject("error")?.optString("code", "").orEmpty().ifEmpty { "unknown_error" })
             val has = (0 until list.length()).any { list.optJSONObject(it)?.optString("url_path") == DEFAULT_DASHBOARD_PANEL }
-            if (has) listener.onDashboardConfig(urlPath, GeneratedDashboards.defaultConfig()) else listener.onSentToHomePanel(urlPath)
+            if (has) defaultConfig.deliver(pathLock, urlPath, fetch, { stillShown(urlPath) && dashboardFetch == fetch }, listener) else listener.onSentToHomePanel(urlPath)
         }
     }
 
@@ -363,6 +355,27 @@ internal class HaBootstrapMetadata(
 
     /** Bumped by every [fetchDashboard]: the retries of an older one stop. Under [pathLock]. */
     private var dashboardFetch = 0
+    private val defaultConfig = DefaultConfigMark()
+    private var retryOnStart: Int? = null
+
+    /** Recheck a missing panel, including on return from HA's recovery page with a list from early startup. */
+    fun loadDashboard(path: String?) {
+        val recheck = pathLock.locked {
+            if (path == null || !HaPanels.namedDashboard(path) || panels?.components?.containsKey(path) != false) return@locked false
+            val drawn = stillShown(path) && deliveredDashboard == path
+            if (drawn) hasDelivered = true // A drawn dashboard can lose access even if the config never answers.
+            drawn || !dashboardActive
+        }
+        if (recheck) fetchPanels()
+        fetchDashboard(path)
+    }
+
+    /** A restarting HA can answer before its YAML dashboards are registered. Under pathLock. */
+    private fun waitForStart(path: String?, fetch: Int): Boolean {
+        if (!HaPanels.namedDashboard(path) || !core.dashboardsPending(drawnDashboard == path)) return false
+        retryOnStart = fetch
+        return true
+    }
 
     /** Loads a different Lovelace dashboard config over the live socket; its answer alone may start or stop a generation. */
     fun fetchDashboard(urlPath: String?) = pathLock.locked {
@@ -384,7 +397,11 @@ internal class HaBootstrapMetadata(
             // config again too, when its connection is back. Only `config_not_found` means HA has none, and a config
             // over the socket's limit ([HaOversize]) won't be under it a few seconds later.
             val code = res.optJSONObject("error")?.optString("code", "").orEmpty()
-            if (!res.optBoolean("success", false) && code != CONFIG_NOT_FOUND && code != HaOversize.CODE && attempt < configRetryMs.size) {
+            val ok = res.optBoolean("success", false)
+            // Record the failed read now. HA can finish starting before the user's panels arrive.
+            if (!ok && pathLock.locked { stillShown(urlPath) && dashboardFetch == fetch && waitForStart(urlPath, fetch) }) return@answer
+            val temporary = !ok && code != CONFIG_NOT_FOUND && code != HaOversize.CODE
+            if (temporary && attempt < configRetryMs.size) {
                 val due = transport.schedule(configRetryMs[attempt]) {
                     pathLock.locked {
                         // Only while it is still the fetch the page waits for: a newer one (a reconnect, another
@@ -395,25 +412,29 @@ internal class HaBootstrapMetadata(
                 }
                 if (due) return@answer
             }
+            // lovelace_updated can beat panels_updated. Don't replace an open dashboard with an empty
+            // generated view on the strength of a panel list from before the edit.
+            if (code == CONFIG_NOT_FOUND && isPanel(urlPath) && panelsAnswered &&
+                HaPanels.namedDashboard(urlPath) && stillShown(urlPath)) fetchPanels()
             // Nothing is handed on before HA has said whether this user may see the dashboard.
             afterAccessKnown {
-                val ok = res.optBoolean("success", false)
                 // Whether the answer is still the page's, whether the user may open it, and the claim it makes are one
                 // decision under [pathLock]: a [claimDashboard] or [fetchDashboard] for another path on the main thread
                 // can't land between them and have its claim overwritten by this stale answer. Listeners run after.
                 val allowed = pathLock.locked {
-                    // An answer for a dashboard the page has since moved away from must not replace the current one.
-                    if (closed.get() || !dashboardActive || urlPath != requestedDashboardPath) return@afterAccessKnown
-                    // A retry's answer is its fetch's alone: a newer fetch of the same dashboard, started while this
-                    // one waited (here, for the user's access), has its own answer coming.
-                    if (attempt > 0 && dashboardFetch != fetch) return@afterAccessKnown
+                    if (!stillShown(urlPath)) return@afterAccessKnown
+                    // A newer fetch of the same dashboard supersedes an error or retry held for access.
+                    if ((attempt > 0 || !ok) && dashboardFetch != fetch) return@afterAccessKnown
                     val allowed = mayOpen(urlPath)
+                    if ((!allowed || !ok) && waitForStart(urlPath, fetch)) return@afterAccessKnown
+                    // Keep a dashboard through a failed refresh. A config HA did give but Vitro can't draw
+                    // (including a strategy's failed generation) still goes to HA's page.
+                    if (allowed && temporary && hasDelivered && deliveredDashboard == urlPath && HaPanels.namedDashboard(urlPath)) return@afterAccessKnown
+                    hasDelivered = allowed && (ok || code == CONFIG_NOT_FOUND && isPanel(urlPath))
                     deliveredDashboard = urlPath
-                    hasDelivered = allowed && ok
                     allowed
                 }
                 val cfgObj = res.optJSONObject("result") ?: JSONObject()
-                val code = res.optJSONObject("error")?.optString("code", "").orEmpty()
                 fun deliver() = when {
                     !allowed -> listener.onDashboardRefused(urlPath)
                     ok && generated.generates(cfgObj, urlPath) -> generated.start(fetch, urlPath, cfgObj, haVersion, { stillShown(urlPath) },
@@ -575,10 +596,10 @@ internal class HaBootstrapMetadata(
     )
 
     private fun applyRegistryDisplay(kind: HassRegistries.Kind, gen: Int, res: JSONObject) {
-        if (res.optBoolean("success", false)) applyDisplay {
+        if (res.optBoolean("success", false) && !res.isNull("result")) applyDisplay {
             when (kind) {
                 HassRegistries.Kind.ENTITIES -> res.optJSONObject("result")?.let(HaDisplay::applyRegistry)
-                HassRegistries.Kind.DEVICES -> res.optJSONArray("result")?.let(HaDisplay::applyDevices)
+                HassRegistries.Kind.DEVICES -> res.optJSONArray("result")?.let { HaDisplay.applyDevices(it); listener.onDevices(it) }
                 HassRegistries.Kind.AREAS -> res.optJSONArray("result")?.let(HaDisplay::applyAreas)
                 HassRegistries.Kind.FLOORS -> res.optJSONArray("result")?.let(HaDisplay::applyFloors)
             }
@@ -690,9 +711,8 @@ internal class HaBootstrapMetadata(
             if (!closed.get() && !displayCount.isLast(gen)) store.renotifyWordsIn()
         },
         loadedComponents = { gen -> initialComponents?.takeIf { it.first == gen }?.second },
-        onComponentsSettled = {
-            if (!closed.get() && transport.isAuthenticated) ensureStrings(revalidate = true)
-        },
+        onComponentsSettled = { if (!closed.get() && transport.isAuthenticated) ensureStrings(revalidate = true) },
+        onComponentLoaded = core::componentLoaded,
     )
 
     /**
@@ -716,7 +736,11 @@ internal class HaBootstrapMetadata(
     }
 
     /** The user's language or HA's strings changed: the view draws again, and the generated panels are made again. */
-    private fun localeChanged() = listener.onLocaleChanged().also { generated.configChanged() }
+    private fun localeChanged() {
+        listener.onLocaleChanged()
+        generated.configChanged()
+        defaultConfig.refetchIfChanged(pathLock, { dashboardFetch to requestedDashboardPath }, ::refetchDashboard)
+    }
 
     /** The words of a language the user just picked: HA's backend translations again, and its frontend strings. */
     private fun languageChanged() {
@@ -748,11 +772,11 @@ internal class HaBootstrapMetadata(
     }
 
     /** HA's strings for the user's language ([HaFrontend]), then the view draws again; a language HA matched anew too. */
-    private fun ensureStrings(revalidate: Boolean = false) {
-        val o = origin ?: return
+    private fun ensureStrings(revalidate: Boolean = false, settled: ((Boolean) -> Unit)? = null) {
+        val o = origin ?: return settled?.invoke(false) ?: Unit
         val language = HaLocale.current.language
         val readEpoch = resources.currentStartPageEpoch()
-        HaFrontend.ensure(requester, o, language, revalidate, readEpoch) {
+        HaFrontend.ensure(requester, o, language, revalidate, readEpoch, settled) {
             if (closed.get()) return@ensure
             if (HaLocale.current.language != language) languageChanged()
             localeChanged()
@@ -761,7 +785,7 @@ internal class HaBootstrapMetadata(
 
     /** The dashboard the client's start asks for first. */
     fun startWith(dashboardUrlPath: String?) {
-        pathLock.locked { requestedDashboardPath = dashboardUrlPath }
+        pathLock.locked { requestedDashboardPath = dashboardUrlPath; dashboardActive = dashboardUrlPath != DefaultPanel.WAITING }
     }
 
     /** Before the client's first connection: the browser's language and formats, and HA's strings as cached. */
@@ -816,21 +840,14 @@ internal class HaBootstrapMetadata(
             }
             if (resources.onCoreConfig(config)) ensureStrings(revalidate = true)
             generated.configChanged()
-        }
-        // 1. Themes
-        transport.request(JSONObject().put("type", "frontend/get_themes")) { res ->
-            if (res.optBoolean("success", false)) {
-                listener.onThemes(ThemeCatalog.parse(res.optJSONObject("result"), haVersion))
+            defaultPanel.check()
+            if (pathLock.locked { dashboardActive && retryOnStart == dashboardFetch && !core.dashboardsPending(drawnDashboard == requestedDashboardPath) }) {
+                fetchPanels()
+                pathLock.locked { if (dashboardActive && retryOnStart == dashboardFetch) fetchDashboard(requestedDashboardPath) }
             }
         }
-        // Subscribe to live theme updates
-        transport.subscribe(JSONObject().put("type", "subscribe_events").put("event_type", "themes_updated")) {
-            transport.request(JSONObject().put("type", "frontend/get_themes")) { res ->
-                if (res.optBoolean("success", false)) {
-                    listener.onThemes(ThemeCatalog.parse(res.optJSONObject("result"), haVersion))
-                }
-            }
-        }
+        // 1. Themes, and their live updates
+        themes.followCatalog()
         // 2. Dashboard list (for ESPHome Dashboard select)
         fetchDashboardList()
         // 3. Lovelace custom card resources (for Tier 3 Micro-Web Islands)
@@ -869,21 +886,10 @@ internal class HaBootstrapMetadata(
             releaseHeldForAccess()
             generated.userKnown()
         }
-        // data/theme.ts and themes-mixin.ts: a null value keeps the local choice. An empty object
-        // returns to the server defaults. A late initial read must not overwrite a newer live choice.
-        var liveTheme = false
-        transport.request(JSONObject().put("type", "frontend/get_user_data").put("key", "theme")) { res ->
-            if (!liveTheme && res.optBoolean("success")) {
-                res.optJSONObject("result")?.optJSONObject("value")?.let { listener.onUserTheme(ProfileTheme.parse(it)) }
-            }
-        }
-        transport.subscribe(JSONObject().put("type", "frontend/subscribe_user_data").put("key", "theme")) { ev ->
-            // Even a null event supersedes the initial read, while preserving the local choice.
-            liveTheme = true
-            ev.optJSONObject("value")?.let { listener.onUserTheme(ProfileTheme.parse(it)) }
-        }
+        themes.followUser()
         // The user's panels, which decide what HA's frontend opens for them ([mayOpen]), again whenever HA changes its
         // panels (a dashboard added, removed, or made admin only), as HA's frontend's panel collection does.
+        defaultPanel.follow()
         fetchPanels()
         transport.subscribe(JSONObject().put("type", "subscribe_events").put("event_type", "panels_updated")) {
             fetchPanels()
@@ -897,20 +903,15 @@ internal class HaBootstrapMetadata(
         // Sent as one batch: the first answer can't re-render before the other requests are counted.
         displayBatch { gen ->
             registryLock.locked { registryReads.fetch(HassRegistries.Kind.ENTITIES, gen, -1, display = true, initial = true) }
-            // Device names, for HA's default tile names ("<device> <entity>").
-            displayCount.count(gen)
-            transport.request(JSONObject().put("type", "config/device_registry/list")) { res ->
-                if (gen != transport.generation) return@request
-                if (res.optBoolean("success", false)) res.optJSONArray("result")?.let { r -> applyDisplay { HaDisplay.applyDevices(r) } }
-                settleDisplay(gen)
-            }
-            // Areas, for the area card (its name, icon, picture and sensors).
-            displayCount.count(gen)
-            transport.request(JSONObject().put("type", "config/area_registry/list")) { res ->
-                if (gen != transport.generation) return@request
-                if (res.optBoolean("success", false)) res.optJSONArray("result")?.let { r -> applyDisplay { HaDisplay.applyAreas(r) } }
-                followFloorsIfNeeded(gen)
-                settleDisplay(gen)
+            // Device names, for HA's default tile names ("<device> <entity>"), then areas, for the area card (its name, icon,
+            // picture and sensors).
+            for (kind in listOf(HassRegistries.Kind.DEVICES, HassRegistries.Kind.AREAS)) {
+                displayCount.count(gen)
+                transport.request(JSONObject().put("type", kind.command)) { res ->
+                    if (gen != transport.generation) return@request
+                    applyRegistryDisplay(kind, gen, res)
+                    settleDisplay(gen)
+                }
             }
         }
         // Follow devices and areas too. The entity subscription already precedes its first read.

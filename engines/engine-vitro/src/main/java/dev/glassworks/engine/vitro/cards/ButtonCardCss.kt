@@ -27,48 +27,76 @@ import dev.glassworks.engine.vitro.ui.HostViewport
  * native card read styles through here, so they agree on what's drawn.
  */
 object ButtonCardCss {
-    /** One declaration: its property (as written; CSS custom properties keep their case) and its value. */
+    /** A declaration's normalized property name (custom properties keep their case) and value. */
     data class Decl(val name: String, val value: String, val important: Boolean)
 
-    /**
-     * A style part's list (`styles.card: [{color: red}, …]`) as declarations, later entries winning, or null when
-     * it isn't a list (button-card would throw spreading it, and HA would show an error).
-     */
+    internal enum class RowAlignment { START, CENTER, END, STRETCH }
+
+    /** Grid's normal alignment stretches auto tracks. Distributed spacing and unresolved values need the browser. */
+    internal fun rowAlignment(value: String?): RowAlignment? = when (value?.lowercase(Locale.ROOT)) {
+        "start", "flex-start" -> RowAlignment.START
+        "center" -> RowAlignment.CENTER
+        "end", "flex-end" -> RowAlignment.END
+        "normal", "stretch", "initial", "unset", "inherit", "revert" -> RowAlignment.STRETCH
+        else -> null
+    }
+
+    /** One style list for the compatibility check. A non-list that button-card can't spread gives null. */
     fun declarations(list: Any?): List<Decl>? {
         if (list == null || list == JSONObject.NULL) return emptyList()
         if (list !is JSONArray) return null
-        val out = LinkedHashMap<String, Decl>()
-        for (i in 0 until list.length()) {
-            val entry = list.opt(i) as? JSONObject ?: continue
-            for (k in entry.keys()) {
-                val raw = entry.opt(k)
-                // `Object.assign` keeps a null; lit's styleMap then removes the property.
-                if (raw == null || raw == JSONObject.NULL) {
-                    out.remove(k)
-                    continue
-                }
-                val text = ButtonCardJs.value(if (raw is String) raw else jsString(raw)) as String
-                out.remove(k)
-                out[k] = toDecl(k, text) ?: continue
-            }
-        }
-        return out.values.toList()
+        return merged(list, null).values.toList()
     }
 
-    /**
-     * A part's declarations for one render: the config's, then the matched `state:` entry's over them
-     * (`_buildStyleGeneric`). [field] picks one `custom_fields` list.
-     */
+    /** The card's style part and its matched state's, as in _buildStyleGeneric and the custom field lists. */
     fun part(config: JSONObject, state: JSONObject?, part: String, field: String? = null): Map<String, Decl> {
-        fun of(o: JSONObject?): List<Decl> {
-            val styles = o?.optJSONObject("styles") ?: return emptyList()
-            val list = if (field != null) styles.optJSONObject("custom_fields")?.opt(field) else styles.opt(part)
-            return declarations(list).orEmpty()
+        val base = config.optJSONObject("styles")
+        val active = state?.optJSONObject("styles")
+        if (field == null) return merged(base?.optJSONArray(part), active?.optJSONArray(part))
+        // mergeDeep concatenates two field lists, but a state with a non-list replaces the whole field.
+        val replacement = active?.optJSONObject("custom_fields")?.opt(field)
+        if (replacement != null && replacement !is JSONArray) return emptyMap()
+        return merged(base?.optJSONObject("custom_fields")?.optJSONArray(field), replacement as? JSONArray)
+    }
+
+    private val camelBoundary = Regex("""^(?:webkit|moz|ms|o)(?=[A-Z])|[A-Z]""")
+
+    // Lit leaves dashed names alone, and turns DOM names such as backgroundColor into CSS names.
+    private fun property(key: String): String? {
+        val name = key.trim()
+        if (name.startsWith("--")) return name
+        if ('-' in name) return name.lowercase(Locale.ROOT)
+        if (name.isEmpty() || name[0] in 'A'..'Z') return null // Height would be -height, which CSS ignores.
+        return if (name.any { it in 'A'..'Z' }) camelBoundary.replace(name) { "-" + it.value }.lowercase(Locale.ROOT) else name
+    }
+
+    private fun merged(base: JSONArray?, state: JSONArray?): Map<String, Decl> {
+        if (base == null && state == null) return emptyMap()
+        // Object.assign keeps an exact key's first position and last value, even null or an empty string.
+        val raw = LinkedHashMap<String, Any>()
+        fun append(list: JSONArray?) {
+            if (list == null) return
+            for (i in 0 until list.length()) {
+                val entry = list.optJSONObject(i) ?: continue
+                for (k in entry.keys()) raw[k] = entry.get(k)
+            }
         }
+        append(base)
+        append(state)
+        // On update Lit sets each key separately. A later spelling replaces even an important declaration.
         val out = LinkedHashMap<String, Decl>()
-        // A later declaration moves to the end, so the map keeps the order the browser applies them in.
-        for (d in of(config)) { out.remove(d.name); out[d.name] = d }
-        for (d in of(state)) { out.remove(d.name); out[d.name] = d }
+        for ((key, value) in raw) {
+            if (value == JSONObject.NULL) continue
+            val name = property(key) ?: continue
+            val text = ButtonCardJs.value(if (value is String) value else jsString(value)) as String
+            if (text.isEmpty()) {
+                out.remove(name)
+                continue
+            }
+            val d = toDecl(name, text) ?: continue
+            out.remove(name)
+            out[name] = d
+        }
         return out
     }
 
@@ -79,12 +107,12 @@ object ButtonCardCss {
         // `24px;`: the attribute text lit's first render writes is `width:24px;;`, where the empty declaration is nothing.
         trailingSemicolon(v)?.let { v = it } ?: return null
         var important = false
-        if (v.endsWith("!important")) {
+        if (v.endsWith("!important", ignoreCase = true)) {
             important = true
-            v = v.removeSuffix("!important").trim()
+            v = v.dropLast("!important".length).trim()
         }
         if (v.isEmpty() || !balanced(v)) return null
-        return Decl(name.trim(), v, important)
+        return Decl(name, v, important)
     }
 
     /**
@@ -259,6 +287,7 @@ object ButtonCardCss {
         if (lv in GLOBAL_KEYWORDS && name !in INHERITING) return null
         val allowed = VitroSupport.BUTTON_CARD_STYLE_PROPERTIES[part] ?: return "a style part Vitro doesn't draw natively"
         if (name !in allowed) return "`${propertyName(name)}`, which Vitro doesn't draw natively"
+        if (name == "align-content") return if (rowAlignment(v) != null) null else notDrawn(name)
         if (CssVarCalls.contains(v)) return null
         val ok = when (name) {
             "color", "background-color", "border-color" -> colorLike(v)
@@ -283,8 +312,14 @@ object ButtonCardCss {
             "display" -> lv in setOf("none", "block", "flex", "inline-block", "inline-flex", "grid", "inline")
             "padding", "padding-top", "padding-right", "padding-bottom", "padding-left" -> box(lv) != null
             "margin", "margin-top", "margin-right", "margin-bottom", "margin-left" -> box(lv, auto = true) != null
-            "width", "height", "min-height", "min-width", "max-width", "max-height", "top", "right", "bottom", "left" ->
-                length(lv, auto = true) != null || (name.startsWith("max-") && lv == "none") || lv == "fit-content"
+            "width", "height" ->
+                length(lv, auto = true)?.let { it.isAuto || it.value >= 0f } == true || lv == "fit-content"
+            "min-height", "min-width" ->
+                length(lv, auto = true)?.let { it.isAuto || it.value >= 0f } == true
+            "max-width", "max-height" ->
+                length(lv)?.let { it.value >= 0f } == true || lv == "none"
+            "top", "right", "bottom", "left" ->
+                length(lv, auto = true) != null
             "border-radius" -> if (part == "card") cardRadius(lv) else box(lv) != null
             "border" -> lv == "none" || lv == "0" || borderOk(lv)
             "border-width" -> length(lv) != null
@@ -464,7 +499,18 @@ internal class PageLengths(private val page: () -> HostViewport) {
         dev.glassworks.engine.vitro.theme.CssFluidLength.dp(raw, em, p.widthCss, p.heightCss) { askPage = true }
     }
 
+    /** A CSS `font-size` in px, resolving viewport units (`vw`, `vh`, `vmin`, `vmax`, `dvh`, …) against the window. */
+    fun fontSize(raw: String, parentPx: Float): Float? {
+        val p = page()
+        if (VIEWPORT_UNIT.containsMatchIn(raw)) askPage = true
+        return dev.glassworks.engine.vitro.theme.parseCardFontSizeDp(raw, parentPx, p.widthCss, p.heightCss)
+    }
+
     private fun note(length: ButtonCardCss.Length) { if (length.unit == "vw" || length.unit == "vh") askPage = true }
+
+    companion object {
+        private val VIEWPORT_UNIT = Regex("""\d(?:[sld]?v(?:w|h|i|b|min|max))\b""", RegexOption.IGNORE_CASE)
+    }
 
     /** A `transform` of one `translate()`, across and down; null for any other. */
     fun translate(v: String): Pair<ButtonCardCss.Length, ButtonCardCss.Length>? {

@@ -7,6 +7,7 @@ package dev.glassworks.engine.vitro.compat
 import dev.glassworks.engine.vitro.data.HaChange
 import dev.glassworks.engine.vitro.data.HaRelease
 import dev.glassworks.engine.vitro.energy.EnergyResources
+import dev.glassworks.engine.vitro.energy.EnergyTotals
 import dev.glassworks.engine.vitro.model.CardConfig
 import dev.glassworks.engine.vitro.model.CardRouter
 import dev.glassworks.engine.vitro.model.ViewConfig
@@ -25,27 +26,24 @@ internal object NewerCards {
      */
     private class Option(val since: HaChange, val type: String, val key: String, val active: (Any) -> Boolean = { true })
 
-    private val pending = listOf("energy-sankey", "power-sankey", "gas-sankey", "water-sankey", "gas-flow-sankey", "water-flow-sankey").map {
-        Option(HaChange.ENERGY_RESOURCES, it, "show_untracked") { value -> value == false }
-    } + mapOf(
-        "gas" to listOf("gas-sankey", "gas-flow-sankey", "gas-total"),
-        "water" to listOf("water-sankey", "water-flow-sankey", "water-total"),
-        "electricity" to listOf("energy-devices-graph", "energy-devices-detail-graph"),
-    ).flatMap { (resource, types) ->
-        types.map { Option(HaChange.ENERGY_RESOURCES, it, "resource") { value -> value != resource } }
+    private val pending = listOf("gas-total", "water-total").map {
+        // Home Assistant has no rate for any other, and shows its error.
+        Option(HaChange.ENERGY_RESOURCES, it, "resource") { value -> value as? String !in EnergyTotals.METERS }
     }
 
     /** What [NativeOptions] lists as native but Vitro only draws from a release on: before it, HA's page keeps the view. */
     private val newKeys = listOf("hidden_entities", "hide_empty").map { Option(HaChange.HOME_SUMMARY_FILTERS, "home-summary", it) }
-    private val newTypes = listOf("energy-heat-graph", "energy-resource-graph").associateWith { HaChange.ENERGY_RESOURCES }
+    private val newTypes = listOf(
+        "energy-heat-graph", "energy-resource-graph", "heat-sankey", "energy-resource-sankey", "energy-resource-flow-sankey",
+        "gas-devices-graph", "gas-devices-detail-graph", "water-devices-graph", "water-devices-detail-graph", "heat-devices-graph", "heat-devices-detail-graph",
+    ).associateWith { HaChange.ENERGY_RESOURCES }
     private val newFeatures = mapOf("time-set" to HaChange.TILE_TIME_SET, "timer-progress" to HaChange.TILE_TIMER_PROGRESS)
 
     fun decision(view: ViewConfig, haConfig: JSONObject?, energy: EnergyResources? = null): WebFallback.Decision? {
         val check = checkFor(haConfig, energy) ?: return null
         for (badge in view.badges) {
-            if (badge.type == "energy-rate-total" && HaRelease.has(HaChange.ENERGY_RESOURCES, haConfig)) {
-                return WebFallback.unsupportedCard(badge.type)
-            }
+            // A badge 2027.1 added, which has to name a meter Home Assistant has a rate for.
+            if (badge.type == "energy-rate-total" && EnergyTotals.meterOf(badge.type, badge.raw.opt("resource"), haConfig ?: JSONObject()) == null) return WebFallback.unsupportedCard(badge.type)
             check.settings(badge)?.let { return it }
         }
         return CardRouter.viewRoots(view).firstNotNullOfOrNull { root ->

@@ -26,7 +26,11 @@ internal class MiniGraphColors(
      * threshold below it, blended toward the one above), else its `line_color`.
      * One the page can't make out, a variable no theme sets say, fills black there, as an SVG does without a `fill`.
      */
-    fun of(state: String?, i: Int): Int = of(jsNumber(state), i)
+    fun of(state: Any?, i: Int): Int = of(when (state) {
+        is Number -> state.toDouble()
+        true -> 1.0
+        else -> jsNumber(state as? String ?: miniGraphArrayText(state))
+    }, i)
 
     /** [of] for a value on the graph. */
     fun of(value: Double, i: Int): Int = (if (byThresholds(i)) thresholdColor(value) else fixed.getOrNull(i)) ?: BLACK
@@ -38,10 +42,12 @@ internal class MiniGraphColors(
 
     /** `entities[i].color || line_color[i] || line_color[0]`, resolved once, on whichever thread asks first: a graph asks for one a point. */
     private val fixed: List<Int?> by lazy {
-        config.entities.mapIndexed { i, e ->
-            (e.color ?: config.lineColors.getOrNull(i)?.ifEmpty { null } ?: config.lineColors.firstOrNull())?.let(resolve)
-        }
+        config.entities.indices.map { paint(it)?.let(resolve) }
     }
+
+    private fun paint(i: Int) = config.entities.getOrNull(i)?.color ?: config.lineColors.getOrNull(i)?.ifEmpty { null } ?: config.lineColors.firstOrNull()
+
+    fun invalidPaint(i: Int) = paint(i)?.let { !MiniGraphCompat.drawableColor(it) } ?: true
     private val stops: List<Int?> by lazy { config.thresholds.map { resolve(it.color) } }
     private val stopRgba: List<DoubleArray> by lazy { stops.map(::rgba) }
 
@@ -122,7 +128,12 @@ internal class MiniGraphColors(
 
         /** `parseFloat(s.replace(/,/g, '.'))`: the longest numeric prefix (`computeState`'s parse, `main.js:740-744`). */
         fun parseFloatJs(s: String): Double {
-            val m = PREFIX.find(s.replace(',', '.').trimStart()) ?: return Double.NaN
+            return parsePrefix(s.replace(',', '.'))
+        }
+
+        /** History uses parseFloat directly, without the live label's comma substitution. */
+        fun parsePrefix(s: String): Double {
+            val m = PREFIX.find(s.trimStart()) ?: return Double.NaN
             return when (m.value) {
                 "Infinity", "+Infinity" -> Double.POSITIVE_INFINITY
                 "-Infinity" -> Double.NEGATIVE_INFINITY

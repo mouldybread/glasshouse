@@ -291,7 +291,10 @@ abstract class LicenceResources : DefaultTask() {
 // rather than in Vitro.
 project(":engine-vitro") {
     tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>().configureEach {
-        if (name.contains("UnitTest")) exclude("**/engine/vitro/MainActivitySignInTest.kt")
+        if (name.contains("UnitTest")) {
+            exclude("**/engine/vitro/MainActivitySignInTest.kt")
+            exclude("**/engine/vitro/MainActivityDefaultDashboardTest.kt") // the same sign-in app and onboarding prefs
+        }
     }
     // Vitro's build runs up to 3 test JVMs of 2 GB each. `-PtestForks=1` caps that on a small machine.
     afterEvaluate {

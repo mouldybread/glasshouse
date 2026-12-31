@@ -4,9 +4,11 @@
 
 package dev.glassworks.engine.vitro.data
 
+import dev.glassworks.engine.vitro.model.DashboardSummary
 import dev.glassworks.engine.vitro.model.HomeDashboardStrategy
 import dev.glassworks.engine.vitro.model.LovelaceParser
 import dev.glassworks.engine.vitro.model.StrategyPanels
+import org.json.JSONArray
 import org.json.JSONObject
 
 /**
@@ -29,19 +31,36 @@ internal class HaPanels private constructor(
     fun yamlDashboard(path: String?) = key(path) in yaml
     fun panelTitle(path: String?) = titles[key(path)]
 
-    fun allowsTodo(admin: Boolean) = components["todo"] == "todo" &&
-        (admin || panel("todo")?.optBoolean("require_admin") != true)
+    /** Whether this user may open Home Assistant's own panel at [path], and it is that one. */
+    fun allowsPanel(path: String, admin: Boolean) = components[path] == path &&
+        (admin || panel(path)?.optBoolean("require_admin") != true)
 
     /** Only dashboards have lovelace/config. Home and its summaries have their own strategy routes. */
     fun frontendPanel(url: String): Boolean {
         val path = LovelaceParser.parseRoute(url).first ?: return false
         if (path == HomeDashboardStrategy.PANEL || path in StrategyPanels.ALL || path == "history" || path == "logbook") return false
         val component = components[path] ?: return false
-        if (path == "todo" && component == "todo") return false
+        if ((path == "todo" || path == "calendar") && component == path) return false
         return component.isNotEmpty() && component != "lovelace"
     }
 
     companion object {
+        /** Named Lovelace routes. Overview and the panels HA generates have their own rules for a missing config. */
+        fun namedDashboard(path: String?) = !path.isNullOrEmpty() && path != HaDashboardClient.DEFAULT_DASHBOARD_PANEL &&
+            path != HomeDashboardStrategy.PANEL && path !in StrategyPanels.ALL
+
+        /** The dashboard select's list, before applying the user's panel overrides. */
+        fun dashboards(list: JSONArray): List<DashboardSummary> = (0 until list.length()).mapNotNull { i ->
+            val d = list.optJSONObject(i) ?: return@mapNotNull null
+            val path = d.optString("url_path", "").ifEmpty { return@mapNotNull null }
+            DashboardSummary(
+                urlPath = path,
+                title = d.optString("title", path),
+                icon = d.optString("icon", "").ifEmpty { null },
+                requireAdmin = d.optBoolean("require_admin", false),
+            )
+        }
+
         fun parse(response: JSONObject): HaPanels? {
             if (!response.optBoolean("success", false)) return null
             val result = response.optJSONObject("result") ?: return null
@@ -63,9 +82,19 @@ internal class HaPanels private constructor(
     }
 }
 
+/**
+ * HA's frontend routes only to the user's panels. An admin may read any dashboard. If HA refused
+ * get_panels, a member can open Overview and HA's frontend decides for any other dashboard.
+ */
+internal fun HaPanels?.mayOpenDashboard(path: String?, admin: Boolean): Boolean {
+    if (admin) return true
+    val key = path.orEmpty().ifEmpty { HaDashboardClient.DEFAULT_DASHBOARD_PANEL }
+    return if (this == null) key == HaDashboardClient.DEFAULT_DASHBOARD_PANEL else key in components
+}
+
 /** A panel must belong to this user on the current connection. */
 internal fun HaDashboardClient?.panelListed(path: String): Boolean {
     if (this == null || !accessKnown()) return false
-    if (path == "todo") return panels()?.allowsTodo(currentUser.optBoolean("is_admin")) == true
+    if (path == "todo" || path == "calendar" || path == "media-browser") return panels()?.allowsPanel(path, currentUser.optBoolean("is_admin")) == true
     return !StrategyPanels.unlisted(path, panels()?.components)
 }

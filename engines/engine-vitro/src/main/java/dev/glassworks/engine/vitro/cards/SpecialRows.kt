@@ -737,11 +737,11 @@ internal object SpecialRows {
     }
 
     /** state-badge's `.missing` color. */
-    private const val MISSING_BADGE = 0xFFFCE588.toInt()
+    const val MISSING_BADGE = 0xFFFCE588.toInt()
 
     /** `--ha-color-fill-primary-normal-resting`: a filled button's background. */
     private fun fillPrimary(ctx: VitroCardContext): Int =
-        ctx.colorOverride("ha-color-fill-primary-normal-resting") ?: ctx.theme.color("ha-color-fill-primary-normal-resting")
+        ctx.livePaint("ha-color-fill-primary-normal-resting")
 
     /** `--ha-color-on-primary-normal`: a filled button's label. */
     private fun onPrimary(ctx: VitroCardContext): Int =

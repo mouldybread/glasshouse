@@ -173,6 +173,15 @@ export const UNSWEPT = {
   "card:custom:weather-card": "cards.json pins no source for it, so the harness can't load it in HA either",
   "card:energy-heat-graph": "Home Assistant 2027.1's, which the pinned frontend doesn't have yet; EnergyResourceGraphTest covers it until the pin moves (#5264)",
   "card:energy-resource-graph": "Home Assistant 2027.1's, which the pinned frontend doesn't have yet; EnergyResourceGraphTest covers it until the pin moves (#5264)",
+  "card:heat-sankey": "Home Assistant 2027.1's, which the pinned frontend doesn't have yet; EnergySankeyJanuaryTest covers it until the pin moves (#5264)",
+  "card:energy-resource-sankey": "Home Assistant 2027.1's, which the pinned frontend doesn't have yet; EnergySankeyJanuaryTest covers it until the pin moves (#5264)",
+  "card:energy-resource-flow-sankey": "Home Assistant 2027.1's, which the pinned frontend doesn't have yet; EnergySankeyJanuaryTest covers it until the pin moves (#5264)",
+  "card:gas-devices-graph": "Home Assistant 2027.1's, which the pinned frontend doesn't have yet; EnergyDevicesJanuaryTest covers it until the pin moves (#5264)",
+  "card:gas-devices-detail-graph": "Home Assistant 2027.1's, which the pinned frontend doesn't have yet; EnergyDevicesJanuaryTest covers it until the pin moves (#5264)",
+  "card:water-devices-graph": "Home Assistant 2027.1's, which the pinned frontend doesn't have yet; EnergyDevicesJanuaryTest covers it until the pin moves (#5264)",
+  "card:water-devices-detail-graph": "Home Assistant 2027.1's, which the pinned frontend doesn't have yet; EnergyDevicesJanuaryTest covers it until the pin moves (#5264)",
+  "card:heat-devices-graph": "Home Assistant 2027.1's, which the pinned frontend doesn't have yet; EnergyDevicesJanuaryTest covers it until the pin moves (#5264)",
+  "card:heat-devices-detail-graph": "Home Assistant 2027.1's, which the pinned frontend doesn't have yet; EnergyDevicesJanuaryTest covers it until the pin moves (#5264)",
   "feature:time-set": "Home Assistant 2027.1's, which the pinned frontend doesn't have yet; TileTimeSetTest covers it until the pin moves (#5266)",
   "feature:timer-progress": "Home Assistant 2027.1's, which the pinned frontend doesn't have yet; TileTimerProgressTest covers it until the pin moves (#5266)",
   "feature:trend-graph": "hand-written tile-trend-graph-* cases cover its options with a sensor's history, which a sweep case has no fixture for (#1933; sweeping it is #1935)",
@@ -190,7 +199,7 @@ export const UNSWEPT = {
  */
 export const UNTYPED_FIELDS = {
   "card:custom:bubble-card": [
-    "attribute", "button_action", "button_type", "card_layout", "card_type", "double_tap_action",
+    "attribute", "button_action", "button_type", "card_layout", "card_type", "columns", "double_tap_action",
     "entity", "force_icon", "hold_action", "icon", "modules", "name", "rows", "scrolling_effect",
     "show_attribute", "show_icon", "show_last_changed", "show_last_updated", "show_name",
     "show_state", "state_color", "tap_action", "use_accent_color",

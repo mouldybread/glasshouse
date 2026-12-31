@@ -395,6 +395,9 @@ internal class CardColumn(context: Context, private val firstTopPx: Int, private
 
     fun restoreAfter(gap: MasonryGap, start: Int) {
         var at = start
+        // The move itself tells a card nothing. In a gap that shows they hear that they're shown, as in any view that
+        // was GONE: a clock that found itself hidden in there has stopped, and starts only when told.
+        gap.visibility = VISIBLE
         while (gap.childCount > 0) {
             val child = gap.takeFirst()
             attachViewToParent(child, at++, child.layoutParams)
@@ -420,13 +423,24 @@ internal class CardColumn(context: Context, private val firstTopPx: Int, private
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val unbounded = MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED)
         var first = true
+        var gap = 0
+        val masonry = parent is MasonryColumnsLayout
         for (i in 0 until childCount) {
             val c = getChildAt(i)
             if (c.visibility == GONE) continue
             val lp = c.layoutParams as? MarginLayoutParams ?: continue
             (lp as? CardParams)?.forgetHeights()
-            val want = if (first) firstTopPx else restTopPx
+            // The ha-card shares its top margin with its host and the preceding bottom margin.
+            // The frame already includes the inner margin, and the column already left `gap` above it.
+            val inner = if (masonry) c.outerMarginFrame()?.paddingTop ?: 0 else 0
+            val throughEmpty = !first && gap > lp.bottomMargin
+            val want = if (masonry && (inner > 0 || throughEmpty) && firstTopPx >= 0 && lp.bottomMargin >= 0) {
+                val shared = if (first) firstTopPx else lp.bottomMargin + restTopPx
+                maxOf(inner, shared) - inner - gap
+            } else if (first) firstTopPx else restTopPx
             if (lp.topMargin != want) lp.topMargin = want
+            // A visible conditional with a hidden child has no content to separate its margins.
+            gap = if (c is ConditionalColumn && c.getChildAt(0)?.visibility == GONE) gap + want + lp.bottomMargin else lp.bottomMargin
             first = false
         }
         exactExtra = 0.0
@@ -483,7 +497,7 @@ internal fun VitroView.cardMargin(ctx: VitroCardContext): FloatArray =
         ctx.theme.vars["masonry-view-card-margin"],
         allowNegative = true,
         allowPercent = false,
-    )?.toDp(emFontDp = dev.glassworks.engine.vitro.theme.CssLength.HA_ROOT_FONT_PX * ctx.theme.fontScale)
+    )?.toDp(emFontDp = ctx.theme.em)
         ?: floatArrayOf(4f, 4f, 8f, 4f)
 
 /**
