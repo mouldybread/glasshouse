@@ -229,7 +229,7 @@ class ManageServer(
         val status = host.status()
         val path = req.path
         return when {
-            path == "/" -> html(200, pages.overview(status, viewer, host.actions, notice(req.query["done"])))
+            path == "/" -> html(200, pages.overview(status, viewer, host.actions, notice(req.query["done"]), restart = restartPending))
             path == "/log" -> {
                 val level = when (req.query["level"]) { "warning" -> LogEntry.Level.WARNING; "error" -> LogEntry.Level.ERROR; else -> LogEntry.Level.INFO }
                 val q = req.query["q"].orEmpty().take(100)
@@ -272,9 +272,18 @@ class ManageServer(
             d is ManagePages.Dialog.Confirm || (item != null && item !is SettingsItem.Switch && item !is SettingsItem.Slider && item !is SettingsItem.Action)
         }
         if (id == ManagePages.SECURITY) return securityResponse(code, status, viewer, mine, sectionNotice(done), dialog = shown, problem = problem)
+        // On the one page, in its place; a live section keeps its own page, which reloads itself.
+        if (onePage(status, id)) return html(code, pages.overview(status, viewer, host.actions, sectionNotice(done), restart = restartPending,
+            focus = ManagePages.Focus(id, shown, problem, problemSee)))
         return html(code, pages.section(status, viewer, "/$id", section.title, section,
-            dialog = shown, problem = problem, restart = done == "restart", notice = sectionNotice(done), problemSee = problemSee, paused = paused))
+            dialog = shown, problem = problem, restart = restartPending, notice = sectionNotice(done), problemSee = problemSee, paused = paused))
     }
+
+    /**
+     * A change saved here waits for the app to start again. Said at the top of every page until it does: the app's
+     * restart starts this server again, with it false. Not per page, so the next change doesn't hide it.
+     */
+    @Volatile private var restartPending = false
 
     /** Whether [id] is a section drawn on the one page, and not one that follows itself live. */
     private fun onePage(status: PanelStatus, id: String): Boolean {
@@ -339,7 +348,10 @@ class ManageServer(
             item is SettingsItem.Choice -> "${who(s)} set $what to ${runCatching { item.options() }.getOrNull()?.firstOrNull { it.first == raw }?.second ?: raw}"
             else -> "${who(s)} $did $what"
         })
-        if (problem == null) return HttpResponse.seeOther(if (SettingsChange.restarts(item)) "$page?done=restart" else page)
+        if (problem == null) {
+            if (SettingsChange.restarts(item)) restartPending = true
+            return HttpResponse.seeOther(page)
+        }
         // As the panel: a typed value, a duration, a choice or a window keeps its sheet open with why; the rest say it on the page.
         val dialog = if (item is SettingsItem.Switch || item is SettingsItem.Slider || item is SettingsItem.Action || (item is SettingsItem.Choice && (item.cards != null))) null
             else ManagePages.Dialog.Edit(key, problem, typed = raw.takeIf { item is SettingsItem.Text })
