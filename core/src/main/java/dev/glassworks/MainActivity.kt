@@ -4,6 +4,7 @@
 
 package dev.glassworks
 
+import kotlin.system.exitProcess
 import android.app.Activity
 import android.app.AlarmManager
 import android.app.PendingIntent
@@ -58,7 +59,6 @@ import dev.glassworks.setup.OfflineText
 import dev.glassworks.web.LocalName
 import dev.glassworks.web.LocalRoute
 import org.json.JSONObject
-import kotlin.system.exitProcess
 
 private val T = Catalog("panel")
 
@@ -228,7 +228,15 @@ open class MainActivity : Activity() {
         pageHold = PageHold(this)
         overlays = runtime.app.overlays(runtime, overlayHost)
         settingsOverlay = KioskSettingsOverlay(this).apply { onRestart = ::restartProcess }
-        root = android.widget.FrameLayout(this)
+        // While the opaque settings menu covers the whole window, what's under it isn't drawn: the dashboard stops costing frames.
+        root = object : android.widget.FrameLayout(this) {
+            override fun drawChild(canvas: android.graphics.Canvas, child: View, drawingTime: Long): Boolean {
+                val menu = settingsOverlay
+                if (child !== menu && menu.isOpaqueCover && menu.left <= 0 && menu.top <= 0 && menu.right >= width &&
+                    menu.bottom >= height && indexOfChild(child) < indexOfChild(menu)) return false
+                return super.drawChild(canvas, child, drawingTime)
+            }
+        }
         setContentView(root.apply {
             // startSession adds the page at index 0, under everything. The old page's picture goes right over it.
             addView(pageHold, android.widget.FrameLayout.LayoutParams(-1, -1))
@@ -687,15 +695,17 @@ open class MainActivity : Activity() {
         return glassworks.screen.testDashboard ?: prefs.url.ifEmpty { null }
     }
 
+    private fun startView(dashboard: String): String? = FrontendUrls.startView(page?.startOf(dashboard), firstDashboardView)
+
     private fun returnAfterIdle() {
         if (!prefs.returnToDashboardOnIdle || !pageShown || beforeNotificationPage != null) return
         val dashboard = homeTarget() ?: return
-        if (FrontendUrls.shouldReturnOnIdle(currentUrl, dashboard, firstDashboardView)) loadDashboard(home = true)
+        if (FrontendUrls.shouldReturnOnIdle(currentUrl, dashboard, startView(dashboard))) loadDashboard(home = true)
     }
 
     private fun goHome() {
         val dashboard = homeTarget() ?: return
-        if (currentUrl?.let { FrontendUrls.onDashboard(it, dashboard) } == true) return
+        if (currentUrl?.let { FrontendUrls.onDashboard(it, dashboard, startView(dashboard)) } == true) return
         Log.i(TAG, "Home: back to the dashboard")
         loadDashboard(home = true)
     }
@@ -938,6 +948,7 @@ open class MainActivity : Activity() {
      */
     private fun showSettings() {
         panelLanguage?.menuOpened()
+        dev.glassworks.ui.Inter.warmSettings(applicationContext)
         // Resolved once per opening: the model is made again on each refresh tick (#235 N4).
         deviceSettings = S1Settings.hasDeviceSettings(glassworks, this)
         settingsOverlay.reload = ::settingsModel
@@ -1011,23 +1022,27 @@ open class MainActivity : Activity() {
      * where the app may.
      */
     private fun killAndRestart() {
+        if (OpenDecoders.leaving) return // asked again meanwhile
         VitroSentinel.restarting() // the app's own restart isn't a failed start: a start that stayed up clears its strikes
         // the setup screen comes back first in the new process, so the dashboard never shows in between
         val main = glassworks.components.mainActivity
         val onScreen = resumed && RestartActivity.start(this, main)
         Log.i(TAG, "restarting: ${if (onScreen) "reopened by RestartActivity" else "reopened by an alarm"}")
-        if (!onScreen) {
-            val pi = PendingIntent.getActivity(
-                this, 0,
-                Intent(this, main).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                PendingIntent.FLAG_CANCEL_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-                Platform.backgroundStartOptions(),
-            )
-            (getSystemService(ALARM_SERVICE) as AlarmManager)
-                .set(AlarmManager.RTC, System.currentTimeMillis() + 600, pi)
+        // Its videos go first: a hardware decoder left open can keep the next process from getting one (OpenDecoders).
+        OpenDecoders.releaseThen {
+            if (!onScreen) {
+                val pi = PendingIntent.getActivity(
+                    this, 0,
+                    Intent(this, main).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                    PendingIntent.FLAG_CANCEL_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+                    Platform.backgroundStartOptions(),
+                )
+                (getSystemService(ALARM_SERVICE) as AlarmManager)
+                    .set(AlarmManager.RTC, System.currentTimeMillis() + 600, pi)
+            }
+            finishAffinity()
+            exitProcess(0)
         }
-        finishAffinity()
-        exitProcess(0)
     }
 
     // ---- back: navigate back inside the page; never leave the kiosk
@@ -1098,6 +1113,8 @@ open class MainActivity : Activity() {
     private val pageHost = object : PageHost {
         private val assist get() = glassworks.runningPane("assist") as? AssistLauncher
         override val hasAssistPane: Boolean get() = assist != null
+        override fun onOwnDevice(name: String?, home: String) = prefs.heardNameInHome(name, home)
+
         override fun isAssistDevice(device: JSONObject): Boolean {
             val links = device.optJSONArray("connections") ?: return false
             val own = prefs.deviceMac.replace(":", "")
@@ -1479,6 +1496,9 @@ open class MainActivity : Activity() {
     }
 
     companion object {
+        /** RestartActivity ends this process 3 s after its own start, which takes a slow panel a few seconds. */
+        private const val HANDOFF_LOST_MS = 8_000L
+
         /** The process's [PanelLanguage], made by the first activity ([startLanguage]). Main thread. */
         private var panelLanguage: PanelLanguage? = null
 
