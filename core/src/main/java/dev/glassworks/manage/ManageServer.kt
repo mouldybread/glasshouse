@@ -4,6 +4,8 @@
 
 package dev.glassworks.manage
 
+import dev.glassworks.dock.DockRow
+import dev.glassworks.settings.CoreSettings
 import dev.glassworks.pane.SettingsChange
 import dev.glassworks.pane.SettingsItem
 import dev.glassworks.web.HttpRequest
@@ -237,6 +239,8 @@ class ManageServer(
             path == "/security" -> securityResponse(200, status, viewer, s.id, notice(req.query["done"]))
             path == "/about" -> html(200, pages.about(status, viewer))
             path == "/confirm/reboot" -> html(200, rebootDialog(status, viewer, null))
+            // A section's own path with nothing to show over it is its place on the one page; a live section stays.
+            req.query.isEmpty() && onePage(status, path.removePrefix("/")) -> HttpResponse.seeOther(ManagePages.jump(path.removePrefix("/")))
             else -> {
                 val edit = req.query["edit"]?.let { ManagePages.Dialog.Edit(it) }
                 settingsPage(status, viewer, path.removePrefix("/"), dialog = edit, done = req.query["done"],
@@ -272,6 +276,14 @@ class ManageServer(
         if (pane == null && id == ManagePages.SECURITY) return securityResponse(code, status, viewer, mine, sectionNotice(done), dialog = shown, problem = problem)
         return html(code, pages.section(status, viewer, "/$id", pane?.title ?: section!!.title, pane?.state, section, pane?.links.orEmpty(),
             dialog = shown, problem = problem, restart = done == "restart", notice = sectionNotice(done), problemSee = problemSee, paused = paused))
+    }
+
+    /** Whether [id] is a section drawn on the one page, and not one that follows itself live. */
+    private fun onePage(status: PanelStatus, id: String): Boolean {
+        if (id == ManagePages.SECURITY) return false
+        val pane = status.panes.firstOrNull { it.id == id }
+        val sec = status.sections.firstOrNull { it.id == (pane?.sectionId ?: id) } ?: return pane != null
+        return !DockRow.shownIn(sec.items) && sec.id != CoreSettings.VITRO_DETAILS
     }
 
     private fun sectionNotice(done: String?): String? = when (done) {
