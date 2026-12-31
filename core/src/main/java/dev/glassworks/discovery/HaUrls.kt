@@ -46,7 +46,7 @@ object HaUrls {
     /** `http://<ip>[:<port>]` (omits `:80`); IPv6 is bracketed. Link-local / loopback addresses are not useful. */
     fun fromAddress(addr: InetAddress, port: Int = DEFAULT_PORT): String? {
         if (addr.isLoopbackAddress || addr.isAnyLocalAddress || addr.isLinkLocalAddress || addr.isMulticastAddress) return null
-        val h = if (addr is Inet6Address) "[" + addr.hostAddress.substringBefore('%') + "]" else addr.hostAddress
+        val h = if (addr is Inet6Address) "[" + addr.hostAddress.orEmpty().substringBefore('%') + "]" else addr.hostAddress
         return if (port == 80) "http://$h" else "http://$h:$port"
     }
 

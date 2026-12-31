@@ -84,17 +84,6 @@ class HaDiscovery(
         }
     }
 
-    /** Manual entry from the sign-in screen (main thread); probed off-thread, [done] on that thread. */
-    fun setManual(raw: String, done: (ok: Boolean, url: String?) -> Unit) {
-        val url = HaUrls.normalize(raw)
-        if (url == null) { done(false, null); return }
-        exec.execute {
-            val ok = probe(url)
-            if (ok) store(url, SOURCE_MANUAL)
-            done(ok, url)
-        }
-    }
-
     private fun probe(url: String): Boolean {
         val (status, body) = http.get("$url/manifest.json", 32 * 1024)
         val ok = HaUrls.looksLikeHaManifest(status, body)

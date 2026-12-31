@@ -72,15 +72,6 @@ object HaPageData {
 
     private fun named(name: String, space: String) = if (space.isEmpty()) name else "$name.$space"
 
-    /** Removes what was kept under [gone], a removed home's. The app's own place isn't one home's alone: all but its storage copy stays. */
-    internal fun forgetSpace(context: Context, gone: String) {
-        val app = context.applicationContext ?: context
-        HaPageStorage.forget(app, gone)
-        if (gone.isEmpty()) return
-        for (name in listOf(ENERGY_PREFS, CAMERA_PREFS)) app.getSharedPreferences(named(name, gone), Context.MODE_PRIVATE).edit().clear().apply()
-        runCatching { File(File(app.cacheDir, SPACES_CACHE), gone).deleteRecursively() }
-    }
-
     /**
      * Held while the warm start's files are written ([WARM_CACHE], WarmDashboardCache) or removed here: a removal never
      * lands in the middle of a write.

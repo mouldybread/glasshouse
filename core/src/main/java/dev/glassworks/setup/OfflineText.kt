@@ -47,8 +47,6 @@ object OfflineText {
     /** The button under [SETUP_HINT]: Android's Wi-Fi settings, where Wi-Fi can be turned on and a network chosen. */
     val SETUP_ACTION: String get() = T("onboarding.offline.setup_action")
 
-    val SETUP_TITLE: String get() = T("onboarding.setup.title")
-
     /** A panel with no dashboard yet: where on the network to open Manage. Nothing to show without an address. */
     fun setUp(ip: String?, port: Int, code: String? = null): Text? =
         ip?.let {

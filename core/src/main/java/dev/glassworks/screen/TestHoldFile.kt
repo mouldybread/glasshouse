@@ -32,7 +32,7 @@ internal class TestHoldFile(private val file: File) {
             clear()
             return null
         }
-        return Saved(end!!, parts.getOrNull(2)?.takeIf(::isTestDashboard))
+        return Saved(end, parts.getOrNull(2)?.takeIf(::isTestDashboard))
     }
 
     fun write(end: Long, boot: Long, dashboard: String? = null) {

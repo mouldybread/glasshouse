@@ -103,15 +103,6 @@ class TypingField(context: Context) : EditText(context) {
         super.onKeyDown(keyCode, event).also { if (it && event?.repeatCount == 0) typedAt = SystemClock.uptimeMillis() }
 }
 
-/**
- * A press on somebody's keyboard, one with letters. A panel's own parts can send keys too: the Shelly XL's side buttons, wall switch
- * and radar are F1 to F12, and "nobody here" from a radar is no reason to stay awake. Those, a remote's arrows ([isPressOrMove]) and
- * the system's keys (volume, Back) go on as if this weren't here, and so does a key without a device, or one that's injected.
- */
-fun KeyEvent.isTyped(): Boolean =
-    action == KeyEvent.ACTION_DOWN && repeatCount == 0 && !isSystem &&
-        device?.let { !it.isVirtual && it.keyboardType == InputDevice.KEYBOARD_TYPE_ALPHABETIC } == true
-
 /** A key that moves about a page or presses what it's on, from any device: a remote has no letters. No panel's own button is known to send one. */
 fun KeyEvent.isPressOrMove(): Boolean = action == KeyEvent.ACTION_DOWN && repeatCount == 0 && when (keyCode) {
     KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN, KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_DPAD_CENTER,

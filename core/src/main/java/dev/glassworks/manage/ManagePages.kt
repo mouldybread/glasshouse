@@ -555,9 +555,6 @@ ${ownCard(v, s, "log")}<section class="card logs">$rows</section>"""
         /** Where the nav sends a section: its anchor on the one page. */
         fun jump(id: String) = "/#" + anchorOf(id)
 
-        /** Disables Manage → Security submit buttons while a frame-agent ADB action is in flight. */
-        const val SECURITY_SCRIPT = "/manage/js/security.js"
-
         /** The sidebar's foot for a browser signed in with the code the panel showed. */
         /** How often a page with a live row ([DockRow], [CoreSettings.VITRO_DETAILS]) reloads, in seconds: about as often as the panel's menu reads it (2 s). */
         const val LIVE_RELOAD_S = 3

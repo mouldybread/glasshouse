@@ -138,8 +138,6 @@ class GlassworksRuntime(
     private companion object {
         const val TAG = "Glassworks"
 
-        /** The home role dialog's request code (it needs a result, which nothing reads: the step reads the role). */
-        const val HOME_REQUEST = 4031
     }
 }
 

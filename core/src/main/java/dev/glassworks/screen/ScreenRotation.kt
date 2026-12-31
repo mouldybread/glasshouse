@@ -63,10 +63,5 @@ enum class ScreenRotation(
             }
         }
 
-        /** Reads the rotation mirrored to device-protected storage ([DEFAULT] if absent or unreadable). */
-        fun readForBoot(context: Context): ScreenRotation = runCatching {
-            val f = File(Platform.deviceProtectedContext(context).filesDir, BOOT_FILE)
-            if (f.isFile) of(f.readText().trim()) else DEFAULT
-        }.getOrDefault(DEFAULT)
     }
 }

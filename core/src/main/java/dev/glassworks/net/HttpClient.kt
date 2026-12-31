@@ -169,7 +169,7 @@ class HttpClient(
             if (left == 0L) {
                 left = line(input).substringBefore(';').trim().toLongOrNull(16)?.takeIf { it >= 0 } ?: throw IOException("bad chunk size")
                 if (left == 0L) {
-                    while (line(input).isNotEmpty()) Unit
+                    while (line(input).isNotEmpty()) { }
                     done = true
                     return -1
                 }
