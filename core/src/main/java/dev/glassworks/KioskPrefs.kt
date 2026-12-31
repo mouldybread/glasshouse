@@ -19,6 +19,7 @@ import dev.glassworks.secrets.SecretStore
 import dev.glassworks.web.LocalName
 import dev.glassworks.web.LocalRoute
 import dev.glassworks.auth.OAuth
+import dev.glassworks.manage.shownName
 import dev.glassworks.auth.StoredAuth
 
 private val T = Catalog("auth")
@@ -303,9 +304,33 @@ class KioskPrefs(
             if (v == null) e.remove("refresh_token").remove("ha_base").remove("client_id")
             else e.putString("refresh_token", v.refreshToken).putString("ha_base", v.haBase).putString("client_id", v.clientId)
             if (!e.commit()) throw SignInNotStored(if (v == null) T("auth.store.cant_remove") else T("auth.store.cant_store"))
+            forgetNameInHome()
         }
 
     val hasAuth: Boolean get() = authSp.contains("refresh_token")
+
+    /**
+     * What Home Assistant calls this panel, as the engine last heard it ([heardNameInHome]): the Manage page says which panel
+     * it is with it. Null for another Home Assistant than the one it came from, and when nobody said.
+     */
+    val nameInHome: String? get() = sp.getString(KEY_NAME_IN_HOME, null)?.takeIf { sp.getString(KEY_NAME_HOME, null) == haBase?.let(OAuth::origin) }
+
+    /**
+     * The Home Assistant at [home] calls this panel [name], or has no such device (null). Saved with [home], and only while
+     * the panel is signed in and talks to that one: an engine may still hear the old one for a moment after a change.
+     */
+    fun heardNameInHome(name: String?, home: String) {
+        val from = OAuth.origin(home)
+        if (from == null || from != haBase?.let(OAuth::origin) || !hasAuth) return
+        val shown = name?.let(::shownName).orEmpty()
+        if (shown.isEmpty()) return forgetNameInHome()
+        if (shown != nameInHome) sp.edit().putString(KEY_NAME_IN_HOME, shown).putString(KEY_NAME_HOME, from).apply()
+    }
+
+    /** Whoever signs in next may be at another Home Assistant, also at the same address. */
+    internal fun forgetNameInHome() {
+        if (sp.contains(KEY_NAME_IN_HOME)) sp.edit().remove(KEY_NAME_IN_HOME).remove(KEY_NAME_HOME).apply()
+    }
 
     /**
      * Page zoom as a CSS device-pixel ratio override (Gecko pref `layout.css.devPixelsPerPx`).
@@ -386,6 +411,14 @@ class KioskPrefs(
     override var idleOffSec: Int
         get() = sp.getInt("idle_off_sec", 120)
         set(v) = sp.edit().putInt("idle_off_sec", v).apply()
+
+    override var sleepMode: String
+        get() = sp.getString("sleep_mode", "off")?.takeIf { it in SLEEP_MODES } ?: "off"
+        set(v) = sp.edit().putString("sleep_mode", v.takeIf { it in SLEEP_MODES } ?: "off").apply()
+
+    override var dimBrightness: Float
+        get() = sp.getFloat("dim_brightness", 0.1f).coerceIn(0f, 0.5f)
+        set(v) = sp.edit().putFloat("dim_brightness", v.coerceIn(0f, 0.5f)).apply()
 
     // Kept only while it's true: a panel whose screen nobody turned off has no key for it.
     override var screenOffByRequest: Boolean
@@ -532,6 +565,10 @@ class KioskPrefs(
     }
 
     companion object {
+        /** [sleepMode]'s values. */
+        val SLEEP_MODES = listOf("off", "dim", "none")
+        internal const val KEY_NAME_IN_HOME = "name_in_home"
+        private const val KEY_NAME_HOME = "name_in_home_base"
         internal const val SCREENSAVER = "screensaver"
         private const val SETUP_UP_AT_RESTART = "setup_up_at_restart"
         const val AUTO = "auto"

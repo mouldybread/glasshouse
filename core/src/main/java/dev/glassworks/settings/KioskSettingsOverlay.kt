@@ -295,6 +295,9 @@ class KioskSettingsOverlay(context: Context) : FrameLayout(context) {
 
     private fun firstPage(m: Model): String? = if (overview != null) SettingsNav.OVERVIEW else m.sections.firstOrNull()?.id
 
+    /** True once the menu has faded in and covers everything stacked below it: the page behind needn't be drawn ([dev.glassworks.MainActivity]). */
+    val isOpaqueCover: Boolean get() = isShowing && visibility == View.VISIBLE && alpha >= 1f
+
     fun hide() {
         if (!isShowing) return
         isShowing = false
@@ -302,6 +305,7 @@ class KioskSettingsOverlay(context: Context) : FrameLayout(context) {
         sheet.close()
         hideKeyboard()
         findFocus()?.clearFocus()
+        (parent as? View)?.invalidate() // the page behind is drawn again before the fade shows it
         animate().alpha(0f).setDuration(200).withEndAction { if (!isShowing) visibility = View.GONE }.start()
     }
 

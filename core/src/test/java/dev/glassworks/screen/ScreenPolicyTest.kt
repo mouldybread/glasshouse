@@ -45,6 +45,8 @@ class ScreenPolicyTest {
         override var manualBrightness = manualBrightness
             set(v) { writes += "manualBrightness"; field = v }
         override var idleOffSec = 120
+        override var sleepMode = "off"
+        override var dimBrightness = 0.1f
         override val presenceRangeM = 0f
         override val minBrightness = 0.1f
         override var maxBrightness = 1f
@@ -476,6 +478,76 @@ class ScreenPolicyTest {
      * #449: a frame with no presence sensor through setup. Past a 20 s idle timeout, under the brightness limit,
      * with no wake; the countdown starts when it ends.
      */
+    @Test fun dimLowersTheScreenAtTheIdleTimeoutAndATouchBringsItBack() {
+        val light = FakeSource()
+        val settings = Settings().apply { idleOffSec = 20; sleepMode = "dim"; dimBrightness = 0.05f }
+        val screen = policy(light = light, settings = settings)
+        val sent = mutableListOf<Float>()
+        val keepOn = mutableListOf<Boolean>()
+        screen.onBrightness = { sent += it }
+        screen.onKeepScreenOn = { keepOn += it }
+        screen.start(context)
+        light.lux!!(1000f)
+        advance(10)
+        keepOn.clear()
+
+        advance(21_000)
+        assertTrue("dimmed", screen.dimmed)
+        assertEquals("down to Dim to", 0.05f, sent.last(), 0.001f)
+        assertEquals("still on", emptyList<Boolean>(), keepOn.filter { !it })
+        advance(600_000)
+        assertTrue("stays dimmed, never off", screen.dimmed && keepOn.none { !it })
+
+        screen.userActivity()
+        assertFalse(screen.dimmed)
+        assertEquals("back to its own brightness", 1f, sent.last(), 0.001f)
+        screen.stop()
+    }
+
+    @Test fun dimNeverBrightensAScreenThatIsAlreadyLower() {
+        val light = FakeSource()
+        val settings = Settings().apply { idleOffSec = 20; sleepMode = "dim"; dimBrightness = 0.5f; maxBrightness = 0.2f }
+        val screen = policy(light = light, settings = settings)
+        val sent = mutableListOf<Float>()
+        screen.onBrightness = { sent += it }
+        screen.start(context)
+        light.lux!!(1000f)
+        advance(21_000)
+        assertTrue(screen.dimmed)
+        assertEquals(0.2f, sent.last(), 0.001f)
+        screen.stop()
+    }
+
+    @Test fun anApproachOrAWakeEndsADim() {
+        val presence = FakeSource()
+        val settings = Settings().apply { idleOffSec = 20; sleepMode = "dim" }
+        val screen = policy(presence = presence, settings = settings)
+        screen.start(context)
+        advance(21_000)
+        assertTrue(screen.dimmed)
+        presence.presence!!(true, 0f)
+        advance(1_000)
+        assertFalse("near brings it back", screen.dimmed)
+        presence.presence!!(false, 5f)
+        advance(21_000)
+        assertTrue(screen.dimmed)
+        screen.wake("home assistant")
+        assertFalse(screen.dimmed)
+        screen.stop()
+    }
+
+    @Test fun noneLeavesTheScreenOnAtTheIdleTimeout() {
+        val settings = Settings().apply { idleOffSec = 20; sleepMode = "none" }
+        val screen = policy(settings = settings)
+        val keepOn = mutableListOf<Boolean>()
+        screen.onKeepScreenOn = { keepOn += it }
+        screen.start(context)
+        advance(600_000)
+        assertFalse(screen.dimmed)
+        assertEquals(emptyList<Boolean>(), keepOn.filter { !it })
+        screen.stop()
+    }
+
     @Test fun stayOnPausesTheIdleTimeoutAndChangesNothingElse() {
         val light = FakeSource()
         val settings = Settings().apply { idleOffSec = 20; maxBrightness = 0.2f }

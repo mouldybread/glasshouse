@@ -16,6 +16,16 @@ import org.junit.Test
  */
 class ManageCssTest {
 
+    /** The keyboard's focus ring: sky is too faint on the day ground, so every ring is sky ink. */
+    @Test
+    fun theFocusRingStandsOutByDayToo() {
+        val usb = ManagePages::class.java.getResourceAsStream("/dev/glassworks/manage/usb.html")!!.use { it.readBytes().toString(Charsets.UTF_8) }
+        val css = ManagePages.MANAGE_CSS + ManagePages.DIALOG_CSS + usb
+        val rings = Regex(""":focus[^{]*\{[^}]*outline(?:-color)?:[^;}]*var\((--[\w-]+)\)""").findAll(css).map { it.groupValues[1] }.toList()
+        assertEquals(true, rings.size > 5)
+        assertEquals(setOf("--ink-sky"), rings.toSet())
+    }
+
     @Test
     fun chipKeepsItsOwnStyleEverywhere() {
         val want = mapOf(

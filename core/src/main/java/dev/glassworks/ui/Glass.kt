@@ -100,6 +100,8 @@ class Glass(val context: Context) {
         private val dp = resources.displayMetrics.density
         private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
         private val r = RectF()
+        private var onShader: LinearGradient? = null
+        private var onShaderW = -1f
         var checked = on
             set(v) { if (field != v) { field = v; contentDescription = if (v) "on" else "off"; invalidate() } }
 
@@ -115,7 +117,11 @@ class Glass(val context: Context) {
             val w = width.toFloat(); val h = height.toFloat()
             r.set(0f, 0f, w, h)
             if (checked) {
-                paint.shader = LinearGradient(0f, 0f, w, 0f, SKY, VIOLET, Shader.TileMode.CLAMP)
+                if (onShader == null || onShaderW != w) {
+                    onShader = LinearGradient(0f, 0f, w, 0f, SKY, VIOLET, Shader.TileMode.CLAMP)
+                    onShaderW = w
+                }
+                paint.shader = onShader
                 paint.style = Paint.Style.FILL
                 c.drawRoundRect(r, h / 2, h / 2, paint)
                 paint.shader = null

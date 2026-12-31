@@ -33,6 +33,7 @@ import dev.glassworks.pane.shown
 import dev.glassworks.platform.PanelAddress
 import dev.glassworks.platform.Platform
 import dev.glassworks.frame.Input
+import dev.glassworks.frame.friendlyName
 import dev.glassworks.platform.WifiLink
 import dev.glassworks.web.HttpRequest
 import dev.glassworks.web.HttpResponse
@@ -161,7 +162,8 @@ open class AppManage(
                 // Links in a new tab here: nothing opens on the panel.
                 blueprints = { id -> blueprints.item(id) {} }, context = app)
             return PanelStatus(
-                name = name,
+                // [name] is for any browser; this one only reaches a signed-in page.
+                name = givenPanelName(prefs.nameInHome, runtime.frame.friendlyName()) ?: name,
                 frame = model.frame,
                 version = version,
                 // The app's, as the line it sits on is the app's: the device's is in the diagnostics (#263).
