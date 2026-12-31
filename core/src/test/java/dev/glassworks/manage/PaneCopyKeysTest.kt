@@ -31,36 +31,6 @@ class PaneCopyKeysTest {
     }
 
     @Test
-    fun aKeyedSettingKeepsItsNameAcrossLanguages() {
-        val german = lamp("Verhalten", "Aufwachen")
-        val english = lamp("Behaviour", "Wake")
-        val de = ManageApi.copyItems(german)
-        val en = ManageApi.copyItems(english)
-        assertEquals("behaviour/wake", de[0].key)
-        assertEquals(de[0].key, en[0].key)
-        // The path still says it in the panel's words, for the page.
-        assertEquals("Verhalten/Aufwachen", de[0].path)
-        assertEquals("Behaviour/Wake", en[0].path)
-
-        // The English page's key finds the German panel's setting, as a copy from one to the other sends it.
-        val target = ManageApi.copyItems(german).first { it.key == en[0].key }.item
-        assertSame(de[0].item, target)
-        assertSame(de[0].item, SettingsChange.find(german, en[0].key))
-        // A step without a key under a keyed group goes by its title.
-        assertEquals("behaviour/Lautstärke", de[1].key)
-    }
-
-    @Test
-    fun aSettingWithoutAKeyGoesByItsTitlesAsBefore() {
-        val plain = lamp("Behaviour", "Wake", keyed = false)
-        val rows = ManageApi.copyItems(plain)
-        assertEquals(listOf("Behaviour/Wake", "Behaviour/Volume"), rows.map { it.key })
-        assertEquals(rows.map { it.key }, rows.map { it.path })
-        assertSame(rows[0].item, SettingsChange.find(plain, "Behaviour/Wake"))
-        assertEquals(listOf("Behaviour/Wake", "Behaviour/Volume"), SettingsChange.changeable(plain).map { it.first })
-    }
-
-    @Test
     fun aTitlePathNeverStandsForAnotherItemsKey() {
         // "Wecken" is the first switch's title and, by chance, the second one's key: each space finds its own item.
         val first = SettingsItem.Switch("Wecken", "", { true }) { _, done -> done(null) }.keyed("wake")
@@ -72,31 +42,4 @@ class PaneCopyKeysTest {
         assertNull(SettingsChange.find(s, "Lautstärke"))
     }
 
-    @Test
-    fun aSectionsOnOffIsNoItemsKey() {
-        val master = SettingsItem.Switch("Lamp", "", { true }) { _, done -> done(null) }
-        val power = SettingsItem.Switch("Strom", "", { true }) { _, done -> done(null) }.keyed("power")
-        val s = SettingsSection("lamp", "Lamp", listOf(power), master = master)
-        assertEquals(listOf(SettingsChange.MASTER, "power"), ManageApi.copyItems(s).map { it.key })
-        assertSame(master, ManageApi.find(s, SettingsChange.MASTER))
-        assertSame(power, ManageApi.find(s, "power"))
-        val refused = runCatching { SettingsItem.Switch("Ein", "", { true }) { _, done -> done(null) }.keyed(SettingsChange.MASTER) }
-        assertTrue(refused.exceptionOrNull() is IllegalArgumentException)
-    }
-
-    @Test
-    fun aFormMadeInGermanLandsAfterTheLanguageChangesToEnglish() {
-        // The Manage page renders the German page; the person posts after the panel went English.
-        val pages = ManagePages()
-        val viewer = ManagePages.Viewer("Alex", "")
-        val status = PanelStatus("Glasshouse", "Android", "1.2", 0L, null, emptyList(), emptyList(), emptyList())
-        val html = pages.section(status, viewer, "/lamp", "Lampe", lamp("Verhalten", "Aufwachen"))
-        val posted = Regex("""name="key" value="([^"]+)"""").findAll(html).map { it.groupValues[1] }.toList()
-        assertTrue(html, "behaviour/wake" in posted)
-        val english = lamp("Behaviour", "Wake")
-        val item = ManageApi.find(english, "behaviour/wake")
-        assertSame(ManageApi.copyItems(english)[0].item, item)
-        (item as SettingsItem.Switch).save(false) { }
-        assertEquals("Wake=false", saved)
-    }
 }

@@ -56,16 +56,6 @@ class PresenceRelayTest {
         assertFalse(r.ownSensor(ctx))
     }
 
-    @Test fun aSensorThatSeesOnlyAHandIsNoRoomSensor() {
-        // #1922: a phone's proximity sensor is the frame's own, but the camera pane still watches beside it.
-        val hand = PresenceRelay(Sensor(present = true, seesRoom = false))
-        assertTrue(hand.ownSensor(ctx))
-        assertFalse(hand.roomSensor(ctx))
-        assertTrue(PresenceRelay(Sensor(present = true)).roomSensor(ctx))
-        assertFalse("not on this device", PresenceRelay(Sensor(present = false)).roomSensor(ctx))
-        assertFalse(PresenceRelay(null).roomSensor(ctx))
-    }
-
     @Test fun someoneIsNearWhileEitherTheSensorOrThePaneSaysSo() {
         val s = Sensor(present = true, seesRoom = false)
         val r = PresenceRelay(s)

@@ -40,23 +40,6 @@ class HaloMathTest {
         assertFalse(HaloMath.settlesOpen(1f, 0.95f, -501f))
     }
 
-    @Test fun theTabStaysInTheMiddleUnlessTimersSitThere() {
-        assertEquals(480f, HaloMath.tabCenter(960f, 480f, null), 0.01f)
-        assertEquals("timers at the top middle leave it alone", 480f, HaloMath.tabCenter(960f, 480f, RectF(390f, 18f, 570f, 70f)), 0.01f)
-        assertEquals("timers in the bottom right corner too", 480f, HaloMath.tabCenter(960f, 480f, RectF(760f, 400f, 942f, 462f)), 0.01f)
-    }
-
-    @Test fun timersAtTheBottomMiddlePushTheTabAsideAndKeep16dpClear() {
-        val dock = RectF(400f, 410f, 560f, 462f)
-        val x = HaloMath.tabCenter(960f, 480f, dock)
-        val area = RectF(x - 100f, 480f - 56f, x + 100f, 480f)
-        val keep = RectF(dock.left - 16f, dock.top - 16f, dock.right + 16f, dock.bottom + 16f)
-        assertFalse(RectF.intersects(area, keep))
-        // More room to the left: it goes there.
-        val left = HaloMath.tabCenter(960f, 480f, RectF(560f, 410f, 700f, 462f))
-        assertTrue(left < 480f)
-    }
-
     @Test fun withNoFullRoomEitherSideTheTabNarrowsAndKeepsClear() {
         val dock = RectF(180f, 420f, 300f, 480f)
         val place = HaloMath.tabPlace(480f, 480f, dock)!!

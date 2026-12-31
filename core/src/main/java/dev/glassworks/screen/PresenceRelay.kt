@@ -31,12 +31,6 @@ class PresenceRelay(private val own: PresenceSource?) : PresenceSource {
     /** Whether the frame's own sensor is on this device. */
     fun ownSensor(context: Context): Boolean = own?.available(context) == true
 
-    /**
-     * Whether the frame's own sensor is on this device and sees a person coming ([PresenceSource.seesRoom]). A pane
-     * offers readings only when it isn't: a phone's proximity sensor sees a hand, so the camera watches beside it.
-     */
-    fun roomSensor(context: Context): Boolean = own?.seesRoom == true && ownSensor(context)
-
     /** A reading from a pane, for a device without a room sensor. Dropped while the policy isn't started. */
     fun offer(near: Boolean, raw: Float) = reading(ownNear, near, raw)
 

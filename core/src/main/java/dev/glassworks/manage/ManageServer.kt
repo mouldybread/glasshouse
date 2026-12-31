@@ -93,9 +93,6 @@ class ManageServer(
         return saved != SessionStore.Revoked.NOT_SAVED
     }
 
-    /** How many questions wait for [session]'s answer (tests). */
-    fun questionsWaiting(session: String): Int = asked.values.count { it.session == session }
-
     /**
      * Whether [token] answers the question about exactly this change for this session. Used up either way: a
      * replayed or a stale answer asks again. A form with `confirmed=1` and no token is no answer.
@@ -578,7 +575,6 @@ class ManageServer(
 
         /** Every panel's Manage page is on this port; All panels finds the others by it (#466). */
         const val PORT = 8099
-
 
         /** [apply]'s answer while a change is still running. */
         private const val PENDING = "\u0000pending"

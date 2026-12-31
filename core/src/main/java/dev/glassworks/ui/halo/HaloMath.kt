@@ -82,9 +82,6 @@ object HaloMath {
         return TabPlace(if (right) w - room / 2f else room / 2f, room)
     }
 
-    /** The tab's center: [tabPlace]'s, or the middle when it has no place. */
-    fun tabCenter(w: Float, h: Float, dock: RectF?): Float = tabPlace(w, h, dock)?.center ?: (w / 2f)
-
     /**
      * Where the bottom of the peek goes, dp from the top of an [h]-dp-tall screen: [gap] above the edge, or on the
      * Mirror, [CLEAR_DP] above timers docked at the bottom when they'd be under it.

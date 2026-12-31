@@ -25,11 +25,6 @@ object Soft {
         return t * t * (3f - 2f * t)
     }
 
-    /** CSS-style ease-in-out cubic (the voice prototype's `ease`). */
-    fun easeInOutCubic(x: Float): Float {
-        val t = x.coerceIn(0f, 1f)
-        return if (t < 0.5f) 4f * t * t * t else 1f - (-2f * t + 2f).let { it * it * it } / 2f
-    }
 }
 
 /** Triangular (TPDF) dither noise in (-1, 1) LSB from a deterministic xorshift32 generator. */
